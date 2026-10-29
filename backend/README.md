@@ -199,3 +199,47 @@ curl -s -X POST localhost:8000/templates/sync -H "Authorization: Bearer $TOKEN"
 curl -s -X POST localhost:8000/templates/1/preview -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"params": ["Ana", "Bodytech", "sábado"], "header_value": "https://exemplo.com/foto.jpg"}'
 ```
+
+## Contatos, opt-in e supressão (`app/services/{phone,contacts,csv_import}.py`)
+
+- **Telefone** (`normalize_phone`): aceita qualquer formato BR — `(21) 99743-6706`, `21997436706`, `+55 21 ...`,
+  `5521...`, `021 ...`, com código de operadora — e internacional com `+`. Guarda só dígitos com DDI e **com o
+  9º dígito** (celular no formato antigo ganha o 9, com aviso). Erros: vazio, letras, falta DDD, inválido.
+  Fixo é aviso ("fixo sem WhatsApp provável"), não erro.
+- **Variantes BR** (`br_variants`): `55 DD 9 XXXXXXXX ⇄ 55 DD XXXXXXXX`. O wa_id pode vir sem o 9 (D8):
+  `find_contact_by_wa` procura por `contacts.wa_id` e depois pelas variantes; `is_suppressed` também usa variantes.
+- **Opt-out vence:** opt-in de importação nunca reativa quem fez opt-out. Opt-in "não" rebaixa `opted_in → unknown`
+  (sem consentimento, não envia), nunca para `opted_out`.
+- **Telefone repetido no mesmo CSV** (inclusive com e sem o 9º dígito): conta como `skipped`; nome e atributos
+  vêm da primeira linha, mas o opt-in é o **mais restritivo** entre as linhas, em qualquer ordem — "não" vence
+  "sim", e vazio nunca revoga um "sim" ou "não" explícito. Um `opted_out` já gravado continua `opted_out`.
+- **Reativação de quem fez opt-out** — dois caminhos, que não se confundem:
+  - *Administrativa (B06, já existe):* exclusiva do **admin**, em dois passos conscientes e auditados —
+    `DELETE /suppressions/{id}` (o contato continua `opted_out`) e depois `PATCH /contacts/{id}` com
+    `opt_in: true`. Serve para corrigir erro operacional ou registrar um consentimento obtido fora do WhatsApp.
+    Analyst nunca reativa; ninguém reativa enquanto houver supressão; importação nunca reativa.
+  - *Pelo próprio cliente (B10, ainda não implementado):* o contato envia a palavra **VOLTAR** no WhatsApp. É o
+    cliente quem expressa o novo consentimento, então o processador de eventos removerá a supressão e marcará o
+    opt-in sem passar por um usuário, registrando a origem (`keyword`) e o `wamid` da mensagem na auditoria.
+    Nada disso existe no B06: hoje VOLTAR não tem efeito.
+- **CSV** (`read_csv`, reutilizado no B07): UTF-8 (com/sem BOM) ou Latin-1; `,` `;` ou TAB; até 5 MB e 20.000
+  linhas. `parse_opt_in`: sim/s/yes/y/1/true/x/opt-in → sim; não/n/no/0/false → não; vazio → sem informação;
+  outro valor → linha inválida (não adivinhamos consentimento).
+
+| Rota | Quem |
+|---|---|
+| `POST /contacts/import` (multipart: `file` + `mapping` JSON `{phone_col, name_col?, opt_in_col?, attribute_cols?}`) | analyst/admin |
+| `GET /contacts?q=&opt_in_status=&suppressed=&page=&page_size=` · `GET /contacts/{id}` | logado |
+| `PATCH /contacts/{id}` (`name`, `attributes`, `opt_in`) | analyst/admin |
+| `POST /contacts/{id}/opt-out` | qualquer papel (o operador registra o pedido no inbox) |
+| `GET /suppressions` | logado |
+| `POST /suppressions {phone, reason, note}` (idempotente; `opt_out` de contato conhecido também o marca) | analyst/admin |
+| `DELETE /suppressions/{id}` | admin |
+
+A importação responde `{created, updated, skipped (telefone repetido no arquivo; opt-in mais restritivo), opt_out_preserved,
+invalid:[{row, phone, reason}], warnings:[...], encoding, delimiter}` e é tudo ou nada (uma transação).
+
+```bash
+curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN" \
+  -F file=@contatos.csv -F 'mapping={"phone_col":"telefone","name_col":"nome","opt_in_col":"opt_in","attribute_cols":["segmento"]}'
+```
