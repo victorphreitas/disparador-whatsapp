@@ -21,23 +21,27 @@ As regras permanentes do projeto estão em [`CLAUDE.md`](CLAUDE.md).
 ## Primeira execução
 
 ```bash
-cp backend/.env.example backend/.env   # (disponível após B01) — depois ajuste senhas e credenciais
+cp backend/.env.example backend/.env   # depois ajuste senhas, JWT_SECRET e credenciais
 make db-up                             # sobe o Postgres (bancos "disparador" e "disparador_test")
-make venv                              # (disponível após B01) cria backend/.venv e instala dependências
-make migrate                           # (disponível após B01/B02) aplica as migrações
-make api                               # (disponível após B01) API em http://localhost:8000
-make worker                            # (disponível após B01/B08) worker de envio
+make venv                              # cria backend/.venv e instala dependências
+make migrate                           # (disponível após B02) aplica as migrações
+make api                               # API em http://localhost:8000 — teste: curl -s localhost:8000/health
+make worker                            # (disponível após B08) worker de envio
 make fe-install && make fe-dev         # (disponível após F01) frontend em http://localhost:5173
 ```
 
-Enquanto `backend/.env` não existir, `make db-up` usa os valores padrão do `docker-compose.yml`
+**Porta 5432 ocupada?** No `backend/.env`, mude `POSTGRES_PORT` (ex.: 5433) e a porta em `DATABASE_URL` e
+`TEST_DATABASE_URL`. O `make db-up` lê o `backend/.env` e publica o Postgres nessa porta.
+
+Sem `backend/.env`, `make db-up` usa os valores padrão do `docker-compose.yml`
 (usuário `disparador`, senha `troque-esta-senha`, banco `disparador`, porta 5432).
 
 > O script `infra/postgres/init/01-create-test-db.sql` só roda na **primeira** inicialização do volume.
 > Se o volume já existia sem o banco de testes: `docker compose down -v` (apaga os dados) e `make db-up`.
 
 Outros alvos: `make help`, `make db-psql`, `make db-logs`, `make db-down`, `make test`, `make lint`,
-`make fmt`, `make migration m="descricao"`, `make ngrok`.
+`make fmt`, `make lock`, `make migration m="descricao"`, `make ngrok`.
+Detalhes do backend em [`backend/README.md`](backend/README.md).
 
 ## Documentação
 

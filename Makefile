@@ -12,7 +12,7 @@ PYTHON_BIN ?= python3.12
 VENV       := backend/.venv
 PY         := $(abspath $(VENV))/bin/python
 
-.PHONY: help db-up db-down db-logs db-psql venv api worker migrate migration test lint fmt \
+.PHONY: help db-up db-down db-logs db-psql venv lock api worker migrate migration test lint fmt \
         fe-install fe-dev fe-build fe-test ngrok
 
 help: ## Lista os alvos disponíveis
@@ -36,6 +36,9 @@ venv: ## Cria backend/.venv e instala requirements + requirements-dev
 	$(PYTHON_BIN) -m venv $(VENV)
 	$(PY) -m pip install --upgrade pip
 	cd backend && $(PY) -m pip install -r requirements.txt -r requirements-dev.txt
+
+lock: ## Regrava backend/requirements.lock.txt (snapshot exato do venv)
+	cd backend && $(PY) -m pip freeze --exclude-editable > requirements.lock.txt
 
 api: ## Roda a API com reload na porta 8000
 	cd backend && $(PY) -m uvicorn app.main:app --reload --port 8000
