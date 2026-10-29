@@ -165,3 +165,106 @@ async def test_upgrade_downgrade_upgrade(engine: AsyncEngine, alembic_config: Co
 
     await run_alembic(alembic_config, "upgrade", "head")
     assert expected <= await table_names()
+
+
+# ---------------- B07.2: fila sempre com next_attempt_at ----------------
+
+QUEUE_CHECK = "ck_campaign_recipients_queue_has_next_attempt"
+
+
+@pytest.mark.parametrize("status", [RecipientStatus.QUEUED, RecipientStatus.DEFERRED])
+async def test_queue_rows_require_next_attempt_at(db_session: AsyncSession, status: RecipientStatus) -> None:
+    campaign, contact, template = await _seed(db_session)
+    db_session.add(
+        CampaignRecipient(
+            campaign_id=campaign.id, contact_id=contact.id, template_id=template.id, status=status
+        )
+    )
+    with pytest.raises(IntegrityError, match=QUEUE_CHECK):
+        await db_session.flush()
+
+
+@pytest.mark.parametrize(
+    ("status", "next_attempt"),
+    [
+        (RecipientStatus.QUEUED, True),
+        (RecipientStatus.DEFERRED, True),
+        (RecipientStatus.DRAFT, False),
+        (RecipientStatus.SENT, False),
+        (RecipientStatus.CANCELLED, False),
+    ],
+)
+async def test_queue_check_accepts_valid_rows(
+    db_session: AsyncSession, status: RecipientStatus, next_attempt: bool
+) -> None:
+    campaign, contact, template = await _seed(db_session)
+    db_session.add(
+        CampaignRecipient(
+            campaign_id=campaign.id,
+            contact_id=contact.id,
+            template_id=template.id,
+            status=status,
+            next_attempt_at=datetime.now(UTC) if next_attempt else None,
+        )
+    )
+    await db_session.flush()
+
+
+async def test_queue_check_cannot_be_bypassed_by_update(db_session: AsyncSession) -> None:
+    campaign, contact, template = await _seed(db_session)
+    recipient = CampaignRecipient(campaign_id=campaign.id, contact_id=contact.id, template_id=template.id)
+    db_session.add(recipient)
+    await db_session.flush()
+    with pytest.raises(IntegrityError, match=QUEUE_CHECK):
+        await db_session.execute(
+            text("UPDATE campaign_recipients SET status = 'queued' WHERE id = :id"), {"id": recipient.id}
+        )
+
+
+async def test_queue_check_migration_refuses_incompatible_data_without_deleting(
+    db_session: AsyncSession, engine: AsyncEngine, alembic_config: Config
+) -> None:
+    campaign, contact, template = await _seed(db_session)
+    await db_session.commit()
+    ids = {"c": campaign.id, "k": contact.id, "t": template.id}
+    await run_alembic(alembic_config, "downgrade", "b07a1c2d3e4f")
+    try:
+        async with engine.begin() as conn:  # sem a CHECK, uma linha incompatível entra
+            await conn.execute(
+                text(
+                    "INSERT INTO campaign_recipients (campaign_id, contact_id, template_id, status) "
+                    "VALUES (:c, :k, :t, 'queued')"
+                ),
+                ids,
+            )
+        with pytest.raises(RuntimeError, match="1 linha"):
+            await run_alembic(alembic_config, "upgrade", "head")
+
+        async with engine.connect() as conn:  # nada foi apagado e a migração não ficou pela metade
+            assert await conn.scalar(text("SELECT count(*) FROM campaign_recipients")) == 1
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "b07a1c2d3e4f"
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE campaign_recipients SET next_attempt_at = now()"))
+    finally:
+        await run_alembic(alembic_config, "upgrade", "head")
+
+    async with engine.connect() as conn:
+        constraints = set(
+            await conn.scalars(
+                text("SELECT conname FROM pg_constraint WHERE conrelid = 'campaign_recipients'::regclass")
+            )
+        )
+        indexes = set(
+            await conn.scalars(
+                text("SELECT indexname FROM pg_indexes WHERE tablename = 'campaign_recipients'")
+            )
+        )
+    assert QUEUE_CHECK in constraints and "ck_campaign_recipients_valid_refs" in constraints
+    assert {
+        "ix_campaign_recipients_queue",
+        "ix_campaign_recipients_campaign_id_status",
+        "ix_campaign_recipients_contact_id_sent_at",
+        "uq_campaign_recipients_campaign_id_contact_id",
+        "uq_campaign_recipients_campaign_id_raw_phone",
+        "uq_campaign_recipients_wamid",
+    } <= indexes

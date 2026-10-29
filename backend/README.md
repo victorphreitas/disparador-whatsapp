@@ -243,3 +243,62 @@ invalid:[{row, phone, reason}], warnings:[...], encoding, delimiter}` e é tudo 
 curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN" \
   -F file=@contatos.csv -F 'mapping={"phone_col":"telefone","name_col":"nome","opt_in_col":"opt_in","attribute_cols":["segmento"]}'
 ```
+
+## Campanhas (`app/services/{campaign_state,campaign_recipients,campaigns,pricing,messaging_limit}.py`)
+
+- **Estados** (`campaign_state.TRANSITIONS`): `draft → scheduled | running | cancelled`; `scheduled → running |
+  paused | cancelled`; `running → paused | completed | cancelled`; `paused → running | cancelled`. Qualquer outra →
+  409 `invalid_transition`. Toda transição grava `campaign.transition` no audit_log.
+- **Destinatários** (`POST /campaigns/{id}/recipients`, só em draft): CSV do Apêndice 13.3 + `mapping` JSON:
+
+  ```json
+  {"phone_col": "telefone", "name_col": "nome", "opt_in_col": "opt_in",
+   "template": {"mode": "column", "column": "template", "language_column": "idioma", "template_id": null},
+   "params": {"mode": "positional", "columns": ["var1", "var2", "var3"]},
+   "fixed_params": {}, "header_media_col": "imagem_url", "attribute_cols": ["segmento"]}
+  ```
+
+  `template` também pode ser `{"mode": "fixed", "template_id": 1}`; `params` pode ser
+  `{"mode": "named", "map": {"nome": "coluna"}}`. `fixed_params` usa `"1"`, `"2"`… (posicional) ou o nome da
+  variável. `header_media_col`/`header_media_fixed` é a URL da mídia **ou** o valor da variável do header de texto.
+  No modo `column`, colunas `varN` vazias depois da última variável do template são ignoradas (um mapping serve a
+  templates com quantidades diferentes); idioma vazio = `pt_BR`.
+- **Por linha**: contato pelo B06 (normaliza, opt-out vence, opt-in mais restritivo), template, params
+  sanitizados → `draft` (válida) ou `skipped` com `validation_errors=[{code, message, level}]`. Códigos:
+  `INVALID_PHONE`, `NO_OPT_IN`, `SUPPRESSED`, `DUPLICATE_IN_CAMPAIGN` (vale a 1ª linha; a repetida fica gravada
+  sem contato, só para relatório/export), `TEMPLATE_CATEGORY_UNSUPPORTED` (AUTHENTICATION: sem preço no .env),
+  `TEMPLATE_NOT_FOUND`, `TEMPLATE_NOT_APPROVED`, `PARAM_COUNT_MISMATCH`, `PARAM_EMPTY`, `HEADER_MEDIA_MISSING`,
+  `FREQUENCY_CAP` (marketing em outra campanha há menos de `MARKETING_FREQUENCY_CAP_DAYS`) e `PARAM_SANITIZED`
+  (aviso; não bloqueia). Linhas sem contato/template também ficam gravadas (export). Reenviar o arquivo é
+  idempotente: a mesma linha (contato, ou telefone como veio) é atualizada.
+- **Estimativa** (`GET /campaigns/{id}/estimate`): preço por mensagem ENTREGUE. `cost_usd_max` = todos os válidos
+  entregues; `cost_usd_expected` = máximo × `EXPECTED_DELIVERY_RATE`; `cost_brl_expected` × `USD_BRL_RATE`.
+  Marketing na 360dialog via `/messages` (MM desligada ou sandbox) leva `D360_MARKETING_SURCHARGE_PCT` e gera
+  `surcharge_note`; o mock calcula como a 360dialog sem sobretaxa. Categoria sem preço (AUTHENTICATION) → 409.
+  `messaging_limit.days_needed` = 1 se cabe no que resta das 24h, senão 1 + blocos de `MESSAGING_LIMIT_24H`.
+- **Fingerprint dos templates** (`templates.template_fingerprint`): SHA-256 de um JSON determinístico (chaves
+  ordenadas, sem espaços, UTF-8) com provider, id local, `provider_template_id`, nome, idioma, categoria,
+  `parameter_format` e componentes. O status fica de fora (é conferido à parte). O upload grava em
+  `campaigns.template_fingerprints` o fingerprint de cada template das linhas válidas. Se o template mudou desde
+  um upload anterior e o novo arquivo não revalida TODAS as linhas válidas desse template, o upload inteiro é
+  recusado (409 `template_changed`, nada gravado): reenvie o arquivo completo.
+- **Início** (`POST /campaigns/{id}/start {scheduled_at?}`): tudo ou nada, com a campanha e os templates travados
+  na transação. Exige ≥ 1 válido e, nesta ordem: categoria suportada (409 `template_category_unsupported`),
+  template ainda apto (409 `template_not_approved`), fingerprint igual ao do upload (409 `template_changed` — texto,
+  botões, categoria ou variáveis mudaram) e `budget_cap_usd ≥ cost_usd_max` (409 `budget_exceeded`). Válidos →
+  `queued` com `next_attempt_at = scheduled_at ou agora` (o banco garante: `ck_campaign_recipients_queue_has_next_attempt`);
+  campanha → `scheduled` (futuro) ou `running`. `/pause {reason}`, `/resume`, `/cancel` (queued/deferred →
+  cancelled; `sending` fica para o worker reconciliar).
+- **Contrato com o B08 (worker, ainda não implementado):** imediatamente antes de cada envio, o worker deve
+  repetir `campaigns.check_templates_for_send` (fingerprint + status + categoria). Se falhar, **pausa a campanha**
+  (`pause_reason` com o motivo) e não envia; as linhas continuam `queued`.
+
+| Rota | Quem |
+|---|---|
+| `POST /campaigns`, `PATCH /campaigns/{id}` (só draft), `POST .../recipients`, `.../start`, `.../pause`, `.../resume`, `.../cancel` | analyst/admin |
+| `GET /campaigns`, `GET /campaigns/{id}`, `GET .../recipients?status=&q=&page=`, `.../recipients/export.csv`, `.../preview?recipient_id=\|index=`, `.../estimate` | logado |
+
+```bash
+make api   # Swagger: POST /templates/sync (mock) → POST /campaigns → POST /campaigns/{id}/recipients com
+           # docs/exemplos/campanha_exemplo.csv (8 válidas, 2 inválidas) → preview → estimate
+```

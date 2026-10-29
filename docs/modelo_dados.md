@@ -95,6 +95,7 @@ erDiagram
         jsonb button_outcomes "{indice: desfecho}"
         numeric budget_cap_usd
         numeric estimated_cost_usd
+        jsonb template_fingerprints "{template_id: sha256} validado no upload"
         bigint created_by FK
         bigint approved_by FK
         text pause_reason
@@ -103,8 +104,10 @@ erDiagram
     campaign_recipients {
         bigint id PK
         bigint campaign_id FK "UK(campaign_id,contact_id)"
-        bigint contact_id FK
-        bigint template_id FK
+        bigint contact_id FK "NULL só em skipped (INVALID_PHONE)"
+        bigint template_id FK "NULL só em skipped (TEMPLATE_NOT_FOUND)"
+        int row_number "linha do CSV"
+        text raw_phone "telefone como veio; UK parcial sem contato"
         jsonb params "lista POSITIONAL | dict NAMED"
         text header_media_url
         varchar status "draft|queued|sending|sent|delivered|read|..."
@@ -201,6 +204,9 @@ erDiagram
 | Objeto | Regra |
 |---|---|
 | `uq_campaign_recipients_campaign_id_contact_id` | Idempotência: no máximo 1 envio por (campanha, contato). |
+| `uq_campaign_recipients_campaign_id_raw_phone` `(campaign_id, raw_phone) WHERE contact_id IS NULL` | Reenvio idempotente das linhas sem contato (telefone inválido). |
+| `ck_campaign_recipients_queue_has_next_attempt` | `queued`/`deferred` sempre com `next_attempt_at` (B07.2). |
+| `ck_campaign_recipients_valid_refs` | Sem contato ou sem template, a linha só pode estar em `skipped` (B07). |
 | `uq_campaign_recipients_wamid`, `uq_messages_wamid` | Um wamid nunca aparece duas vezes. |
 | `ix_campaign_recipients_queue` `(next_attempt_at, id) WHERE status IN ('queued','deferred')` | Fila do worker (`FOR UPDATE SKIP LOCKED`). |
 | `ix_campaign_recipients_campaign_id_status` | Contagens do funil por campanha. |

@@ -66,6 +66,11 @@ class Campaign(IdMixin, TimestampMixin, Base):
     )
     budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    # {template_id: sha256} dos templates validados no upload (B07.2). O start e o envio (B08) comparam com o
+    # template atual: divergência = o conteúdo aprovado na campanha não é mais o que a Meta vai renderizar.
+    template_fingerprints: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
     approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     pause_reason: Mapped[str | None] = mapped_column(Text)
@@ -93,11 +98,34 @@ class CampaignRecipient(IdMixin, TimestampMixin, Base):
         CheckConstraint("attempts >= 0", name="attempts_non_negative"),
         CheckConstraint("deferred_count >= 0", name="deferred_count_non_negative"),
         CheckConstraint("cost_usd IS NULL OR cost_usd >= 0", name="cost_usd_non_negative"),
+        # Quem está na fila sempre tem quando sair (o worker ordena e filtra por next_attempt_at).
+        CheckConstraint(
+            f"status NOT IN ({_QUEUE_STATUSES_SQL}) OR next_attempt_at IS NOT NULL",
+            name="queue_has_next_attempt",
+        ),
+        # Linha sem contato (telefone inválido) ou sem template só existe como 'skipped' (relatório/export).
+        CheckConstraint(
+            "status = 'skipped' OR (contact_id IS NOT NULL AND template_id IS NOT NULL)",
+            name="valid_refs",
+        ),
+        # Reenvio idempotente das linhas sem contato: casadas pelo telefone como veio no CSV.
+        Index(
+            "uq_campaign_recipients_campaign_id_raw_phone",
+            "campaign_id",
+            "raw_phone",
+            unique=True,
+            postgresql_where=text("contact_id IS NULL"),
+        ),
     )
 
     campaign_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("campaigns.id", ondelete="CASCADE"))
-    contact_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("contacts.id", ondelete="RESTRICT"))
-    template_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("templates.id", ondelete="RESTRICT"))
+    # NULL só em linhas 'skipped' (INVALID_PHONE / TEMPLATE_NOT_FOUND).
+    contact_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("contacts.id", ondelete="RESTRICT"))
+    template_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("templates.id", ondelete="RESTRICT")
+    )
+    row_number: Mapped[int | None] = mapped_column(Integer)  # linha do CSV de origem
+    raw_phone: Mapped[str | None] = mapped_column(Text)  # telefone como veio no CSV
     # Lista para POSITIONAL, dict para NAMED.
     params: Mapped[list[Any] | dict[str, Any]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")

@@ -1,0 +1,993 @@
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from httpx import AsyncClient, Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
+from app.models.enums import (
+    CampaignStatus,
+    OptInStatus,
+    ParameterFormat,
+    Provider,
+    RecipientStatus,
+    SuppressionReason,
+    SuppressionSource,
+    TemplateCategory,
+    TemplateStatus,
+    UserRole,
+)
+from app.providers.mock import MOCK_TEMPLATES
+from app.providers.types import ProviderTemplate
+from app.services.contacts import add_suppression, upsert_contact
+from app.services.messaging_limit import used_last_24h
+from app.services.templates import sync_templates, template_fingerprint, validate_params
+from tests.conftest import MakeUser, auth_headers
+
+EXTRA_TEMPLATES = [
+    ProviderTemplate(
+        name="aviso_pedido",
+        language="pt_BR",
+        category=TemplateCategory.UTILITY,
+        status=TemplateStatus.APPROVED,
+        parameter_format=ParameterFormat.NAMED,
+        components=[
+            {"type": "HEADER", "format": "TEXT", "text": "Pedido {{pedido}}"},
+            {"type": "BODY", "text": "Olá {{nome}}, seu pedido chega {{data}}."},
+        ],
+    ),
+    ProviderTemplate(
+        name="codigo_acesso",
+        language="pt_BR",
+        category=TemplateCategory.AUTHENTICATION,
+        status=TemplateStatus.APPROVED,
+        parameter_format=ParameterFormat.POSITIONAL,
+        components=[{"type": "BODY", "text": "Seu código de acesso é {{1}}."}],
+    ),
+    ProviderTemplate(
+        name="promo_pendente",
+        language="pt_BR",
+        category=TemplateCategory.MARKETING,
+        status=TemplateStatus.PENDING,
+        parameter_format=ParameterFormat.POSITIONAL,
+        components=[{"type": "BODY", "text": "Oi {{1}}"}],
+    ),
+]
+
+
+class _Source:
+    name = "mock"
+
+    def __init__(self, replace: dict[str, dict[str, Any]] | None = None) -> None:
+        # replace: {nome: campos alterados} — simula o template editado no WhatsApp Manager.
+        self.replace = replace or {}
+
+    async def list_templates(self) -> list[ProviderTemplate]:
+        return [
+            t.model_copy(update=self.replace.get(t.name, {})) for t in [*MOCK_TEMPLATES, *EXTRA_TEMPLATES]
+        ]
+
+
+@pytest.fixture
+def settings(test_settings: Settings, app: FastAPI) -> Settings:
+    """Preços e limites fixos (o teste não depende do .env) e provedor mock."""
+    custom = test_settings.model_copy(
+        update={
+            "wa_provider": "mock",
+            "price_marketing_usd": Decimal("0.0625"),
+            "price_utility_usd": Decimal("0.0068"),
+            "expected_delivery_rate": Decimal("0.79"),
+            "usd_brl_rate": Decimal("5.30"),
+            "messaging_limit_24h": 250,
+            "marketing_frequency_cap_days": 7,
+        }
+    )
+    app.state.settings = custom
+    return custom
+
+
+@pytest.fixture
+async def templates(db_session: AsyncSession) -> dict[str, Template]:
+    await sync_templates(db_session, _Source())
+    await db_session.commit()
+    return {t.name: t for t in await db_session.scalars(select(Template))}
+
+
+@pytest.fixture
+async def analyst(make_user: MakeUser) -> User:
+    return await make_user(UserRole.ANALYST)
+
+
+@pytest.fixture
+def headers(analyst: User, settings: Settings) -> dict[str, str]:
+    return auth_headers(analyst, settings)
+
+
+HEADER = "telefone;nome;opt_in;template;idioma;var1;var2;var3;imagem_url;segmento"
+MAPPING: dict[str, Any] = {
+    "phone_col": "telefone",
+    "name_col": "nome",
+    "opt_in_col": "opt_in",
+    "template": {"mode": "column", "column": "template", "language_column": "idioma"},
+    "params": {"mode": "positional", "columns": ["var1", "var2", "var3"]},
+    "header_media_col": "imagem_url",
+    "attribute_cols": ["segmento"],
+}
+
+
+async def _create(client: AsyncClient, headers: dict[str, str], **body: Any) -> int:
+    response = await client.post("/campaigns", headers=headers, json={"name": "Teste", **body})
+    assert response.status_code == 201, response.text
+    return int(response.json()["id"])
+
+
+async def _upload(
+    client: AsyncClient,
+    headers: dict[str, str],
+    campaign_id: int,
+    lines: list[str],
+    mapping: dict[str, Any] | None = None,
+    header: str = HEADER,
+) -> Response:
+    content = ("\n".join([header, *lines]) + "\n").encode("latin-1")
+    return await client.post(
+        f"/campaigns/{campaign_id}/recipients",
+        headers=headers,
+        files={"file": ("campanha.csv", content, "text/csv")},
+        data={"mapping": json.dumps(mapping or MAPPING)},
+    )
+
+
+async def _recipients(session: AsyncSession, campaign_id: int) -> list[CampaignRecipient]:
+    rows = await session.scalars(
+        select(CampaignRecipient)
+        .where(CampaignRecipient.campaign_id == campaign_id)
+        .order_by(CampaignRecipient.row_number)
+        .execution_options(populate_existing=True)
+    )
+    return list(rows)
+
+
+async def _sent_elsewhere(
+    session: AsyncSession, user: User, template: Template, contact: Contact, sent_at: datetime
+) -> None:
+    other = Campaign(
+        name="Antiga", wa_provider=Provider.MOCK, created_by=user.id, status=CampaignStatus.COMPLETED
+    )
+    session.add(other)
+    await session.flush()
+    session.add(
+        CampaignRecipient(
+            campaign_id=other.id,
+            contact_id=contact.id,
+            template_id=template.id,
+            status=RecipientStatus.DELIVERED,
+            sent_at=sent_at,
+        )
+    )
+    await session.commit()
+
+
+VALID_ROW = "21997436706;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;academia"
+
+
+# ---------------- CRUD e permissões ----------------
+
+
+async def test_create_list_get_patch_and_permissions(
+    client: AsyncClient, make_user: MakeUser, settings: Settings, headers: dict[str, str]
+) -> None:
+    created = await client.post(
+        "/campaigns",
+        headers=headers,
+        json={
+            "name": "Fotos Bodytech",
+            "rate_per_second": "1.5",
+            "send_window_start": "10:00",
+            "send_window_end": "18:00",
+            "budget_cap_usd": "20",
+            "button_outcomes": {"0": "photos", "1": "rejection", "2": "opt_out"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "draft" and body["wa_provider"] == "mock" and body["counts"] == {}
+    assert body["button_outcomes"] == {"0": "photos", "1": "rejection", "2": "opt_out"}
+
+    operator = auth_headers(await make_user(UserRole.OPERATOR), settings)
+    assert (await client.post("/campaigns", headers=operator, json={"name": "x"})).status_code == 403
+    listing = await client.get("/campaigns", headers=operator)
+    assert listing.status_code == 200 and listing.json()["total"] == 1
+    assert (await client.get(f"/campaigns/{body['id']}", headers=operator)).json()["name"] == "Fotos Bodytech"
+    assert (
+        await client.patch(f"/campaigns/{body['id']}", headers=operator, json={"name": "y"})
+    ).status_code == 403
+
+    patched = await client.patch(
+        f"/campaigns/{body['id']}", headers=headers, json={"name": "Fotos v2", "budget_cap_usd": None}
+    )
+    assert patched.status_code == 200
+    assert patched.json()["name"] == "Fotos v2" and patched.json()["budget_cap_usd"] is None
+    assert (await client.get("/campaigns/999", headers=headers)).json()["error"][
+        "code"
+    ] == "campaign_not_found"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "x", "send_window_start": "10:00"},
+        {"name": "x", "send_window_start": "18:00", "send_window_end": "10:00"},
+        {"name": "x", "button_outcomes": {"a": "interest"}},
+        {"name": "x", "button_outcomes": {"0": "talvez"}},
+        {"name": "x", "rate_per_second": 0},
+        {"name": ""},
+    ],
+)
+async def test_create_validation(client: AsyncClient, headers: dict[str, str], body: dict[str, Any]) -> None:
+    assert (await client.post("/campaigns", headers=headers, json=body)).status_code == 422
+
+
+# ---------------- validação de destinatários ----------------
+
+
+async def test_every_validation_rule(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    analyst: User,
+    templates: dict[str, Template],
+) -> None:
+    suppressed = await upsert_contact(db_session, "21911112222", opt_in=True, source="s")
+    await add_suppression(
+        db_session,
+        suppressed.contact.phone_e164,
+        reason=SuppressionReason.MANUAL,
+        source=SuppressionSource.MANUAL,
+    )
+    recent = (await upsert_contact(db_session, "21933334444", opt_in=True, source="s")).contact
+    old = (await upsert_contact(db_session, "21955556666", opt_in=True, source="s")).contact
+    await db_session.commit()
+    now = datetime.now(UTC)
+    await _sent_elsewhere(db_session, analyst, templates["oferta_produto"], recent, now - timedelta(days=2))
+    await _sent_elsewhere(db_session, analyst, templates["oferta_produto"], old, now - timedelta(days=10))
+
+    campaign_id = await _create(client, headers)
+    lines = [
+        VALID_ROW,  # 2 válida
+        "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",  # 3
+        "21988887777;Bia;não;oferta_produto;;a;b;c;;",  # 4
+        "21911112222;Supr;sim;oferta_produto;;a;b;c;;",  # 5
+        "552197436706;Ana de novo;sim;oferta_produto;;a;b;c;;",  # 6 mesma Ana sem o 9
+        "21977776666;Caio;sim;nao_existe;;a;b;c;;",  # 7
+        "21966665555;Duda;sim;promo_pendente;;Duda;;;;",  # 8
+        "21944443333;Edu;sim;reativacao_cliente;;Edu;sobrando;;;",  # 9
+        "21922223333;Fê;sim;oferta_produto;;Fê;;sexta;;",  # 10
+        "21933334444;Gil;sim;oferta_produto;;Gil;b;c;;",  # 11
+        "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;",  # 12 válida (envio antigo)
+        "21912340000;Iara;sim;convite_evento_fotos;;Iara;Bodytech;sábado;;",  # 13
+        # 14 válida, com aviso (4 espaços seguidos)
+        '21912341111;Juca;sim;convite_evento_fotos;;Juca;"Body    tech";sábado;https://exemplo.com/j.jpg;',
+        "21912342222;Lia;sim;reativacao_cliente;;Lia;;;;",  # 15 válida: var2/var3 vazias são ignoradas
+    ]
+    response = await _upload(client, headers, campaign_id, lines)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["total"], body["valid"], body["skipped"]) == (14, 4, 10)
+    assert body["by_reason"] == {
+        "INVALID_PHONE": 1,
+        "NO_OPT_IN": 1,
+        "SUPPRESSED": 1,
+        "DUPLICATE_IN_CAMPAIGN": 1,
+        "TEMPLATE_NOT_FOUND": 1,
+        "TEMPLATE_NOT_APPROVED": 1,
+        "PARAM_COUNT_MISMATCH": 1,
+        "PARAM_EMPTY": 1,
+        "FREQUENCY_CAP": 1,
+        "HEADER_MEDIA_MISSING": 1,
+        "PARAM_SANITIZED": 1,
+    }
+    codes_by_row = {item["row"]: [e["code"] for e in item["errors"]] for item in body["sample_invalid"]}
+    assert codes_by_row == {
+        3: ["INVALID_PHONE"],
+        4: ["NO_OPT_IN"],
+        5: ["SUPPRESSED"],
+        6: ["DUPLICATE_IN_CAMPAIGN"],
+        7: ["TEMPLATE_NOT_FOUND"],
+        8: ["TEMPLATE_NOT_APPROVED"],
+        9: ["PARAM_COUNT_MISMATCH"],
+        10: ["PARAM_EMPTY"],
+        11: ["FREQUENCY_CAP"],
+        13: ["HEADER_MEDIA_MISSING"],
+    }
+
+    recipients = await _recipients(db_session, campaign_id)
+    assert len(recipients) == 14  # a duplicada vira linha de relatório, sem contato
+    by_row = {r.row_number: r for r in recipients}
+    duplicate = by_row[6]
+    assert (duplicate.contact_id, duplicate.template_id, duplicate.raw_phone) == (None, None, "552197436706")
+    assert duplicate.status is RecipientStatus.SKIPPED
+    assert {row for row, r in by_row.items() if r.status is RecipientStatus.DRAFT} == {2, 12, 14, 15}
+    invalid_phone = by_row[3]
+    assert invalid_phone.contact_id is None and invalid_phone.raw_phone == "9743-6706"
+    assert by_row[7].template_id is None and by_row[7].contact_id is not None
+    assert by_row[2].params == ["Ana", "JBL Flip", "sexta"]
+    juca = by_row[14]
+    assert juca.params == ["Juca", "Body tech", "sábado"]
+    assert juca.header_media_url == "https://exemplo.com/j.jpg"
+    assert (
+        juca.validation_errors[0]["code"] == "PARAM_SANITIZED"
+        and juca.validation_errors[0]["level"] == "warning"
+    )
+    assert by_row[15].params == ["Lia"]
+
+    # Contrato: toda linha válida também passa na validação do B05 (logo, no payload builder do B04).
+    by_id = {t.id: t for t in templates.values()}
+    for recipient in recipients:
+        if recipient.status is RecipientStatus.DRAFT:
+            assert recipient.template_id is not None
+            assert (
+                validate_params(by_id[recipient.template_id], recipient.params, recipient.header_media_url)
+                == []
+            )
+
+    # O contato do CSV foi criado/atualizado pelo B06 (atributos, opt-in).
+    ana = (await db_session.scalars(select(Contact).where(Contact.phone_e164 == "5521997436706"))).one()
+    assert ana.attributes == {"segmento": "academia"} and ana.opt_in_status is OptInStatus.OPTED_IN
+
+
+async def test_upload_is_idempotent_and_updates_draft_or_skipped_rows(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    lines = [
+        VALID_ROW,
+        "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",
+        "21988887777;Bia;;oferta_produto;;a;b;c;;",
+    ]
+    first = (await _upload(client, headers, campaign_id, lines)).json()
+    ids = [r.id for r in await _recipients(db_session, campaign_id)]
+    second = (await _upload(client, headers, campaign_id, lines)).json()
+    assert first == second
+    assert [r.id for r in await _recipients(db_session, campaign_id)] == ids
+
+    # Corrigido no Arede: Bia agora com opt-in → a mesma linha passa a draft.
+    lines[2] = "21988887777;Bia;sim;oferta_produto;;Bia;b;c;;"
+    third = (await _upload(client, headers, campaign_id, lines)).json()
+    assert (third["valid"], third["skipped"]) == (2, 1)
+    recipients = await _recipients(db_session, campaign_id)
+    assert [r.id for r in recipients] == ids
+    assert recipients[2].status is RecipientStatus.DRAFT and recipients[2].params == ["Bia", "b", "c"]
+
+
+async def test_named_template_with_fixed_mapping_and_header_text(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+    mapping = {
+        "phone_col": "telefone",
+        "template": {"mode": "fixed", "template_id": templates["aviso_pedido"].id},
+        "params": {"mode": "named", "map": {"nome": "nome"}},
+        "fixed_params": {"data": "amanhã"},
+        "header_media_col": "pedido",
+    }
+    body = (
+        await _upload(
+            client, headers, campaign_id, ["21997436706;Ana;123"], mapping, header="telefone;nome;pedido"
+        )
+    ).json()
+    assert body["valid"] == 1, body
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.params == {"nome": "Ana", "data": "amanhã"} and recipient.header_media_url == "123"
+
+    preview = (await client.get(f"/campaigns/{campaign_id}/preview?index=0", headers=headers)).json()
+    assert preview["preview"]["header"] == {"type": "TEXT", "value": "Pedido 123"}
+    assert preview["preview"]["body"] == "Olá Ana, seu pedido chega amanhã."
+
+    # Mapping posicional num template nomeado.
+    wrong = {**mapping, "params": {"mode": "positional", "columns": ["nome"]}}
+    body = (
+        await _upload(
+            client, headers, campaign_id, ["21997436706;Ana;123"], wrong, header="telefone;nome;pedido"
+        )
+    ).json()
+    assert body["by_reason"] == {"PARAM_COUNT_MISMATCH": 1}
+
+
+async def test_upload_errors(
+    client: AsyncClient,
+    make_user: MakeUser,
+    settings: Settings,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    missing_template = {**MAPPING, "template": {"mode": "fixed", "template_id": 999_999}}
+    response = await _upload(client, headers, campaign_id, [VALID_ROW], missing_template)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "template_not_found"
+
+    unknown = {**MAPPING, "attribute_cols": ["cidade"]}
+    response = await _upload(client, headers, campaign_id, [VALID_ROW], unknown)
+    assert response.json()["error"]["code"] == "unknown_columns"
+
+    bad = {**MAPPING, "template": {"mode": "magic"}}
+    assert (await _upload(client, headers, campaign_id, [VALID_ROW], bad)).json()["error"][
+        "code"
+    ] == "invalid_mapping"
+
+    operator = auth_headers(await make_user(UserRole.OPERATOR), settings)
+    assert (await _upload(client, operator, campaign_id, [VALID_ROW])).status_code == 403
+
+
+async def test_list_export_and_preview(
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(
+        client,
+        headers,
+        campaign_id,
+        [
+            VALID_ROW,
+            "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",
+            "21977776666;Caio;sim;nao_existe;;a;b;c;;",
+        ],
+    )
+
+    listing = (
+        await client.get(f"/campaigns/{campaign_id}/recipients?status=skipped", headers=headers)
+    ).json()
+    assert listing["total"] == 2
+    found = (await client.get(f"/campaigns/{campaign_id}/recipients?q=Caio", headers=headers)).json()
+    assert [item["contact"]["name"] for item in found["items"]] == ["Caio"]
+    by_raw = (await client.get(f"/campaigns/{campaign_id}/recipients?q=9743-6706", headers=headers)).json()
+    assert {item["raw_phone"] for item in by_raw["items"]} >= {"9743-6706"}
+
+    export = await client.get(f"/campaigns/{campaign_id}/recipients/export.csv", headers=headers)
+    assert export.status_code == 200 and export.headers["content-type"].startswith("text/csv")
+    text = export.content.decode("utf-8")
+    assert text.startswith("﻿linha;telefone;nome;codigos;motivos\r\n")
+    rows = text.strip().split("\r\n")[1:]
+    assert rows == [
+        "3;9743-6706;;INVALID_PHONE;Telefone inválido: falta DDD.",
+        "4;21977776666;Caio;TEMPLATE_NOT_FOUND;Template 'nao_existe' (pt_BR) não encontrado.",
+    ]
+
+    preview = (await client.get(f"/campaigns/{campaign_id}/preview?index=0", headers=headers)).json()
+    assert preview["contact"]["name"] == "Ana" and preview["template_name"] == "oferta_produto"
+    assert preview["preview"]["body"].startswith("Ana, chegou JBL Flip na Cluster")
+    again = await client.get(
+        f"/campaigns/{campaign_id}/preview?recipient_id={preview['recipient_id']}", headers=headers
+    )
+    assert again.json() == preview
+    assert (await client.get(f"/campaigns/{campaign_id}/preview?index=5", headers=headers)).status_code == 404
+    skipped_id = listing["items"][0]["id"]
+    no_template = await client.get(
+        f"/campaigns/{campaign_id}/preview?recipient_id={skipped_id}", headers=headers
+    )
+    assert no_template.json()["error"]["code"] == "preview_unavailable"
+
+
+# ---------------- estimativa ----------------
+
+
+async def test_estimate_matches_manual_calculation(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    analyst: User,
+    templates: dict[str, Template],
+) -> None:
+    other = (await upsert_contact(db_session, "21900001111", opt_in=True, source="s")).contact
+    await db_session.commit()
+    await _sent_elsewhere(
+        db_session, analyst, templates["reativacao_cliente"], other, datetime.now(UTC) - timedelta(hours=2)
+    )
+
+    campaign_id = await _create(client, headers, budget_cap_usd="0.10")
+    await _upload(
+        client,
+        headers,
+        campaign_id,
+        [
+            VALID_ROW,
+            "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;",
+            "21912342222;Lia;sim;reativacao_cliente;;Lia;;;;",
+            "21988887777;Bia;não;oferta_produto;;a;b;c;;",  # inválida: fora da conta
+        ],
+    )
+    estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
+    # 3 marketing × 0,0625 = 0,1875 (máximo); × 0,79 = 0,148125 (esperado); × 5,30 = R$ 0,79.
+    assert estimate["valid"] == 3
+    assert estimate["by_category"] == {
+        "MARKETING": {
+            "count": 3,
+            "endpoint": "mock",
+            "unit_price_usd": "0.062500",
+            "cost_usd_expected": "0.148125",
+            "cost_usd_max": "0.187500",
+        }
+    }
+    assert estimate["expected_delivered"] == 2  # 3 × 0,79 = 2,37
+    assert (estimate["cost_usd_max"], estimate["cost_usd_expected"]) == ("0.187500", "0.148125")
+    assert estimate["cost_brl_expected"] == "0.79"
+    assert estimate["surcharge_note"] is None
+    assert estimate["messaging_limit"] == {
+        "limit": 250,
+        "used_last_24h": 1,
+        "available_now": 249,
+        "days_needed": 1,
+    }
+    assert estimate["budget_cap_usd"] == "0.10" and estimate["budget_ok"] is False
+
+
+async def test_used_last_24h_counts_distinct_contacts(
+    db_session: AsyncSession, analyst: User, templates: dict[str, Template]
+) -> None:
+    now = datetime.now(UTC)
+    contact = (await upsert_contact(db_session, "21900001111")).contact
+    another = (await upsert_contact(db_session, "21900002222")).contact
+    await db_session.commit()
+    oferta = templates["oferta_produto"]
+    await _sent_elsewhere(db_session, analyst, oferta, contact, now - timedelta(hours=1))
+    await _sent_elsewhere(db_session, analyst, oferta, contact, now - timedelta(hours=3))
+    await _sent_elsewhere(db_session, analyst, oferta, another, now - timedelta(hours=25))
+    assert await used_last_24h(db_session, now) == 1
+
+
+# ---------------- início e transições ----------------
+
+
+async def _audit_transitions(session: AsyncSession, campaign_id: int) -> list[tuple[str, str]]:
+    rows = await session.scalars(
+        select(AuditLog)
+        .where(AuditLog.action == "campaign.transition", AuditLog.entity_id == str(campaign_id))
+        .order_by(AuditLog.id)
+    )
+    return [(row.data["from"], row.data["to"]) for row in rows]
+
+
+async def test_start_blocked_without_valid_recipients(
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "no_valid_recipients"
+    await _upload(client, headers, campaign_id, ["21988887777;Bia;não;oferta_produto;;a;b;c;;"])
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.json()["error"]["code"] == "no_valid_recipients"
+
+
+async def test_start_blocked_when_template_is_no_longer_approved(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    oferta = templates["oferta_produto"]
+    oferta.status = TemplateStatus.PAUSED
+    await db_session.commit()
+
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "template_not_approved"
+    assert "oferta_produto (pt_BR)" in response.json()["error"]["details"]["templates"]
+    assert (await db_session.get(Campaign, campaign_id)) is not None
+    assert [r.status for r in await _recipients(db_session, campaign_id)] == [RecipientStatus.DRAFT]
+
+
+async def test_start_blocked_by_budget(
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers, budget_cap_usd="0.05")
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "budget_exceeded"
+
+
+async def test_start_now_queues_valid_rows_and_locks_the_draft(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    analyst: User,
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers, budget_cap_usd="1")
+    await _upload(client, headers, campaign_id, [VALID_ROW, "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;"])
+    before = datetime.now(UTC)
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "running" and body["approved_by"] == analyst.id
+    assert body["started_at"] is not None and body["estimated_cost_usd"] == "0.049375"
+    assert body["counts"] == {"queued": 1, "skipped": 1}
+
+    valid, skipped = await _recipients(db_session, campaign_id)
+    assert valid.status is RecipientStatus.QUEUED and valid.next_attempt_at is not None
+    assert valid.next_attempt_at >= before
+    assert skipped.status is RecipientStatus.SKIPPED and skipped.next_attempt_at is None
+    assert await _audit_transitions(db_session, campaign_id) == [("draft", "running")]
+
+    assert (await client.patch(f"/campaigns/{campaign_id}", headers=headers, json={"name": "x"})).json()[
+        "error"
+    ]["code"] == "campaign_not_draft"
+    assert (await _upload(client, headers, campaign_id, [VALID_ROW])).status_code == 409
+    again = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert again.json()["error"]["code"] == "campaign_not_draft"
+
+
+async def test_start_scheduled(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    past = await client.post(
+        f"/campaigns/{campaign_id}/start", headers=headers, json={"scheduled_at": "2020-01-01T09:00:00-03:00"}
+    )
+    assert past.json()["error"]["code"] == "scheduled_in_past"
+
+    when = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    response = await client.post(
+        f"/campaigns/{campaign_id}/start", headers=headers, json={"scheduled_at": when.isoformat()}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "scheduled" and response.json()["started_at"] is None
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.QUEUED and recipient.next_attempt_at == when
+
+
+async def test_pause_resume_cancel_and_invalid_transitions(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(
+        client, headers, campaign_id, [VALID_ROW, "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;"]
+    )
+
+    draft_pause = await client.post(f"/campaigns/{campaign_id}/pause", headers=headers)
+    assert draft_pause.status_code == 409 and draft_pause.json()["error"]["code"] == "invalid_transition"
+    assert "rascunho" in draft_pause.json()["error"]["message"]
+
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert (await client.post(f"/campaigns/{campaign_id}/resume", headers=headers)).status_code == 409
+
+    paused = await client.post(
+        f"/campaigns/{campaign_id}/pause", headers=headers, json={"reason": "qualidade"}
+    )
+    assert paused.json()["status"] == "paused" and paused.json()["pause_reason"] == "qualidade"
+    resumed = await client.post(f"/campaigns/{campaign_id}/resume", headers=headers)
+    assert resumed.json()["status"] == "running" and resumed.json()["pause_reason"] is None
+
+    # Um destinatário já saiu; o outro está na fila.
+    first, second = await _recipients(db_session, campaign_id)
+    first.status = RecipientStatus.SENT
+    await db_session.commit()
+    cancelled = await client.post(f"/campaigns/{campaign_id}/cancel", headers=headers)
+    assert cancelled.json()["status"] == "cancelled" and cancelled.json()["finished_at"] is not None
+    first, second = await _recipients(db_session, campaign_id)
+    assert (first.status, second.status) == (RecipientStatus.SENT, RecipientStatus.CANCELLED)
+
+    again = await client.post(f"/campaigns/{campaign_id}/cancel", headers=headers)
+    assert again.status_code == 409 and again.json()["error"]["code"] == "invalid_transition"
+    assert await _audit_transitions(db_session, campaign_id) == [
+        ("draft", "running"),
+        ("running", "paused"),
+        ("paused", "running"),
+        ("running", "cancelled"),
+    ]
+
+
+async def test_cancel_draft_campaign(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+    response = await client.post(f"/campaigns/{campaign_id}/cancel", headers=headers)
+    assert response.status_code == 200 and response.json()["status"] == "cancelled"
+    count = await db_session.scalar(
+        select(func.count()).select_from(AuditLog).where(AuditLog.action == "campaign.transition")
+    )
+    assert count == 1
+
+
+async def test_example_csv_from_docs(
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    """docs/exemplos/campanha_exemplo.csv: 8 válidas (inclui finais 0000/1111 do mock) e 2 inválidas."""
+    content = (Path(__file__).parents[3] / "docs" / "exemplos" / "campanha_exemplo.csv").read_bytes()
+    campaign_id = await _create(client, headers)
+    response = await client.post(
+        f"/campaigns/{campaign_id}/recipients",
+        headers=headers,
+        files={"file": ("campanha_exemplo.csv", content, "text/csv")},
+        data={"mapping": json.dumps(MAPPING)},
+    )
+    body = response.json()
+    assert (body["total"], body["valid"], body["skipped"]) == (10, 8, 2), body
+    assert body["by_reason"] == {"INVALID_PHONE": 1, "NO_OPT_IN": 1}
+    estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
+    assert estimate["valid"] == 8 and estimate["cost_usd_max"] == "0.500000"
+
+
+# ---------------- revisão de integração: consentimento, fila, template, categoria ----------------
+
+
+@pytest.mark.parametrize("prior_upload", [False, True], ids=["contato_novo", "ja_era_draft"])
+@pytest.mark.parametrize("order", ["sim_then_nao", "nao_then_sim"])
+async def test_duplicate_phone_with_conflicting_opt_in_never_stays_pending(
+    order: str,
+    prior_upload: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    if prior_upload:  # o contato já estava válido (draft) por um upload anterior com "sim"
+        await _upload(client, headers, campaign_id, [VALID_ROW])
+        (before,) = await _recipients(db_session, campaign_id)
+        assert before.status is RecipientStatus.DRAFT
+
+    yes = "21997436706;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;"
+    no = "552197436706;Ana;não;oferta_produto;;Ana;JBL Flip;sexta;;"  # mesmo número, sem o 9º dígito
+    lines = [yes, no] if order == "sim_then_nao" else [no, yes]
+    body = (await _upload(client, headers, campaign_id, lines)).json()
+    assert (body["total"], body["valid"], body["skipped"]) == (2, 0, 2)
+    assert body["by_reason"] == {"NO_OPT_IN": 1, "DUPLICATE_IN_CAMPAIGN": 1}
+    assert [e["code"] for item in body["sample_invalid"] for e in item["errors"]] == [
+        "NO_OPT_IN",
+        "DUPLICATE_IN_CAMPAIGN",
+    ]
+
+    contact = (
+        await db_session.scalars(
+            select(Contact)
+            .where(Contact.phone_e164 == "5521997436706")
+            .execution_options(populate_existing=True)
+        )
+    ).one()
+    assert contact.opt_in_status is OptInStatus.UNKNOWN
+    recipients = await _recipients(db_session, campaign_id)
+    assert len(recipients) == 2
+    assert all(r.status is RecipientStatus.SKIPPED for r in recipients)
+    assert [r.contact_id for r in recipients] == [contact.id, None]  # a duplicada é só relatório
+
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert start.status_code == 422 and start.json()["error"]["code"] == "no_valid_recipients"
+    assert not [r for r in await _recipients(db_session, campaign_id) if r.status is RecipientStatus.QUEUED]
+
+    export = (await client.get(f"/campaigns/{campaign_id}/recipients/export.csv", headers=headers)).text
+    assert ";NO_OPT_IN;" in export and ";DUPLICATE_IN_CAMPAIGN;" in export
+
+    again = (await _upload(client, headers, campaign_id, lines)).json()  # idempotente com a duplicada gravada
+    assert again == body and len(await _recipients(db_session, campaign_id)) == 2
+
+
+async def test_start_queue_invariants(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(
+        client,
+        headers,
+        campaign_id,
+        [
+            VALID_ROW,
+            "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;",
+            "21912342222;Lia;sim;reativacao_cliente;;Lia;;;;",
+            "552197436706;Ana de novo;sim;oferta_produto;;a;b;c;;",  # duplicada
+            "21988887777;Bia;não;oferta_produto;;a;b;c;;",  # sem opt-in
+            "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",  # sem contato
+        ],
+    )
+    before = {r.id: r.status for r in await _recipients(db_session, campaign_id)}
+    assert list(before.values()).count(RecipientStatus.DRAFT) == 3
+
+    when = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
+    started = await client.post(
+        f"/campaigns/{campaign_id}/start", headers=headers, json={"scheduled_at": when.isoformat()}
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["status"] == "scheduled"
+    assert started.json()["counts"] == {"queued": 3, "skipped": 3}
+
+    recipients = await _recipients(db_session, campaign_id)
+    assert {r.id for r in recipients} == set(before)  # nenhuma linha nova
+    for recipient in recipients:
+        if before[recipient.id] is RecipientStatus.DRAFT:
+            assert recipient.status is RecipientStatus.QUEUED and recipient.next_attempt_at == when
+        else:
+            assert recipient.status is RecipientStatus.SKIPPED and recipient.next_attempt_at is None
+
+    # Iniciar de novo não duplica nem reenfileira.
+    again = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert again.status_code == 409 and again.json()["error"]["code"] == "campaign_not_draft"
+    assert [(r.id, r.status, r.next_attempt_at) for r in await _recipients(db_session, campaign_id)] == [
+        (r.id, r.status, r.next_attempt_at) for r in recipients
+    ]
+
+    # Cancelamento: queued e deferred → cancelled; sending fica para o worker; skipped não muda.
+    queued = [r for r in recipients if r.status is RecipientStatus.QUEUED]
+    queued[1].status = RecipientStatus.DEFERRED
+    queued[2].status = RecipientStatus.SENDING
+    await db_session.commit()
+    cancelled = await client.post(f"/campaigns/{campaign_id}/cancel", headers=headers)
+    assert cancelled.status_code == 200
+    final = {r.id: r.status for r in await _recipients(db_session, campaign_id)}
+    assert final[queued[0].id] is RecipientStatus.CANCELLED
+    assert final[queued[1].id] is RecipientStatus.CANCELLED
+    assert final[queued[2].id] is RecipientStatus.SENDING
+    assert [s for i, s in final.items() if before[i] is RecipientStatus.SKIPPED] == [
+        RecipientStatus.SKIPPED
+    ] * 3
+    assert RecipientStatus.QUEUED not in final.values()
+
+
+OFERTA_BODY = (
+    "{{1}}, chegou {{2}} na Cluster com condição especial até {{3}}. Quer que a gente separe um pra você?"
+)
+OFERTA_BUTTONS = {
+    "type": "BUTTONS",
+    "buttons": [{"type": "QUICK_REPLY", "text": t} for t in ("Quero!", "Não, obrigado", "Parar promoções")],
+}
+
+
+def _oferta(body: str = OFERTA_BODY, buttons: dict[str, Any] = OFERTA_BUTTONS) -> list[dict[str, Any]]:
+    return [{"type": "BODY", "text": body, "example": {"body_text": [["Ana", "JBL Flip", "sexta"]]}}, buttons]
+
+
+async def _resync(session: AsyncSession, **changes: Any) -> None:
+    """Sincronização em que o oferta_produto voltou da Meta com `changes` (mesmo id local)."""
+    await sync_templates(session, _Source({"oferta_produto": changes}))
+    await session.commit()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param(
+            {"components": _oferta(body=OFERTA_BODY.replace("Cluster", "Cluster Leblon"))}, id="so_texto"
+        ),
+        pytest.param(
+            {"components": _oferta(buttons={**OFERTA_BUTTONS, "buttons": OFERTA_BUTTONS["buttons"][:2]})},
+            id="so_botoes",
+        ),
+        pytest.param({"category": TemplateCategory.UTILITY}, id="categoria"),
+        pytest.param(
+            {"components": _oferta(body=OFERTA_BODY + " Até {{4}}.")}, id="quantidade_de_parametros"
+        ),
+    ],
+)
+async def test_start_blocked_when_sync_changed_template_after_upload(
+    changes: dict[str, Any],
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(
+        client, headers, campaign_id, [VALID_ROW, "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;"]
+    )
+    await _resync(db_session, **changes)
+
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "template_changed"
+    assert response.json()["error"]["details"] == {"templates": ["oferta_produto (pt_BR)"]}
+    # Nada de início parcial: campanha e linhas intactas.
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None and campaign.status is CampaignStatus.DRAFT and campaign.approved_by is None
+    assert [(r.status, r.next_attempt_at) for r in await _recipients(db_session, campaign_id)] == [
+        (RecipientStatus.DRAFT, None),
+        (RecipientStatus.DRAFT, None),
+    ]
+    assert await _audit_transitions(db_session, campaign_id) == []
+
+    # Reenviar o CSV revalida contra o template novo: libera, ou aponta o que não serve mais.
+    lines = [VALID_ROW, "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;"]
+    revalidated = (await _upload(client, headers, campaign_id, lines)).json()
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    if "{{4}}" in str(changes):
+        assert revalidated["by_reason"] == {"PARAM_COUNT_MISMATCH": 2}
+        assert start.json()["error"]["code"] == "no_valid_recipients"
+    else:
+        assert revalidated["valid"] == 2 and start.status_code == 200
+
+
+async def test_fingerprints_recorded_on_upload_and_kept_consistent(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    oferta, reativacao = templates["oferta_produto"], templates["reativacao_cliente"]
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, "21988887777;Bia;não;nao_existe;;a;;;;"])
+
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None
+    first = dict(campaign.template_fingerprints)
+    assert first == {str(oferta.id): template_fingerprint(oferta)}  # só templates de linhas válidas
+    assert len(first[str(oferta.id)]) == 64
+
+    # Sincronização sem mudança real de conteúdo (e status pausado → aprovado) não muda o fingerprint.
+    await _resync(db_session, status=TemplateStatus.PAUSED)
+    await _resync(db_session)
+    await db_session.refresh(oferta)
+    assert template_fingerprint(oferta) == first[str(oferta.id)]
+
+    # O template muda; um 2º arquivo traz OUTRO contato do mesmo template, mas não a linha da Ana
+    # (validada contra a versão antiga): o upload inteiro é recusado e nada é gravado.
+    await _resync(db_session, components=_oferta(body=OFERTA_BODY.replace("Cluster", "Loja")))
+    hugo = "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;"
+    lia = "21912342222;Lia;sim;reativacao_cliente;;Lia;;;;"
+    partial = await _upload(client, headers, campaign_id, [hugo, lia])
+    assert partial.status_code == 409 and partial.json()["error"]["code"] == "template_changed"
+    assert partial.json()["error"]["details"] == {"templates": ["oferta_produto (pt_BR)"]}
+    assert len(await _recipients(db_session, campaign_id)) == 2
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None and campaign.template_fingerprints == first
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert start.json()["error"]["code"] == "template_changed"
+
+    # Com todas as linhas do oferta no arquivo, tudo é revalidado contra a versão atual.
+    full = await _upload(client, headers, campaign_id, [VALID_ROW, hugo, lia])
+    assert full.status_code == 200, full.text
+    await db_session.refresh(oferta)
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None
+    assert campaign.template_fingerprints == {
+        str(oferta.id): template_fingerprint(oferta),
+        str(reativacao.id): template_fingerprint(reativacao),
+    }
+    assert campaign.template_fingerprints[str(oferta.id)] != first[str(oferta.id)]
+    started = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert started.status_code == 200 and started.json()["counts"] == {"queued": 3, "skipped": 1}
+
+
+async def test_start_without_recorded_fingerprint_is_blocked(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    """Linhas válidas sem fingerprint (ex.: dados anteriores ao B07.2) não começam no escuro."""
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    campaign = await db_session.get(Campaign, campaign_id)
+    assert campaign is not None
+    campaign.template_fingerprints = {}
+    await db_session.commit()
+    response = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "template_changed"
+
+
+async def test_authentication_category_is_blocked(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    body = (
+        await _upload(client, headers, campaign_id, ["21997436706;Ana;sim;codigo_acesso;;123456;;;;"])
+    ).json()
+    assert body["valid"] == 0 and body["by_reason"] == {"TEMPLATE_CATEGORY_UNSUPPORTED": 1}
+    message = body["sample_invalid"][0]["errors"][0]["message"]
+    assert "AUTHENTICATION" in message and "não são suportados" in message
+
+    fixed = {**MAPPING, "template": {"mode": "fixed", "template_id": templates["codigo_acesso"].id}}
+    response = await _upload(client, headers, campaign_id, [VALID_ROW], fixed)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "template_category_unsupported"
+
+    # A Meta recategorizou um template já validado: estimativa e início recusam com erro claro.
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await sync_templates(
+        db_session, _Source({"oferta_produto": {"category": TemplateCategory.AUTHENTICATION}})
+    )
+    await db_session.commit()
+    estimate = await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)
+    assert estimate.status_code == 409 and estimate.json()["error"]["code"] == "template_category_unsupported"
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert start.status_code == 409 and start.json()["error"]["code"] == "template_category_unsupported"
+    assert start.json()["error"]["details"] == {"templates": {"oferta_produto (pt_BR)": "AUTHENTICATION"}}
+    assert "AUTHENTICATION" in start.json()["error"]["message"]

@@ -4,6 +4,8 @@ Um template é um contrato: número e formato de parâmetros fixos. Validar cont
 enfileirar evita os erros 132000/132012 em massa.
 """
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -342,6 +344,26 @@ def validate_params(template: Template, params: Params | None, header_value: str
     elif has_value:
         errors.append("Este template não tem variável no header; remova o valor do header.")
     return errors
+
+
+def template_fingerprint(template: Template) -> str:
+    """SHA-256 do que define a mensagem renderizada pela Meta e o endpoint/preço do envio.
+
+    JSON determinístico (chaves ordenadas, sem espaços, UTF-8). O status NÃO entra: é conferido à parte
+    (um template pausado e reaprovado sem edição continua sendo o mesmo conteúdo).
+    """
+    data = {
+        "provider": str(template.provider),
+        "id": template.id,
+        "provider_template_id": template.provider_template_id,
+        "name": template.name,
+        "language": template.language,
+        "category": str(template.category),
+        "parameter_format": str(template.parameter_format),
+        "components": template.components,
+    }
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def template_issues(template: Template) -> list[str]:

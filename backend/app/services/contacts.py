@@ -232,7 +232,7 @@ def missing_columns(table: CsvTable, mapping: ImportMapping) -> list[str]:
     return [col for col in mapping.columns() if col not in table.headers]
 
 
-async def _preload(session: AsyncSession, phones: Iterable[str]) -> dict[str, Contact]:
+async def preload_by_variants(session: AsyncSession, phones: Iterable[str]) -> dict[str, Contact]:
     """Mapa variante → contato para todos os telefones do arquivo (poucas consultas, não uma por linha)."""
     variants = sorted({v for digits in phones for v in br_variants(digits)})
     by_variant: dict[str, Contact] = {}
@@ -285,7 +285,7 @@ async def import_contacts(
         seen[phone.digits] = item
         parsed.append(item)
 
-    existing = await _preload(session, (p.digits for p in parsed))
+    existing = await preload_by_variants(session, (p.digits for p in parsed))
     now = _now()
     for item in parsed:
         contact = existing.get(item.digits)
