@@ -53,7 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(health.router)
-    app.include_router(api_router, prefix="/api")
+    app.include_router(api_router)
     return app
 
 

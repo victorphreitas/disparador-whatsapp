@@ -1,0 +1,6 @@
+Migrações do banco (Alembic, template async).
+
+  make migrate                       # alembic upgrade head
+  make migration m="descricao"       # autogenerate; REVISE o arquivo antes de aplicar
+
+A URL vem de DATABASE_URL (Settings). Para outro banco: alembic -x url=postgresql+asyncpg://... upgrade head

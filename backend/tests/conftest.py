@@ -1,17 +1,24 @@
 """Fixtures globais. Os testes usam SEMPRE o banco de TEST_DATABASE_URL (CLAUDE.md, regra 2)."""
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import pytest
+from alembic.config import Config
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from app import models  # noqa: F401  # registra os modelos no Base.metadata
-from app.core.config import Settings, get_settings
-from app.core.db import Base, create_engine, get_session
+from alembic import command
+from app import models  # noqa: F401  # registra as tabelas no Base.metadata (TRUNCATE)
+from app.core.config import BACKEND_DIR, Settings, get_settings
+from app.core.db import Base, create_engine, create_sessionmaker, get_session
+from app.core.security import create_access_token, hash_password
 from app.main import create_app
+from app.models import User
+from app.models.enums import UserRole
 
 
 @pytest.fixture(scope="session")
@@ -29,29 +36,47 @@ def test_settings() -> Settings:
 
 
 @pytest.fixture(scope="session")
-async def engine(test_settings: Settings) -> AsyncIterator[AsyncEngine]:
+def alembic_config(test_settings: Settings) -> Config:
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    # "%" precisa ser escapado no ConfigParser.
+    config.set_main_option("sqlalchemy.url", test_settings.database_url.get_secret_value().replace("%", "%%"))
+    config.attributes["configure_logger"] = False
+    return config
+
+
+async def run_alembic(config: Config, action: str, revision: str) -> None:
+    """O env.py usa asyncio.run(); por isso roda numa thread, fora do loop dos testes."""
+    func = command.upgrade if action == "upgrade" else command.downgrade
+    await asyncio.to_thread(func, config, revision)
+
+
+@pytest.fixture(scope="session")
+async def engine(test_settings: Settings, alembic_config: Config) -> AsyncIterator[AsyncEngine]:
     engine = create_engine(test_settings.database_url.get_secret_value())
-    # Por enquanto o schema vem do metadata; o B02 troca para `alembic upgrade head`.
+    # Schema sempre do zero, aplicado pelas migrações (o mesmo caminho da produção).
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text("DROP SCHEMA public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
+    await run_alembic(alembic_config, "upgrade", "head")
     yield engine
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
+
+
+async def truncate_all(engine: AsyncEngine) -> None:
+    tables = ", ".join(f'"{table.name}"' for table in Base.metadata.sorted_tables)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture
 async def db_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
-    """Sessão dentro de uma transação desfeita ao final: cada teste começa com o banco limpo."""
-    async with engine.connect() as conn:
-        trans = await conn.begin()
-        session = AsyncSession(bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    """Sessão real (pode dar commit); as tabelas são limpas ao final de cada teste."""
+    async with create_sessionmaker(engine)() as session:
         try:
             yield session
         finally:
-            await session.close()
-            await trans.rollback()
+            await session.rollback()
+    await truncate_all(engine)
 
 
 @pytest.fixture
@@ -69,3 +94,41 @@ def app(test_settings: Settings, db_session: AsyncSession) -> FastAPI:
 async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
         yield http_client
+
+
+# ---------------- usuários e autenticação ----------------
+
+DEFAULT_PASSWORD = "senha-forte-123"
+
+MakeUser = Callable[..., Awaitable[User]]
+
+
+@pytest.fixture
+def make_user(db_session: AsyncSession) -> MakeUser:
+    counter = 0
+
+    async def _make(
+        role: UserRole = UserRole.OPERATOR,
+        *,
+        email: str | None = None,
+        password: str = DEFAULT_PASSWORD,
+        is_active: bool = True,
+    ) -> User:
+        nonlocal counter
+        counter += 1
+        user = User(
+            email=email or f"{role.value}{counter}@exemplo.com",
+            name=f"{role.value.title()} {counter}",
+            password_hash=hash_password(password),
+            role=role,
+            is_active=is_active,
+        )
+        db_session.add(user)
+        await db_session.commit()
+        return user
+
+    return _make
+
+
+def auth_headers(user: User, settings: Settings) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user.id, user.role, settings)}"}

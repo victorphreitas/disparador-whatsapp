@@ -24,8 +24,9 @@ As regras permanentes do projeto estão em [`CLAUDE.md`](CLAUDE.md).
 cp backend/.env.example backend/.env   # depois ajuste senhas, JWT_SECRET e credenciais
 make db-up                             # sobe o Postgres (bancos "disparador" e "disparador_test")
 make venv                              # cria backend/.venv e instala dependências
-make migrate                           # (disponível após B02) aplica as migrações
-make api                               # API em http://localhost:8000 — teste: curl -s localhost:8000/health
+make migrate                           # aplica as migrações (alembic upgrade head)
+make admin                             # cria/atualiza o admin do .env (ADMIN_EMAIL/ADMIN_PASSWORD)
+make api                               # API em http://localhost:8000 — Swagger em /docs (botão Authorize)
 make worker                            # (disponível após B08) worker de envio
 make fe-install && make fe-dev         # (disponível após F01) frontend em http://localhost:5173
 ```
@@ -45,5 +46,5 @@ Detalhes do backend em [`backend/README.md`](backend/README.md).
 
 ## Documentação
 
-Em [`docs/`](docs/README.md): PRD (PDF), fluxograma e o plano de construção com os prompts
+Em [`docs/`](docs/README.md): PRD (PDF), fluxograma, [modelo de dados](docs/modelo_dados.md) e o plano de construção com os prompts
 (`PROMPTS_CLAUDE_CODE.pdf` / `.md`). A seção 3 do plano ("Decisões de arquitetura v1.1") prevalece sobre o PRD.

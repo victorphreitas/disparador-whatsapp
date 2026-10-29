@@ -1,0 +1,134 @@
+from datetime import datetime, time
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db import Base
+from app.models.base import IdMixin, TimestampMixin, str_enum
+from app.models.enums import (
+    QUEUE_STATUSES,
+    CampaignStatus,
+    OutcomeType,
+    Provider,
+    RecipientStatus,
+    SendEndpoint,
+)
+
+_QUEUE_STATUSES_SQL = ", ".join(f"'{status.value}'" for status in QUEUE_STATUSES)
+
+
+class Campaign(IdMixin, TimestampMixin, Base):
+    __tablename__ = "campaigns"
+    __table_args__ = (
+        CheckConstraint("rate_per_second IS NULL OR rate_per_second > 0", name="rate_per_second_positive"),
+        CheckConstraint(
+            "send_window_start IS NULL OR send_window_end IS NULL OR send_window_start < send_window_end",
+            name="send_window_order",
+        ),
+        CheckConstraint("budget_cap_usd IS NULL OR budget_cap_usd >= 0", name="budget_cap_non_negative"),
+    )
+
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[CampaignStatus] = mapped_column(
+        str_enum(CampaignStatus, "status"),
+        default=CampaignStatus.DRAFT,
+        server_default=CampaignStatus.DRAFT.value,
+    )
+    wa_provider: Mapped[Provider] = mapped_column(str_enum(Provider, "wa_provider"))
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # NULL = usa SEND_RATE_PER_SECOND / SEND_WINDOW_* do .env.
+    rate_per_second: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    send_window_start: Mapped[time | None] = mapped_column(Time)
+    send_window_end: Mapped[time | None] = mapped_column(Time)
+    # Índice do botão (texto) → desfecho, ex.: {"0": "interest", "1": "rejection", "2": "opt_out"} (D13).
+    button_outcomes: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
+    approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    pause_reason: Mapped[str | None] = mapped_column(Text)
+
+    recipients: Mapped[list["CampaignRecipient"]] = relationship(
+        back_populates="campaign", lazy="raise", passive_deletes=True
+    )
+
+
+class CampaignRecipient(IdMixin, TimestampMixin, Base):
+    """Um destinatário de uma campanha. ESTA TABELA É A FILA (D2): o worker usa FOR UPDATE SKIP LOCKED."""
+
+    __tablename__ = "campaign_recipients"
+    __table_args__ = (
+        # Idempotência no banco: no máximo 1 envio por (campanha, contato).
+        UniqueConstraint("campaign_id", "contact_id"),
+        Index(
+            "ix_campaign_recipients_queue",
+            "next_attempt_at",
+            "id",
+            postgresql_where=text(f"status IN ({_QUEUE_STATUSES_SQL})"),
+        ),
+        Index("ix_campaign_recipients_campaign_id_status", "campaign_id", "status"),
+        Index("ix_campaign_recipients_contact_id_sent_at", "contact_id", "sent_at"),
+        CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+        CheckConstraint("deferred_count >= 0", name="deferred_count_non_negative"),
+        CheckConstraint("cost_usd IS NULL OR cost_usd >= 0", name="cost_usd_non_negative"),
+    )
+
+    campaign_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("campaigns.id", ondelete="CASCADE"))
+    contact_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("contacts.id", ondelete="RESTRICT"))
+    template_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("templates.id", ondelete="RESTRICT"))
+    # Lista para POSITIONAL, dict para NAMED.
+    params: Mapped[list[Any] | dict[str, Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    header_media_url: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[RecipientStatus] = mapped_column(
+        str_enum(RecipientStatus, "status"),
+        default=RecipientStatus.DRAFT,
+        server_default=RecipientStatus.DRAFT.value,
+    )
+    validation_errors: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    wamid: Mapped[str | None] = mapped_column(String(255), unique=True)
+    wa_id: Mapped[str | None] = mapped_column(String(20))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    deferred_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[int | None] = mapped_column(Integer)
+    last_error_title: Mapped[str | None] = mapped_column(Text)
+    last_error_detail: Mapped[str | None] = mapped_column(Text)
+    endpoint_used: Mapped[SendEndpoint | None] = mapped_column(str_enum(SendEndpoint, "endpoint_used"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[OutcomeType | None] = mapped_column(str_enum(OutcomeType, "outcome"))
+    pricing_category: Mapped[str | None] = mapped_column(String(32))
+    billable: Mapped[bool | None] = mapped_column(Boolean)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+
+    campaign: Mapped[Campaign] = relationship(back_populates="recipients", lazy="raise")

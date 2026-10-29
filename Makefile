@@ -12,7 +12,7 @@ PYTHON_BIN ?= python3.12
 VENV       := backend/.venv
 PY         := $(abspath $(VENV))/bin/python
 
-.PHONY: help db-up db-down db-logs db-psql venv lock api worker migrate migration test lint fmt \
+.PHONY: help db-up db-down db-logs db-psql venv lock api worker migrate migration admin test lint fmt \
         fe-install fe-dev fe-build fe-test ngrok
 
 help: ## Lista os alvos disponíveis
@@ -52,6 +52,9 @@ migrate: ## Aplica as migrações (alembic upgrade head)
 migration: ## Cria migração autogerada. Uso: make migration m="descricao"
 	@test -n "$(m)" || (echo 'Informe a mensagem: make migration m="descricao"' && exit 1)
 	cd backend && $(PY) -m alembic revision --autogenerate -m "$(m)"
+
+admin: ## Cria/atualiza o admin a partir de ADMIN_EMAIL/ADMIN_PASSWORD/ADMIN_NAME (idempotente)
+	cd backend && $(PY) -m scripts.create_admin
 
 test: ## Roda os testes (pytest)
 	cd backend && $(PY) -m pytest
