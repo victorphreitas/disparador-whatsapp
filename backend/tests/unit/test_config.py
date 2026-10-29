@@ -127,3 +127,14 @@ def test_secrets_are_not_exposed_in_repr() -> None:
     settings = make(wa_provider="d360", d360_api_key="super-secret-key")
     assert "super-secret-key" not in repr(settings)
     assert settings.d360_api_key.get_secret_value() == "super-secret-key"
+
+
+def test_mm_fallback_error_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert make().d360_mm_fallback_error_codes == []
+    assert make(d360_mm_fallback_error_codes="123, 456").d360_mm_fallback_error_codes == [123, 456]
+    monkeypatch.setenv("D360_MM_FALLBACK_ERROR_CODES", "")
+    assert make().d360_mm_fallback_error_codes == []
+    monkeypatch.setenv("D360_MM_FALLBACK_ERROR_CODES", "999001")
+    assert make().d360_mm_fallback_error_codes == [999001]
+    with pytest.raises(ValidationError):
+        make(d360_mm_fallback_error_codes="abc")

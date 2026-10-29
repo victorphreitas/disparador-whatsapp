@@ -21,6 +21,7 @@ WaProvider = Literal["mock", "meta", "d360"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Rate = Annotated[float, Field(ge=0, le=1)]
 CommaList = Annotated[list[str], NoDecode]
+CommaIntList = Annotated[list[int], NoDecode]
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -86,6 +87,8 @@ class Settings(BaseSettings):
     d360_api_key: SecretStr = SecretStr("")
     d360_use_marketing_messages_api: bool = True
     d360_mm_fallback_to_messages: bool = True
+    # Códigos de erro do /marketing_messages que autorizam UM reenvio por /messages. Vazio = nunca.
+    d360_mm_fallback_error_codes: CommaIntList = []
 
     # ================= WEBHOOK =================
     webhook_public_url: str = ""
@@ -134,7 +137,7 @@ class Settings(BaseSettings):
     llm_model: str = ""
 
     # ---------------- validadores de campo ----------------
-    @field_validator("send_window_days", "opt_out_keywords", mode="before")
+    @field_validator("send_window_days", "opt_out_keywords", "d360_mm_fallback_error_codes", mode="before")
     @classmethod
     def _split_comma_list(cls, value: object) -> object:
         if isinstance(value, str):

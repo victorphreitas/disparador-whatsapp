@@ -71,3 +71,94 @@ tests/         unit/, integration/, fixtures/webhooks/; conftest.py
 - Auditoria: `app/services/audit.py::log_action(...)` grava em `audit_logs` (login, criação/alteração de usuário,
   bootstrap do admin; próximas tarefas: aprovação e início de campanha).
 - `make admin` cria ou atualiza o admin a partir de `ADMIN_EMAIL`/`ADMIN_PASSWORD`/`ADMIN_NAME` (idempotente).
+
+## Provedores WhatsApp (`app/providers/`)
+
+Uma interface (`base.py::WhatsAppProvider`) e três implementações, escolhidas por `WA_PROVIDER` (D1):
+
+| Provedor | Arquivo | Envio | Templates |
+|---|---|---|---|
+| `mock` | `mock.py` | nada sai da máquina; wamid `wamid.MOCK.<hex>` | 3 demo pt_BR aprovados |
+| `meta` | `meta_cloud.py` | `{GRAPH}/{versão}/{PHONE_NUMBER_ID}/messages` (ou `/marketing_messages` com `META_USE_MARKETING_MESSAGES_API=true` e categoria MARKETING) | `/{WABA_ID}/message_templates` (com paginação) |
+| `d360` | `d360.py` | `{D360_BASE_URL}{D360_MESSAGES_PATH}`; marketing em produção vai para `/marketing_messages` (`STRICT`); fallback único para `/messages` (+7%) só com código listado | `/v1/configs/templates`; no sandbox, lista fixa (`d360_sandbox_templates.py`) |
+
+- `payload.py` monta o JSON da Cloud API uma única vez para todos (e sanitiza parâmetros).
+- `errors.py` traduz o código de erro em **tipo de reação** (`ErrorKind`, Apêndice 13.1 + 131062 do BSUID).
+  Código novo nos logs → confira na documentação da Meta e acrescente na tabela.
+- Destino: `to` (telefone), `recipient` (BSUID, ex.: `BR.1349…`) ou os dois — a Meta dá precedência ao telefone.
+  Com BSUID, o `SendResult` traz `user_id` e não `wa_id`.
+
+### Resultado de um envio: aceito, recusado ou desconhecido
+
+`SendResult.outcome` (`SendOutcome`) é o que o worker (B08) deve olhar; `ok` é só um atalho para `accepted`.
+
+| Situação | `outcome` | `ErrorKind` | O que fazer |
+|---|---|---|---|
+| 2xx com wamid (Meta 200; sandbox 360 201 sem `contacts`) | `accepted` | — | gravar wamid |
+| 4xx | `rejected` | pela tabela; 401/403 sem código → `ACCOUNT_FATAL` | reagir pelo tipo |
+| 5xx **com** erro da Cloud API (ex.: 131000) | `rejected` | `RETRYABLE` (ou pela tabela) | backoff |
+| Conexão não estabelecida (`ConnectError`, `ConnectTimeout`, `PoolTimeout`) | `rejected` | `RETRYABLE` | backoff (nada saiu) |
+| Timeout/queda **depois** do POST, 5xx de gateway sem erro da API, 2xx sem wamid | `unknown` | `OUTCOME_UNKNOWN` | marcar `unknown`, **nunca reenviar**; o webhook reconcilia por `biz_opaque_callback_data` |
+
+Sandbox 360dialog (sem código de erro mapeado): 403 → `RECIPIENT_FATAL` (destinatário não é o seu número),
+429 → `ACCOUNT_FATAL` (cota de 200 mensagens esgotada; tentar de novo não adianta).
+
+### Marketing Messages e fallback
+
+- Todo envio por `/marketing_messages` (Meta e 360dialog) leva `product_policy: "STRICT"`. Sem isso, o padrão da Meta
+  (`CLOUD_API_FALLBACK`) reroteia sozinho para a Cloud API e perdemos o controle do endpoint e do custo.
+- O fallback da 360dialog para `/messages` (+7%) acontece **uma vez** e só se **tudo** valer: `D360_MM_FALLBACK_TO_MESSAGES=true`,
+  recusa comprovada (nunca `unknown`), HTTP 4xx que não seja 401/403/429, código listado em `D360_MM_FALLBACK_ERROR_CODES`
+  e código não mapeado na tabela de erros.
+- A 360dialog não documenta o código de "conta sem Marketing Messages". Por isso a lista começa **vazia** (nenhum fallback).
+  No go-live (Q03): rode um envio de marketing, veja o código no log/`SendResult` e, se for esse o caso, coloque-o na lista.
+
+### Templates vindos do provedor
+
+Categoria desconhecida ou ausente (e `parameter_format` desconhecido) **não** é adivinhada: o template é descartado
+da sincronização com o warning `provider_template_skipped`. Categorias antigas documentadas são convertidas
+(TRANSACTIONAL → UTILITY, OTP → AUTHENTICATION).
+- Nenhum outro lugar do código chama a Meta/360dialog com httpx (CLAUDE.md, regra 3).
+
+### MockProvider: falhas determinísticas
+
+| Final do número | Resultado |
+|---|---|
+| `...0000` | 131026 → `SUPPRESS_CONTACT` |
+| `...1111` | 131049 → `DEFER_24H` |
+| `...2222` | 130429 → `RETRYABLE`, só na 1ª tentativa |
+| `...3333` | 132000 → `TEMPLATE_FATAL` |
+| `...4444` | `unknown` (resposta "perdida" após o POST), mas os webhooks saem: serve para testar a reconciliação |
+| outro | sucesso |
+
+Com `MOCK_EMIT_WEBHOOKS=true` (a partir do B09), cada envio aceito gera webhooks no formato da Meta
+(sent → delivered/failed → read → resposta), sorteados pelas taxas `MOCK_*_RATE`, com intervalo
+`MOCK_WEBHOOK_DELAY_SECONDS`, em `POST MOCK_WEBHOOK_TARGET` com o header `X-Mock-Token`.
+
+### Envio manual de teste: `make send-test`
+
+O `WA_PROVIDER` da linha de comando sobrescreve o do `.env`. O script imprime o payload realmente enviado (segredos
+mascarados) e o `SendResult`; sai com código 0 se a mensagem foi aceita, 1 se foi recusada **ou** se a aceitação é
+desconhecida (não reenvie: confira o celular/webhook) e 2 se a configuração ou os argumentos são inválidos.
+Sem `--category`, a categoria é **descoberta** na lista de templates do provedor (nome + idioma); se o template não
+estiver lá, o script para e pede `--category`.
+
+```bash
+# 1) mock — sem internet. Use um número que NÃO termine em 0000/1111/2222/3333 para ver sucesso:
+WA_PROVIDER=mock make send-test ARGS="--to 5521999998888 --template oferta_produto --lang pt_BR --param Ana --param 'JBL Flip' --param sexta"
+WA_PROVIDER=mock make send-test ARGS="--to 5521999990000 --template oferta_produto --param Ana --param X --param Y"  # falha 131026
+WA_PROVIDER=mock make send-test ARGS="--to 5521999998888 --template convite_evento_fotos --header-image https://exemplo.com/f.jpg --param Ana --param Bodytech --param sábado --button-payload 'r1|b0'"
+
+# 2) número de TESTE da Meta (grátis; o destino precisa estar na lista de até 5). Precisa de META_* no .env.
+WA_PROVIDER=meta make send-test ARGS="--to 55219XXXXXXXX --template hello_world --lang en_US"
+#    Erro 131030? Tente o número com e sem o 9º dígito (a lista guarda o wa_id).
+
+# 3) sandbox 360dialog (só para o seu número; máx. 200 mensagens). Precisa de D360_API_KEY no .env.
+WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template disclaimer --lang en"
+WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template first_welcome_messsage --lang en --param Ana"
+```
+
+Outras opções: `--recipient BR.123…` (envio por BSUID), `--named-param nome=Ana` (templates NAMED),
+`--header-text/--header-video/--header-document`,
+`--callback r:123` (padrão `test:<timestamp>`), `--category UTILITY|MARKETING|AUTHENTICATION` e
+`--text "..."` para texto livre (só funciona com a janela de 24h aberta; fora dela, erro 131047).

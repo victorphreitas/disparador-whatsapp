@@ -50,14 +50,16 @@ make ngrok
 ## Regras do WhatsApp que o código respeita
 - Fora da janela de 24h só sai template APROVADO; texto livre só com janela aberta.
 - Limite de contatos únicos por 24h (MESSAGING_LIMIT_24H, começa em 250).
-- 131049 → reagendar após ≥ 24h, uma única vez. 131026 e 131050 → suprimir contato. 130429, 131056, 5xx e
-  timeout → backoff exponencial.
+- 131049 → reagendar após ≥ 24h, uma única vez. 131026 e 131050 → suprimir contato. 130429, 131056, 5xx com
+  erro da API e falha de conexão antes do envio → backoff exponencial. Timeout/queda depois do POST, 5xx de
+  gateway sem erro da API ou 2xx sem wamid → aceitação desconhecida: marcar 'unknown' e NUNCA reenviar.
 - Parâmetros de template sem \n, \t ou 4+ espaços seguidos (sanitizar).
 - Opt-out (botão "Parar promoções" ou palavras SAIR/PARAR/STOP/CANCELAR/DESCADASTRAR) → supressão global
   imediata.
 - Números BR: o wa_id pode vir sem o 9º dígito. Guardar o wa_id da resposta de envio e casar contato por
   ele (com variantes BR).
-- Marketing pela 360dialog vai para /marketing_messages (sem sobretaxa); fallback /messages (+7%).
+- Marketing pela 360dialog vai para /marketing_messages (sem sobretaxa), sempre com product_policy=STRICT;
+  fallback /messages (+7%) só para códigos listados em D360_MM_FALLBACK_ERROR_CODES (vazio = nunca).
 
 ## Funil (definições oficiais)
 - enviadas = aceitas pela API (têm wamid)

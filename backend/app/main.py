@@ -12,6 +12,8 @@ from app.core.config import Settings, get_settings
 from app.core.db import dispose_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging, get_logger
+from app.providers.base import new_http_client
+from app.providers.factory import get_provider
 
 logger = get_logger(__name__)
 
@@ -25,7 +27,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         provider=settings.wa_provider,
         sandbox=settings.is_sandbox,
     )
+    app.state.http_client = new_http_client()
+    app.state.provider = get_provider(settings, app.state.http_client)
     yield
+    await app.state.http_client.aclose()
     await dispose_engine()
     logger.info("api_shutdown")
 
