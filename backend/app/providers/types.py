@@ -68,6 +68,8 @@ class _Addressed(_Frozen):
 class HeaderParam(_Frozen):
     type: Literal["text", "image", "video", "document"]
     value: str = Field(min_length=1, description="Texto do header ou URL https da mídia")
+    # Templates NAMED: nome da variável do header de texto (ex.: "nome" em "Oi {{nome}}").
+    parameter_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_]+$")
 
 
 class ButtonParam(_Frozen):

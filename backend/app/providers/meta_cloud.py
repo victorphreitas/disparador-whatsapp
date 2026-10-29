@@ -9,7 +9,9 @@ from app.models.enums import SendEndpoint, TemplateCategory
 from app.providers.base import post_message, request_json, templates_from_api
 from app.providers.payload import build_marketing_messages_payload, build_template_payload, build_text_payload
 from app.providers.types import (
+    ErrorKind,
     NotSupportedError,
+    ProviderError,
     ProviderRequestError,
     ProviderTemplate,
     SendResult,
@@ -75,6 +77,16 @@ class MetaCloudProvider:
             # paging.next já traz todos os parâmetros (inclusive o cursor "after").
             url = (body.get("paging") or {}).get("next")
             params = None
+        if url is not None:
+            # Lista truncada faria a sincronização marcar como UNKNOWN templates que existem.
+            raise ProviderRequestError(
+                ProviderError(
+                    code=None,
+                    title="Paginação incompleta",
+                    message=f"Mais de {MAX_TEMPLATE_PAGES} páginas de templates; sincronização abortada.",
+                    kind=ErrorKind.RETRYABLE,
+                )
+            )
         return templates
 
     async def set_webhook(self, url: str, basic_user: str, basic_pass: str) -> None:

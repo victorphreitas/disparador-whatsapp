@@ -33,7 +33,7 @@ def _header_component(req: SendTemplateRequest) -> dict[str, Any] | None:
     if req.header is None:
         return None
     if req.header.type == "text":
-        parameter = _text_param(req.header.value)
+        parameter = _text_param(req.header.value, req.header.parameter_name)
     else:
         media = req.header.type
         parameter = {"type": media, media: {"link": req.header.value}}

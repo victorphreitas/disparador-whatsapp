@@ -162,3 +162,40 @@ Outras opções: `--recipient BR.123…` (envio por BSUID), `--named-param nome=
 `--header-text/--header-video/--header-document`,
 `--callback r:123` (padrão `test:<timestamp>`), `--category UTILITY|MARKETING|AUTHENTICATION` e
 `--text "..."` para texto livre (só funciona com a janela de 24h aberta; fora dela, erro 131047).
+
+## Templates (`app/services/templates.py`, rotas `/templates`)
+
+Os templates são criados no WhatsApp Manager / Hub; o sistema só **sincroniza** (D6).
+
+| Rota | Quem | O que faz |
+|---|---|---|
+| `GET /templates?status=&category=&provider=` | logado | lista |
+| `GET /templates/{id}` | logado | detalhe + `issues` (o que impede o envio) |
+| `POST /templates/sync` | analyst/admin | sincroniza com o provedor do `WA_PROVIDER` (auditado) |
+| `POST /templates/{id}/preview` | logado | `{params, header_value}` → preview renderizado + `errors` + `issues` + `valid` |
+
+- **Sincronização:** upsert por (provedor, nome, idioma), grava `synced_at`. Template que sumiu do provedor vira
+  `UNKNOWN` (nunca é apagado: campanhas antigas o referenciam); se voltar, recebe o status novo. Só toca nos
+  templates do provedor atual. No sandbox da 360dialog usa a lista fixa; com `WA_PROVIDER=mock`, a API semeia os
+  3 templates demo na inicialização se ainda não houver nenhum.
+- **Análise:** conta variáveis `{{1}}` (pelo maior índice) e `{{nome}}` (na ordem da 1ª aparição), header
+  (TEXT/IMAGE/VIDEO/DOCUMENT), footer e botões.
+- **Só é enviável o que o payload builder representa** (lista positiva): componentes HEADER/BODY/FOOTER/BUTTONS,
+  header de texto com no máximo 1 variável ou de mídia, botões QUICK_REPLY, PHONE_NUMBER e URL fixa, e variáveis
+  no estilo do `parameter_format` (`{{1}}` em POSITIONAL, `{{nome}}` em NAMED). Todo o resto (localização, URL
+  dinâmica, COPY_CODE, FLOW, carrossel, componente/botão desconhecido, estilo misturado) vai para `issues` e o
+  preview dá `valid=false`. O teste `tests/unit/test_template_payload_contract.py` garante que todo `valid=true`
+  vira um payload coerente (header NAMED leva `parameter_name`).
+- **Sincronização tudo ou nada:** a lista completa do provedor (todas as páginas) é obtida antes de mexer no banco;
+  paginação que falha ou passa do limite aborta sem marcar nada como UNKNOWN. Upserts, marcações e auditoria
+  ficam na mesma transação: qualquer erro desfaz tudo.
+- **Validação (`validate_params`):** quantidade de parâmetros, nomes faltando/sobrando, parâmetro vazio ou com mais de
+  1024 caracteres, header de mídia sem URL ou sem `https://`, valor de header num template sem variável no header.
+  O preview usa o mesmo `sanitize_param` do envio.
+
+```bash
+# com a API no ar e um token (Swagger → Authorize):
+curl -s -X POST localhost:8000/templates/sync -H "Authorization: Bearer $TOKEN"
+curl -s -X POST localhost:8000/templates/1/preview -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"params": ["Ana", "Bodytech", "sábado"], "header_value": "https://exemplo.com/foto.jpg"}'
+```

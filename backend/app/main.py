@@ -9,13 +9,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.api.routes import health
 from app.core.config import Settings, get_settings
-from app.core.db import dispose_engine
+from app.core.db import dispose_engine, get_sessionmaker
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging, get_logger
 from app.providers.base import new_http_client
 from app.providers.factory import get_provider
+from app.services.templates import seed_mock_templates
 
 logger = get_logger(__name__)
+
+
+async def _seed_templates(app: FastAPI) -> None:
+    """WA_PROVIDER=mock sem templates → sincroniza os 3 demo. Falha aqui não impede a API de subir."""
+    try:
+        async with get_sessionmaker()() as session:
+            result = await seed_mock_templates(session, app.state.provider)
+        if result is not None:
+            logger.info("mock_templates_seeded", created=result.created)
+    except Exception as exc:
+        logger.warning("mock_templates_seed_failed", error=str(exc))
 
 
 @asynccontextmanager
@@ -29,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.http_client = new_http_client()
     app.state.provider = get_provider(settings, app.state.http_client)
+    await _seed_templates(app)
     yield
     await app.state.http_client.aclose()
     await dispose_engine()
