@@ -62,6 +62,7 @@ from app.services.campaign_state import transition
 from app.services.campaigns import check_templates_for_send
 from app.services.contacts import add_suppression, find_suppression
 from app.services.messaging_limit import next_slot_at, used_last_24h
+from app.services.phone import mask_phone
 from app.services.templates import header_parameter_name, render_preview
 from app.workers.rate import TokenBucket
 from app.workers.status import MESSAGING_LIMIT, add_alert, set_status
@@ -79,15 +80,6 @@ _MEDIA = {HeaderType.IMAGE: "image", HeaderType.VIDEO: "video", HeaderType.DOCUM
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def mask_phone(phone: str | None) -> str:
-    """5521997436706 → 5521*****6706 (logs nunca levam o número inteiro)."""
-    if not phone:
-        return ""
-    if len(phone) <= 8:
-        return "*" * len(phone)
-    return f"{phone[:4]}{'*' * (len(phone) - 8)}{phone[-4:]}"
 
 
 def retry_delay(settings: Settings, attempts: int, code: int | None, jitter: float) -> timedelta:

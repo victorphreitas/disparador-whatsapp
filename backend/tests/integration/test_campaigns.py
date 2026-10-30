@@ -693,6 +693,147 @@ async def test_pause_resume_cancel_and_invalid_transitions(
     ]
 
 
+async def _mark(
+    session: AsyncSession, recipient: CampaignRecipient, status: RecipientStatus, **fields: Any
+) -> None:
+    recipient.status = status
+    for key, value in fields.items():
+        setattr(recipient, key, value)
+    await session.commit()
+
+
+async def test_recipients_expose_progress_and_error_in_portuguese(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    first, second = await _recipients(db_session, campaign_id)
+    sent_at = datetime(2026, 10, 30, 14, 31, tzinfo=UTC)
+    await _mark(db_session, first, RecipientStatus.DELIVERED, attempts=1, sent_at=sent_at)
+    await _mark(
+        db_session,
+        second,
+        RecipientStatus.FAILED,
+        attempts=2,
+        last_error_code=131026,
+        last_error_title="Message undeliverable",
+    )
+
+    items = (await client.get(f"/campaigns/{campaign_id}/recipients", headers=headers)).json()["items"]
+
+    assert items[0]["attempts"] == 1 and items[0]["error_title_pt"] is None
+    assert items[0]["sent_at"].startswith("2026-10-30T14:31")
+    assert items[1]["last_error_code"] == 131026
+    assert items[1]["error_title_pt"].startswith("Mensagem não entregável")
+    assert "suprimido" in items[1]["error_action_pt"]
+
+
+async def test_failures_are_grouped_by_code_with_portuguese_texts(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW, NEW_PHONE_ROW, REATIVACAO_ROW])
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    rows = await _recipients(db_session, campaign_id)
+    await _mark(db_session, rows[0], RecipientStatus.FAILED, last_error_code=132000)
+    await _mark(db_session, rows[1], RecipientStatus.FAILED, last_error_code=132000)
+    await _mark(db_session, rows[2], RecipientStatus.FAILED, last_error_title="Falha local")
+    # Erro antigo numa linha que deu certo depois não conta como falha.
+    await _mark(db_session, rows[3], RecipientStatus.SENT, last_error_code=130429)
+
+    body = (await client.get(f"/campaigns/{campaign_id}/failures", headers=headers)).json()
+
+    assert [(g["code"], g["count"], g["kind"]) for g in body] == [
+        (132000, 2, "TEMPLATE_FATAL"),
+        (None, 1, "UNKNOWN"),
+    ]
+    assert body[0]["title_pt"] == "Quantidade de parâmetros diferente do template"
+    assert body[1]["title_pt"] == "Falha local"
+    assert body[0]["recommended_action_pt"].startswith("Revise o template")
+
+
+async def test_failures_of_a_missing_campaign_is_404(client: AsyncClient, headers: dict[str, str]) -> None:
+    assert (await client.get("/campaigns/999/failures", headers=headers)).status_code == 404
+
+
+async def test_campaign_exposes_who_approved_and_when(
+    client: AsyncClient,
+    headers: dict[str, str],
+    analyst: User,
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    draft = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+    assert draft["approved_by_name"] is None and draft["approved_at"] is None
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+
+    await client.post(f"/campaigns/{campaign_id}/pause", headers=headers)
+    body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+
+    assert body["approved_by_name"] == analyst.name
+    assert body["approved_at"] is not None
+
+
+async def test_report_csv_lists_all_recipients_masked_and_honors_filters(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [HUGO_ROW, BAD_PHONE_ROW])
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    (hugo, _) = await _recipients(db_session, campaign_id)
+    await _mark(
+        db_session,
+        hugo,
+        RecipientStatus.FAILED,
+        attempts=1,
+        last_error_code=131026,
+        sent_at=datetime(2026, 10, 30, 14, 31, tzinfo=UTC),
+    )
+
+    response = await client.get(f"/campaigns/{campaign_id}/recipients/report.csv", headers=headers)
+
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
+    assert f"campanha_{campaign_id}_destinatarios.csv" in response.headers["content-disposition"]
+    lines = response.content.decode("utf-8").strip().split("\r\n")
+    assert lines[0].startswith("\ufefflinha;telefone;nome;status;tentativas;codigo_erro;erro;enviada_em")
+    assert len(lines) == 3
+    first = lines[1].split(";")
+    assert first[1] == "5521*****6666" and first[2:6] == ["Hugo", "falhou", "1", "131026"]
+    assert first[6].startswith("Mensagem não entregável")
+    assert first[7] == "30/10/2026 11:31:00", "horário de São Paulo, não UTC"
+    assert "21955556666" not in response.text
+
+    only_failed = await client.get(
+        f"/campaigns/{campaign_id}/recipients/report.csv?status=failed", headers=headers
+    )
+    assert len(only_failed.text.strip().split("\r\n")) == 2
+
+
+@pytest.mark.parametrize("path", ["export.csv", "report.csv"])
+@pytest.mark.parametrize(
+    "payload", ["=HYPERLINK(1)", "+1+1", "-1+1", "@SUM(1)"], ids=["igual", "mais", "menos", "arroba"]
+)
+async def test_csv_exports_neutralize_formulas_from_the_file(
+    path: str,
+    payload: str,
+    client: AsyncClient,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    # Nome com fórmula e sem telefone válido: linha ignorada, presente nos dois exports.
+    await _upload(client, headers, campaign_id, [f"{payload};{payload};sim;oferta_produto;;a;b;c;;"])
+    await _upload(client, headers, campaign_id, [f"21922221111;{payload};sim;oferta_produto;;a;b;c;;"])
+
+    text = (await client.get(f"/campaigns/{campaign_id}/recipients/{path}", headers=headers)).text
+
+    cells = [cell for line in text.strip().split("\r\n")[1:] for cell in line.split(";")]
+    assert not [c for c in cells if c.strip('"').startswith(("=", "+", "-", "@"))], text
+    assert any(c.strip('"') == f"'{payload}" for c in cells), text
+
+
 async def test_cancel_draft_campaign(
     client: AsyncClient, db_session: AsyncSession, headers: dict[str, str]
 ) -> None:

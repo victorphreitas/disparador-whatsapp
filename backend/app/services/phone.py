@@ -88,3 +88,12 @@ def canonical_br(digits: str) -> str:
         ddd, rest = match.groups()
         return f"{BR_CC}{ddd}9{rest}"
     return digits
+
+
+def mask_phone(phone: str | None) -> str:
+    """5521997436706 → 5521*****6706 (logs nunca levam o número inteiro)."""
+    if not phone:
+        return ""
+    if len(phone) <= 8:
+        return "*" * len(phone)
+    return f"{phone[:4]}{'*' * (len(phone) - 8)}{phone[-4:]}"

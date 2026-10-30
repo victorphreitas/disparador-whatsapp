@@ -1,8 +1,7 @@
 """Campanhas: CRUD em rascunho, destinatários (CSV), preview, estimativa e transições de estado."""
 
-import csv
-import io
 import json
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
@@ -11,7 +10,7 @@ from sqlalchemy import ColumnElement, func, or_, select
 
 from app.api.deps import AnalystUser, CurrentUser, SessionDep, SettingsDep
 from app.core.errors import AppError
-from app.models import Campaign, CampaignRecipient, Contact, Template
+from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
 from app.models.enums import CampaignStatus, Provider, RecipientStatus
 from app.schemas.campaigns import (
     CampaignCreate,
@@ -20,6 +19,7 @@ from app.schemas.campaigns import (
     CampaignPatch,
     CampaignPreviewOut,
     EstimateOut,
+    FailureGroupOut,
     FixedTemplate,
     PauseIn,
     RecipientContact,
@@ -37,13 +37,31 @@ from app.services.campaign_recipients import (
     unsupported_category_message,
 )
 from app.services.campaign_state import transition
+from app.services.csv_export import render_csv
 from app.services.csv_import import MAX_BYTES, CsvError, read_csv
+from app.services.error_texts import error_text
+from app.services.phone import mask_phone
 from app.services.templates import render_preview
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 PageQuery = Annotated[int, Query(ge=1)]
 PageSizeQuery = Annotated[int, Query(ge=1, le=100)]
+
+_RECIPIENT_STATUS_PT: dict[RecipientStatus, str] = {
+    RecipientStatus.DRAFT: "válido",
+    RecipientStatus.SKIPPED: "ignorado",
+    RecipientStatus.QUEUED: "na fila",
+    RecipientStatus.SENDING: "enviando",
+    RecipientStatus.SENT: "enviada",
+    RecipientStatus.DELIVERED: "entregue",
+    RecipientStatus.READ: "lida",
+    RecipientStatus.FAILED: "falhou",
+    RecipientStatus.DEFERRED: "adiada",
+    RecipientStatus.SUPPRESSED: "suprimido",
+    RecipientStatus.CANCELLED: "cancelada",
+    RecipientStatus.UNKNOWN: "resultado desconhecido",
+}
 
 
 async def _get_campaign(session: SessionDep, campaign_id: int) -> Campaign:
@@ -53,9 +71,46 @@ async def _get_campaign(session: SessionDep, campaign_id: int) -> Campaign:
     return campaign
 
 
+async def _approval(session: SessionDep, campaign: Campaign) -> dict[str, Any]:
+    """Quem aprovou e quando: o start é a primeira transição a partir de draft (audit_logs)."""
+    if campaign.approved_by is None:
+        return {}
+    approver = await session.get(User, campaign.approved_by)
+    approved_at = await session.scalar(
+        select(AuditLog.created_at)
+        .where(
+            AuditLog.entity == "campaign",
+            AuditLog.entity_id == str(campaign.id),
+            AuditLog.action == "campaign.transition",
+            AuditLog.data["from"].astext == CampaignStatus.DRAFT.value,
+        )
+        .order_by(AuditLog.id)
+        .limit(1)
+    )
+    return {"approved_by_name": approver.name if approver else None, "approved_at": approved_at}
+
+
 async def _campaign_out(session: SessionDep, campaign: Campaign) -> CampaignOut:
     counts = await campaign_service.recipient_counts(session, [campaign.id])
-    return CampaignOut.model_validate(campaign).model_copy(update={"counts": counts[campaign.id]})
+    return CampaignOut.model_validate(campaign).model_copy(
+        update={"counts": counts[campaign.id], **await _approval(session, campaign)}
+    )
+
+
+def _recipient_out(recipient: CampaignRecipient, contact: Contact | None) -> RecipientOut:
+    update: dict[str, Any] = {"contact": RecipientContact.model_validate(contact) if contact else None}
+    if recipient.last_error_code is not None or recipient.last_error_title:
+        text = error_text(recipient.last_error_code, recipient.last_error_title)
+        update |= {"error_title_pt": text.title, "error_action_pt": text.action}
+    return RecipientOut.model_validate(recipient).model_copy(update=update)
+
+
+def _csv_response(content: str, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _jsonable(data: dict[str, Any]) -> dict[str, Any]:
@@ -280,12 +335,7 @@ async def list_recipients(
     rows = await session.execute(
         base.where(*filters).order_by(CampaignRecipient.id).offset((page - 1) * page_size).limit(page_size)
     )
-    items = [
-        RecipientOut.model_validate(recipient).model_copy(
-            update={"contact": RecipientContact.model_validate(contact) if contact else None}
-        )
-        for recipient, contact in rows.all()
-    ]
+    items = [_recipient_out(recipient, contact) for recipient, contact in rows.all()]
     return RecipientPage(items=items, total=total, page=page, page_size=page_size)
 
 
@@ -302,12 +352,10 @@ async def export_invalid(campaign_id: int, _user: CurrentUser, session: SessionD
         )
         .order_by(CampaignRecipient.row_number, CampaignRecipient.id)
     )
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
-    writer.writerow(["linha", "telefone", "nome", "codigos", "motivos"])
+    lines: list[list[Any]] = []
     for recipient, person in rows.all():
         errors = [e for e in recipient.validation_errors if e.get("level", "error") == "error"]
-        writer.writerow(
+        lines.append(
             [
                 recipient.row_number or "",
                 recipient.raw_phone or (person.phone_e164 if person else ""),
@@ -316,11 +364,97 @@ async def export_invalid(campaign_id: int, _user: CurrentUser, session: SessionD
                 " | ".join(e["message"] for e in errors),
             ]
         )
-    return Response(
-        content="﻿" + buffer.getvalue(),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="campanha_{campaign_id}_invalidos.csv"'},
+    return _csv_response(
+        render_csv(["linha", "telefone", "nome", "codigos", "motivos"], lines),
+        f"campanha_{campaign_id}_invalidos.csv",
     )
+
+
+@router.get("/{campaign_id}/recipients/report.csv")
+async def export_recipients(
+    campaign_id: int,
+    _user: CurrentUser,
+    session: SessionDep,
+    settings: SettingsDep,
+    status_filter: Annotated[RecipientStatus | None, Query(alias="status")] = None,
+    q: str | None = None,
+) -> Response:
+    """Todos os destinatários (ou o filtro da tela), com telefone mascarado e horários no fuso local."""
+    await _get_campaign(session, campaign_id)
+    rows = await session.execute(
+        select(CampaignRecipient, Contact)
+        .outerjoin(Contact, Contact.id == CampaignRecipient.contact_id)
+        .where(*_recipient_filters(campaign_id, status_filter, q))
+        .order_by(CampaignRecipient.id)
+    )
+
+    def local_time(value: datetime | None) -> str:
+        return value.astimezone(settings.tz).strftime("%d/%m/%Y %H:%M:%S") if value else ""
+
+    lines: list[list[Any]] = []
+    for recipient, person in rows.all():
+        failed = recipient.last_error_code is not None or recipient.last_error_title
+        lines.append(
+            [
+                recipient.row_number or "",
+                mask_phone(person.phone_e164 if person else recipient.raw_phone),
+                (person.name if person else "") or "",
+                _RECIPIENT_STATUS_PT[recipient.status],
+                recipient.attempts,
+                recipient.last_error_code or "",
+                error_text(recipient.last_error_code, recipient.last_error_title).title if failed else "",
+                local_time(recipient.sent_at),
+                local_time(recipient.delivered_at),
+                local_time(recipient.read_at),
+                local_time(recipient.failed_at),
+            ]
+        )
+    header = [
+        "linha",
+        "telefone",
+        "nome",
+        "status",
+        "tentativas",
+        "codigo_erro",
+        "erro",
+        "enviada_em",
+        "entregue_em",
+        "lida_em",
+        "falhou_em",
+    ]
+    return _csv_response(render_csv(header, lines), f"campanha_{campaign_id}_destinatarios.csv")
+
+
+@router.get("/{campaign_id}/failures", response_model=list[FailureGroupOut])
+async def list_failures(campaign_id: int, _user: CurrentUser, session: SessionDep) -> list[FailureGroupOut]:
+    """Falhas agrupadas por código, da mais frequente para a menos frequente."""
+    await _get_campaign(session, campaign_id)
+    rows = await session.execute(
+        select(
+            CampaignRecipient.last_error_code,
+            func.min(CampaignRecipient.last_error_title),
+            func.count(),
+        )
+        .where(
+            CampaignRecipient.campaign_id == campaign_id,
+            CampaignRecipient.status == RecipientStatus.FAILED,
+        )
+        .group_by(CampaignRecipient.last_error_code)
+        .order_by(func.count().desc(), CampaignRecipient.last_error_code)
+    )
+    groups = []
+    for code, title, count in rows.all():
+        text = error_text(code, title)
+        groups.append(
+            FailureGroupOut(
+                code=code,
+                title_pt=text.title,
+                kind=text.kind.value,
+                count=count,
+                recommended_action_pt=text.action,
+            )
+        )
+    return groups
 
 
 @router.get("/{campaign_id}/preview", response_model=CampaignPreviewOut)

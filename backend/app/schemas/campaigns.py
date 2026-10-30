@@ -84,6 +84,8 @@ class CampaignOut(BaseModel):
     estimated_cost_usd: Decimal | None
     created_by: int
     approved_by: int | None
+    approved_by_name: str | None = None
+    approved_at: datetime | None = None
     pause_reason: str | None
     created_at: datetime
     updated_at: datetime
@@ -213,7 +215,24 @@ class RecipientOut(BaseModel):
     header_media_url: str | None
     validation_errors: list[ValidationIssue]
     next_attempt_at: datetime | None
+    attempts: int
+    deferred_count: int
+    last_error_code: int | None
+    error_title_pt: str | None = None
+    error_action_pt: str | None = None
+    sent_at: datetime | None
+    delivered_at: datetime | None
+    read_at: datetime | None
+    failed_at: datetime | None
     contact: RecipientContact | None = None
+
+
+class FailureGroupOut(BaseModel):
+    code: int | None
+    title_pt: str
+    kind: str
+    count: int
+    recommended_action_pt: str
 
 
 class RecipientPage(BaseModel):
