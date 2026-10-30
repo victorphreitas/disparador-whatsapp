@@ -100,6 +100,7 @@ class _Context:
     templates_by_id: dict[int, Template]
     templates_by_key: dict[tuple[str, str], Template]
     suppressed: set[str]
+    refused_consent: set[str]
     recent_marketing: set[int]
 
 
@@ -285,22 +286,48 @@ def _check_header(row: CsvRow, ctx: _Context, template: Template, errors: list[d
     return None  # template sem variável no header: valor ignorado (o mapping pode servir a vários templates)
 
 
+def _refuses_consent(value: str) -> bool:
+    """ "não" ou valor não reconhecido. Vazio não é recusa: é falta de informação."""
+    try:
+        return parse_opt_in(value) is False
+    except ValueError:
+        return True
+
+
+def _refused_consent(
+    table: CsvTable, mapping: RecipientMappingIn, phones: dict[int, str | InvalidPhone]
+) -> set[str]:
+    """Telefones com recusa em alguma linha: entre linhas repetidas, vale a mais restritiva."""
+    return {
+        digits
+        for row in table.rows
+        if isinstance(digits := phones[row.number], str) and _refuses_consent(_cell(row, mapping.opt_in_col))
+    }
+
+
+def _consent_error(row: CsvRow, contact: Contact | None, digits: str, ctx: _Context) -> dict[str, str] | None:
+    """Precedência: opt-out; depois recusa no arquivo, mesmo com opt-in anterior; depois o cadastro."""
+    if contact is not None and contact.opt_in_status is OptInStatus.OPTED_OUT:
+        return issue(NO_OPT_IN, "O contato pediu para não receber mensagens (opt-out).")
+    if digits in ctx.refused_consent:
+        value = _cell(row, ctx.mapping.opt_in_col)
+        try:
+            if parse_opt_in(value) is False:
+                return issue(NO_OPT_IN, "O arquivo informa que este contato não autorizou o envio.")
+        except ValueError:
+            return issue(NO_OPT_IN, f"opt-in inválido: {value!r}.")
+        return issue(NO_OPT_IN, "Outra linha do arquivo recusa o opt-in deste contato.")
+    if contact is None or contact.opt_in_status is not OptInStatus.OPTED_IN:
+        return issue(NO_OPT_IN, "Sem opt-in registrado para este contato.")
+    return None
+
+
 def _validate_row(
     row: CsvRow, contact: Contact | None, digits: str | None, ctx: _Context, errors: list[dict[str, str]]
 ) -> tuple[Template | None, Params, str | None]:
-    if contact is None or contact.opt_in_status is not OptInStatus.OPTED_IN:
-        if contact is not None and contact.opt_in_status is OptInStatus.OPTED_OUT:
-            message = "O contato pediu para não receber mensagens (opt-out)."
-        else:
-            message = "Sem opt-in registrado para este contato."
-            if ctx.mapping.opt_in_col:
-                value = _cell(row, ctx.mapping.opt_in_col)
-                try:
-                    parse_opt_in(value)
-                except ValueError:
-                    message = f"opt-in inválido: {value!r}."
-        if digits is not None:
-            errors.append(issue(NO_OPT_IN, message))
+    consent_error = _consent_error(row, contact, digits, ctx) if digits is not None else None
+    if consent_error is not None:
+        errors.append(consent_error)
     if digits is not None and digits in ctx.suppressed:
         errors.append(issue(SUPPRESSED, "O número está na lista de supressão."))
 
@@ -356,14 +383,6 @@ async def import_recipients(
     await session.refresh(campaign, with_for_update=True)
     ensure_draft(campaign)
     now = datetime.now(UTC)
-    # 1) Contatos pelo B06: normaliza, opt-out vence, opt-in mais restritivo entre linhas repetidas.
-    await import_contacts(
-        session,
-        table,
-        ImportMapping(mapping.phone_col, mapping.name_col, mapping.opt_in_col, list(mapping.attribute_cols)),
-        source=source,
-    )
-
     phones: dict[int, str | InvalidPhone] = {}
     for row in table.rows:
         try:
@@ -371,6 +390,18 @@ async def import_recipients(
         except InvalidPhone as exc:
             phones[row.number] = exc
     valid_digits = {d for d in phones.values() if isinstance(d, str)}
+    refused_consent = _refused_consent(table, mapping, phones)
+    suppressed = await _suppressed_variants(session, valid_digits)
+
+    # 1) Contatos pelo B06: normaliza e opt-out vence. Recusa e supressão bloqueiam a linha sem mexer no
+    # consentimento: o CSV de campanha não revoga, não concede a quem está suprimido e não reativa ninguém.
+    await import_contacts(
+        session,
+        table,
+        ImportMapping(mapping.phone_col, mapping.name_col, mapping.opt_in_col, list(mapping.attribute_cols)),
+        source=source,
+        keep_consent_of=refused_consent | suppressed,
+    )
 
     # 2) Pré-carregamentos em lote (poucas consultas, não uma por linha).
     by_variant = await preload_by_variants(session, valid_digits)
@@ -383,7 +414,8 @@ async def import_recipients(
         by_variant=by_variant,
         templates_by_id={t.id: t for t in templates},
         templates_by_key={(t.name, t.language): t for t in templates},
-        suppressed=await _suppressed_variants(session, valid_digits),
+        suppressed=suppressed,
+        refused_consent=refused_consent,
         recent_marketing=(
             await recently_marketed(session, campaign.id, set(by_variant.values()), cutoff)
             if settings.marketing_frequency_cap_days > 0

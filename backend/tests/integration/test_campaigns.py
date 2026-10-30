@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.api.routes import campaigns as campaign_routes
 from app.core.config import Settings
 from app.core.db import create_sessionmaker
-from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
+from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Suppression, Template, User
 from app.models.enums import (
     CampaignStatus,
     OptInStatus,
@@ -865,6 +865,439 @@ async def test_example_csv_from_docs(
     assert estimate["valid"] == 8 and estimate["cost_usd_max"] == "0.500000"
 
 
+# ---------------- precedência do opt-in do arquivo sobre o cadastro ----------------
+
+
+def _opt_in_row(value: str, phone: str = "21997436706") -> str:
+    return f"{phone};Ana;{value};oferta_produto;;Ana;JBL Flip;sexta;;"
+
+
+async def _contact(session: AsyncSession, phone: str = "5521997436706") -> Contact | None:
+    return (
+        await session.scalars(
+            select(Contact).where(Contact.phone_e164 == phone).execution_options(populate_existing=True)
+        )
+    ).one_or_none()
+
+
+async def _assert_never_queued(client: AsyncClient, headers: dict[str, str], campaign_id: int) -> None:
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert start.status_code == 422 and start.json()["error"]["code"] == "no_valid_recipients"
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("talvez", "opt-in inválido: 'talvez'."),  # A
+        ("não", "O arquivo informa que este contato não autorizou o envio."),  # B
+    ],
+)
+async def test_refusal_blocks_the_row_and_keeps_the_previous_consent(
+    value: str,
+    message: str,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    before = (await upsert_contact(db_session, "21997436706", opt_in=True, source="origem")).contact
+    opt_in_at = before.opt_in_at
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row(value)])).json()
+
+    assert (body["valid"], body["skipped"], body["by_reason"]) == (0, 1, {"NO_OPT_IN": 1})
+    assert body["sample_invalid"][0]["errors"][0]["message"] == message
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.SKIPPED
+    contact = await _contact(db_session)
+    assert contact is not None and contact.opt_in_status is OptInStatus.OPTED_IN
+    assert (contact.opt_in_source, contact.opt_in_at) == ("origem", opt_in_at)
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_refused_row_stops_a_draft_from_a_previous_upload(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [_opt_in_row("sim")])
+
+    await _upload(client, headers, campaign_id, [_opt_in_row("talvez")])
+
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.SKIPPED
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+@pytest.mark.parametrize("prior", [True, False], ids=["com_opt_in_anterior", "sem_opt_in_anterior"])
+async def test_positive_value_makes_the_row_eligible(  # C
+    prior: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    if prior:
+        await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+        await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim")])).json()
+
+    assert (body["valid"], body["skipped"]) == (1, 0)
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.DRAFT
+
+
+async def test_unknown_value_without_previous_consent_blocks_and_creates_nothing(  # D
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("talvez")])).json()
+
+    assert body["by_reason"] == {"NO_OPT_IN": 1}
+    assert await _contact(db_session) is None
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+@pytest.mark.parametrize("prior", [True, False], ids=["com_opt_in_anterior", "sem_opt_in_anterior"])
+async def test_unmapped_opt_in_column_keeps_consulting_the_registry(  # E
+    prior: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+    mapping = {**MAPPING, "opt_in_col": None}
+
+    # Sem coluna mapeada, o que estiver escrito na coluna opt_in não é lido.
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("talvez")], mapping)).json()
+
+    assert (body["valid"], body["skipped"]) == ((1, 0) if prior else (0, 1))
+
+
+@pytest.mark.parametrize("registered", [True, False], ids=["manual", "opt_out"])
+async def test_suppression_beats_a_positive_value(  # F
+    registered: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    change = await upsert_contact(db_session, "21997436706", opt_in=registered or None, source="s")
+    if not registered:
+        change.contact.opt_in_status = OptInStatus.OPTED_OUT
+    await add_suppression(
+        db_session,
+        change.contact.phone_e164,
+        reason=SuppressionReason.MANUAL,
+        source=SuppressionSource.MANUAL,
+    )
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim")])).json()
+
+    assert (body["valid"], body["skipped"]) == (0, 1)
+    assert body["by_reason"]["SUPPRESSED"] == 1
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.SKIPPED
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+@pytest.mark.parametrize("prior", [True, False], ids=["com_opt_in_anterior", "sem_opt_in_anterior"])
+async def test_empty_cell_never_authorizes_and_keeps_the_registry(  # G
+    prior: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    """Vazio é falta de informação: não concede nem revoga. Vale o que o cadastro já tinha."""
+    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("")])).json()
+
+    assert (body["valid"], body["skipped"]) == ((1, 0) if prior else (0, 1))
+    contact = await _contact(db_session)
+    assert contact is not None
+    assert contact.opt_in_status is (OptInStatus.OPTED_IN if prior else OptInStatus.UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [(" SIM ", 1), ("Sim", 1), ("  x", 1), ("Opt-In", 1), (" NÃO ", 0), ("Nao", 0), ("N", 0), (" False ", 0)],
+)
+async def test_opt_in_values_keep_the_normalization(  # H
+    value: str,
+    valid: int,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row(value)])).json()
+
+    assert body["valid"] == valid
+
+
+@pytest.mark.parametrize("prior", [True, False], ids=["com_opt_in_anterior", "sem_opt_in_anterior"])
+@pytest.mark.parametrize(
+    "values",
+    [("sim", "talvez"), ("talvez", "sim"), ("", "talvez"), ("sim", "não")],
+    ids=lambda values: "_".join(values) or "vazio",
+)
+async def test_repeated_phone_with_a_refusal_never_passes(
+    values: tuple[str, str],
+    prior: bool,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+    # A segunda linha é o mesmo número, sem o 9º dígito.
+    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552197436706")]
+
+    body = (await _upload(client, headers, campaign_id, lines)).json()
+
+    assert (body["valid"], body["by_reason"]) == (0, {"NO_OPT_IN": 1, "DUPLICATE_IN_CAMPAIGN": 1})
+    contact = await _contact(db_session)
+    assert contact is not None
+    assert contact.opt_in_status is (OptInStatus.OPTED_IN if prior else OptInStatus.UNKNOWN)
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_contact_import_still_downgrades_on_explicit_no(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str]
+) -> None:
+    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await db_session.commit()
+
+    response = await client.post(
+        "/contacts/import",
+        headers=headers,
+        files={"file": ("c.csv", b"telefone;opt_in\n21997436706;nao\n", "text/csv")},
+        data={"mapping": json.dumps({"phone_col": "telefone", "opt_in_col": "opt_in"})},
+    )
+
+    assert response.status_code == 200, response.text
+    contact = await _contact(db_session)
+    assert contact is not None and contact.opt_in_status is OptInStatus.UNKNOWN
+
+
+# ---------------- supressão: o CSV não mexe em consentimento nem reativa ----------------
+
+
+async def _suppress(
+    session: AsyncSession, *, opt_in: bool | None = None, status: OptInStatus | None = None
+) -> tuple[OptInStatus, datetime | None, str | None]:
+    """Contato suprimido no estado pedido. Devolve os campos de consentimento, para comparar depois."""
+    contact = (await upsert_contact(session, "21997436706", opt_in=opt_in, source="origem")).contact
+    if status is not None:
+        contact.opt_in_status = status
+    await add_suppression(
+        session, contact.phone_e164, reason=SuppressionReason.MANUAL, source=SuppressionSource.MANUAL
+    )
+    await session.commit()
+    return contact.opt_in_status, contact.opt_in_at, contact.opt_in_source
+
+
+async def _consent(session: AsyncSession) -> tuple[OptInStatus, datetime | None, str | None]:
+    contact = await _contact(session)
+    assert contact is not None
+    return contact.opt_in_status, contact.opt_in_at, contact.opt_in_source
+
+
+async def _suppressions(session: AsyncSession) -> int:
+    return int(await session.scalar(select(func.count()).select_from(Suppression)) or 0)
+
+
+@pytest.mark.parametrize(
+    ("opt_in", "status"),
+    [(None, None), (True, None), (None, OptInStatus.OPTED_OUT)],
+    ids=["sem_opt_in", "com_opt_in", "com_opt_out"],
+)
+@pytest.mark.parametrize("value", ["sim", "não", "talvez", ""], ids=["sim", "nao", "talvez", "vazio"])
+async def test_csv_never_changes_consent_of_a_suppressed_contact(
+    value: str,
+    opt_in: bool | None,
+    status: OptInStatus | None,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    before = await _suppress(db_session, opt_in=opt_in, status=status)
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row(value)])).json()
+
+    assert (body["valid"], body["skipped"]) == (0, 1)
+    assert body["by_reason"]["SUPPRESSED"] == 1
+    assert await _consent(db_session) == before
+    assert await _suppressions(db_session) == 1
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_suppressed_number_without_contact_does_not_gain_consent(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    # Supressão gravada no número com 9º dígito; o arquivo traz a variante sem ele.
+    await add_suppression(
+        db_session, "5521997436706", reason=SuppressionReason.MANUAL, source=SuppressionSource.MANUAL
+    )
+    await db_session.commit()
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim", "552197436706")])).json()
+
+    assert body["by_reason"] == {"NO_OPT_IN": 1, "SUPPRESSED": 1}
+    contact = await _contact(db_session)
+    assert contact is not None and contact.opt_in_status is OptInStatus.UNKNOWN
+    assert contact.opt_in_at is None
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+@pytest.mark.parametrize("opt_in", [None, True], ids=["sem_opt_in", "com_opt_in"])
+@pytest.mark.parametrize(
+    "values",
+    [("sim", "não"), ("não", "sim"), ("sim", "talvez"), ("", "sim"), ("sim", "sim")],
+    ids=lambda values: "_".join(values) or "vazio",
+)
+async def test_repeated_suppressed_phone_keeps_consent(
+    values: tuple[str, str],
+    opt_in: bool | None,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    before = await _suppress(db_session, opt_in=opt_in)
+    campaign_id = await _create(client, headers)
+    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552197436706")]
+
+    body = (await _upload(client, headers, campaign_id, lines)).json()
+
+    assert (body["valid"], body["skipped"]) == (0, 2)
+    assert body["by_reason"]["SUPPRESSED"] == 1 and body["by_reason"]["DUPLICATE_IN_CAMPAIGN"] == 1
+    assert await _consent(db_session) == before
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+@pytest.mark.parametrize("opt_in", [None, True], ids=["sem_opt_in", "com_opt_in"])
+async def test_replace_with_suppressed_contact_is_blocked_and_idempotent(
+    opt_in: bool | None,
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [HUGO_ROW])
+    before = await _suppress(db_session, opt_in=opt_in)
+    lines = [_opt_in_row("sim")]
+
+    first = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+    snapshot = await _snapshot(db_session, campaign_id)
+    again = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+
+    assert (first["valid"], first["skipped"]) == (0, 1) and again == first
+    assert await _snapshot(db_session, campaign_id) == snapshot and len(snapshot) == 1
+    assert await _consent(db_session) == before
+    assert await _suppressions(db_session) == 1
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_replace_blocks_a_draft_suppressed_after_the_first_upload(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [_opt_in_row("sim")])
+    contact = await _contact(db_session)
+    assert contact is not None
+    before = contact.opt_in_status, contact.opt_in_at, contact.opt_in_source
+    await add_suppression(
+        db_session, contact.phone_e164, reason=SuppressionReason.MANUAL, source=SuppressionSource.MANUAL
+    )
+    await db_session.commit()
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim")], replace=True)).json()
+
+    assert body["by_reason"] == {"SUPPRESSED": 1}
+    assert await _consent(db_session) == before
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_replace_with_suppressed_contact_rolls_back_when_it_fails(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = await _suppress(db_session)
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [HUGO_ROW])
+    snapshot = await _snapshot(db_session, campaign_id)
+
+    async def failing_log_action(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("falha simulada")
+
+    monkeypatch.setattr("app.api.routes.campaigns.log_action", failing_log_action)
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        await _upload(client, headers, campaign_id, [_opt_in_row("sim")], replace=True)
+
+    assert await _snapshot(db_session, campaign_id) == snapshot
+    assert await _consent(db_session) == before
+    assert await _suppressions(db_session) == 1
+
+
+async def test_other_phones_of_the_file_still_gain_consent(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    await _suppress(db_session)
+    campaign_id = await _create(client, headers)
+
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim"), HUGO_ROW])).json()
+
+    assert (body["valid"], body["skipped"]) == (1, 1)
+    hugo = await _contact(db_session, "5521955556666")
+    assert hugo is not None and hugo.opt_in_status is OptInStatus.OPTED_IN
+
+
+async def test_contact_import_of_a_suppressed_contact_is_unchanged(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str]
+) -> None:
+    """Fora do escopo do upload de campanha: o importador convencional segue gravando o "sim"."""
+    await _suppress(db_session)
+
+    response = await client.post(
+        "/contacts/import",
+        headers=headers,
+        files={"file": ("c.csv", b"telefone;opt_in\n21997436706;sim\n", "text/csv")},
+        data={"mapping": json.dumps({"phone_col": "telefone", "opt_in_col": "opt_in"})},
+    )
+
+    assert response.status_code == 200, response.text
+    contact = await _contact(db_session)
+    assert contact is not None and contact.opt_in_status is OptInStatus.OPTED_IN
+    assert await _suppressions(db_session) == 1
+
+
 # ---------------- revisão de integração: consentimento, fila, template, categoria ----------------
 
 
@@ -902,7 +1335,8 @@ async def test_duplicate_phone_with_conflicting_opt_in_never_stays_pending(
             .execution_options(populate_existing=True)
         )
     ).one()
-    assert contact.opt_in_status is OptInStatus.UNKNOWN
+    # Bloquear a linha não revoga: quem já tinha opt-in continua com ele, e o "sim" conflitante não concede.
+    assert contact.opt_in_status is (OptInStatus.OPTED_IN if prior_upload else OptInStatus.UNKNOWN)
     recipients = await _recipients(db_session, campaign_id)
     assert len(recipients) == 2
     assert all(r.status is RecipientStatus.SKIPPED for r in recipients)
@@ -1137,6 +1571,45 @@ async def test_replace_rolls_back_everything_when_it_fails(
     assert campaign is not None and campaign.template_fingerprints == fingerprints
     assert await db_session.scalar(select(func.count()).where(Contact.name == "Nova")) == 0
     assert len(await _upload_audits(db_session, campaign_id)) == 1
+
+
+async def test_replace_with_refused_consent_is_idempotent(  # I
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [_opt_in_row("sim"), HUGO_ROW])
+    lines = [_opt_in_row("talvez")]
+
+    first = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+    snapshot = await _snapshot(db_session, campaign_id)
+    again = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+
+    assert (first["valid"], first["skipped"]) == (0, 1) and again == first
+    assert await _snapshot(db_session, campaign_id) == snapshot and len(snapshot) == 1
+    contact = await _contact(db_session)
+    assert contact is not None and contact.opt_in_status is OptInStatus.OPTED_IN
+    await _assert_never_queued(client, headers, campaign_id)
+
+
+async def test_replace_with_refused_consent_rolls_back_when_it_fails(  # I
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [_opt_in_row("sim"), HUGO_ROW])
+    before = await _snapshot(db_session, campaign_id)
+
+    async def failing_log_action(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("falha simulada")
+
+    monkeypatch.setattr("app.api.routes.campaigns.log_action", failing_log_action)
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        await _upload(client, headers, campaign_id, [_opt_in_row("não")], replace=True)
+
+    assert await _snapshot(db_session, campaign_id) == before
 
 
 async def test_replace_keeps_fingerprints_of_remaining_templates_and_audits_removal(

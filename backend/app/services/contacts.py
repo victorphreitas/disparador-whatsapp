@@ -2,12 +2,14 @@
 
 Regras:
 - Opt-out é global, imediato e vence qualquer opt-in vindo de importação.
-- Opt-in "não" numa importação rebaixa opted_in → unknown (sem consentimento, não envia), nunca → opted_out:
-  opted_out é reservado ao pedido explícito do cliente (botão/palavra-chave) ou da equipe.
+- Opt-in "não" numa importação de contatos rebaixa opted_in → unknown (sem consentimento, não envia), nunca →
+  opted_out: opted_out é reservado ao pedido explícito do cliente (botão/palavra-chave) ou da equipe.
+- Upload de campanha não revoga nem concede a quem está suprimido: bloqueia a linha e deixa o consentimento
+  como está (keep_consent_of). "Não" no CSV não é opt-out: isso cabe ao fluxo explícito de supressão.
 - Supressão é guardada no telefone canônico e consultada com as variantes do 9º dígito.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -248,9 +250,17 @@ async def preload_by_variants(session: AsyncSession, phones: Iterable[str]) -> d
 
 
 async def import_contacts(
-    session: AsyncSession, table: CsvTable, mapping: ImportMapping, *, source: str
+    session: AsyncSession,
+    table: CsvTable,
+    mapping: ImportMapping,
+    *,
+    source: str,
+    keep_consent_of: Collection[str] = (),
 ) -> ImportResult:
-    """Importa contatos do CSV já lido. Não faz commit (a rota decide a transação)."""
+    """Importa contatos do CSV já lido. Não faz commit (a rota decide a transação).
+
+    keep_consent_of: telefones canônicos que recebem nome e atributos, mas não mudam de opt-in.
+    """
     result = ImportResult()
     parsed: list[_ParsedRow] = []
     seen: dict[str, _ParsedRow] = {}  # telefone canônico → primeira linha (variantes BR já unificadas)
@@ -297,8 +307,9 @@ async def import_contacts(
             result.created += 1
         else:
             result.updated += 1
+        opt_in = None if item.digits in keep_consent_of else item.opt_in
         if _apply_data(
-            contact, name=item.name, attributes=item.attributes, opt_in=item.opt_in, source=source, now=now
+            contact, name=item.name, attributes=item.attributes, opt_in=opt_in, source=source, now=now
         ):
             result.opt_out_preserved += 1
     await session.flush()
