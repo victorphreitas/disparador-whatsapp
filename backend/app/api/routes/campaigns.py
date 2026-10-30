@@ -152,6 +152,9 @@ async def upload_recipients(
     settings: SettingsDep,
     file: Annotated[UploadFile, File(description="CSV do Apêndice 13.3 (, ; ou TAB; UTF-8 ou Latin-1)")],
     mapping: Annotated[str, Form(description="JSON do mapeamento de colunas (ver README)")],
+    replace: Annotated[
+        bool, Form(description="true = o arquivo substitui a lista; linhas ausentes dele são apagadas")
+    ] = False,
 ) -> UploadOut:
     campaign = await _get_campaign(session, campaign_id)
     campaign_service.ensure_draft(campaign)
@@ -201,6 +204,7 @@ async def upload_recipients(
             mapping_in,
             settings=settings,
             source=f"campaign:{campaign.id}:{(file.filename or 'csv')[:80]}",
+            replace=replace,
         )
         await log_action(
             session,
@@ -213,6 +217,7 @@ async def upload_recipients(
                 "total": result.total,
                 "valid": result.valid,
                 "skipped": result.skipped,
+                "removed": result.removed,
                 "by_reason": dict(result.by_reason),
             },
         )

@@ -263,6 +263,9 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
   variável. `header_media_col`/`header_media_fixed` é a URL da mídia **ou** o valor da variável do header de texto.
   No modo `column`, colunas `varN` vazias depois da última variável do template são ignoradas (um mapping serve a
   templates com quantidades diferentes); idioma vazio = `pt_BR`.
+- **Reenvio**: por padrão é incremental: atualiza as linhas presentes no arquivo e mantém as outras, inclusive as
+  `draft`, que seriam disparadas. Com o campo de formulário `replace=true`, o arquivo vira a lista inteira e as
+  linhas ausentes dele são apagadas (o assistente do frontend sempre usa `replace=true`).
 - **Por linha**: contato pelo B06 (normaliza, opt-out vence, opt-in mais restritivo), template, params
   sanitizados → `draft` (válida) ou `skipped` com `validation_errors=[{code, message, level}]`. Códigos:
   `INVALID_PHONE`, `NO_OPT_IN`, `SUPPRESSED`, `DUPLICATE_IN_CAMPAIGN` (vale a 1ª linha; a repetida fica gravada

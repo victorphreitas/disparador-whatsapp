@@ -26,6 +26,7 @@ from app.schemas.campaigns import (
     PositionalParams,
     RecipientMappingIn,
 )
+from app.services.campaign_state import ensure_draft
 from app.services.contacts import ImportMapping, import_contacts, preload_by_variants
 from app.services.csv_import import CsvRow, CsvTable, parse_opt_in
 from app.services.phone import InvalidPhone, br_variants, normalize_phone
@@ -75,6 +76,7 @@ class UploadResult:
     total: int = 0
     valid: int = 0
     skipped: int = 0
+    removed: int = 0  # linhas de uploads anteriores apagadas por replace
     by_reason: Counter[str] = field(default_factory=Counter)
     sample_invalid: list[dict[str, Any]] = field(default_factory=list)
 
@@ -343,8 +345,16 @@ async def import_recipients(
     *,
     settings: Settings,
     source: str,
+    replace: bool = False,
 ) -> UploadResult:
-    """Cria/atualiza os destinatários (draft/skipped) a partir do CSV já lido. Não faz commit."""
+    """Cria/atualiza os destinatários (draft/skipped) a partir do CSV já lido. Não faz commit.
+
+    replace: o arquivo passa a ser a lista inteira da campanha. Sem ele, linhas de uploads anteriores que
+    não estão neste arquivo continuam como estavam (e as draft seriam disparadas).
+    """
+    # Mesma trava do start: sem ela, um start concorrente teria as linhas da fila reescritas ou apagadas.
+    await session.refresh(campaign, with_for_update=True)
+    ensure_draft(campaign)
     now = datetime.now(UTC)
     # 1) Contatos pelo B06: normaliza, opt-out vence, opt-in mais restritivo entre linhas repetidas.
     await import_contacts(
@@ -437,6 +447,13 @@ async def import_recipients(
         recipient.raw_phone = key if contact is None else raw_phone
         touched[id(recipient)] = recipient
         result.add(row.number, raw_phone, errors)
+
+    if replace:
+        stale = [r for r in existing if id(r) not in touched]
+        for recipient in stale:
+            await session.delete(recipient)
+        result.removed = len(stale)
+        existing = [r for r in existing if id(r) in touched]
 
     campaign.template_fingerprints = _merge_fingerprints(campaign, existing, touched, ctx.templates_by_id)
     await session.flush()

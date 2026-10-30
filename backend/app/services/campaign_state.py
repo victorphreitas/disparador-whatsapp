@@ -30,6 +30,16 @@ STATUS_LABELS: dict[CampaignStatus, str] = {
 }
 
 
+def ensure_draft(campaign: Campaign) -> None:
+    if campaign.status is not CampaignStatus.DRAFT:
+        raise AppError(
+            "campaign_not_draft",
+            "Só é possível alterar campanhas em rascunho.",
+            status_code=409,
+            details={"status": campaign.status.value},
+        )
+
+
 def can_transition(current: CampaignStatus, target: CampaignStatus) -> bool:
     return target in TRANSITIONS[current]
 

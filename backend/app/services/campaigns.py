@@ -13,7 +13,7 @@ from app.core.errors import AppError
 from app.models import Campaign, CampaignRecipient, Template, User
 from app.models.enums import CampaignStatus, Provider, RecipientStatus, SendEndpoint, TemplateCategory
 from app.services.campaign_recipients import CAMPAIGN_CATEGORIES, unsupported_category_message
-from app.services.campaign_state import can_transition, transition
+from app.services.campaign_state import can_transition, ensure_draft, transition
 from app.services.messaging_limit import days_needed, used_last_24h
 from app.services.pricing import (
     UnsupportedPricingCategory,
@@ -157,16 +157,6 @@ def check_templates_for_send(campaign: Campaign, templates: dict[int, Template])
             + ". Envie o CSV de novo para revalidar.",
             status_code=409,
             details={"templates": changed},
-        )
-
-
-def ensure_draft(campaign: Campaign) -> None:
-    if campaign.status is not CampaignStatus.DRAFT:
-        raise AppError(
-            "campaign_not_draft",
-            "Só é possível alterar campanhas em rascunho.",
-            status_code=409,
-            details={"status": campaign.status.value},
         )
 
 

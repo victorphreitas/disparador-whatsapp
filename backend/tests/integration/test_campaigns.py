@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -8,9 +9,11 @@ import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app.api.routes import campaigns as campaign_routes
 from app.core.config import Settings
+from app.core.db import create_sessionmaker
 from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
 from app.models.enums import (
     CampaignStatus,
@@ -26,7 +29,11 @@ from app.models.enums import (
 )
 from app.providers.mock import MOCK_TEMPLATES
 from app.providers.types import ProviderTemplate
+from app.schemas.campaigns import RecipientMappingIn
+from app.services import campaigns as campaign_service
+from app.services.campaign_recipients import import_recipients
 from app.services.contacts import add_suppression, upsert_contact
+from app.services.csv_import import read_csv
 from app.services.messaging_limit import used_last_24h
 from app.services.templates import sync_templates, template_fingerprint, validate_params
 from tests.conftest import MakeUser, auth_headers
@@ -135,13 +142,14 @@ async def _upload(
     lines: list[str],
     mapping: dict[str, Any] | None = None,
     header: str = HEADER,
+    replace: bool = False,
 ) -> Response:
     content = ("\n".join([header, *lines]) + "\n").encode("latin-1")
     return await client.post(
         f"/campaigns/{campaign_id}/recipients",
         headers=headers,
         files={"file": ("campanha.csv", content, "text/csv")},
-        data={"mapping": json.dumps(mapping or MAPPING)},
+        data={"mapping": json.dumps(mapping or MAPPING), "replace": str(replace).lower()},
     )
 
 
@@ -847,6 +855,252 @@ async def _resync(session: AsyncSession, **changes: Any) -> None:
     """Sincronização em que o oferta_produto voltou da Meta com `changes` (mesmo id local)."""
     await sync_templates(session, _Source({"oferta_produto": changes}))
     await session.commit()
+
+
+HUGO_ROW = "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;"
+
+
+async def test_upload_without_replace_keeps_rows_missing_from_the_file(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+
+    body = (await _upload(client, headers, campaign_id, [HUGO_ROW])).json()
+
+    assert body["valid"] == 1
+    assert len(await _recipients(db_session, campaign_id)) == 2
+    estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
+    assert estimate["valid"] == 2
+
+
+async def test_upload_with_replace_removes_rows_missing_from_the_file(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    bad_phone = "123;Sem DDD;sim;oferta_produto;;a;b;c;;"
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW, bad_phone])
+    kept = (await _recipients(db_session, campaign_id))[1].id
+
+    body = (await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)).json()
+
+    assert (body["total"], body["valid"], body["skipped"]) == (1, 1, 0)
+    assert [r.id for r in await _recipients(db_session, campaign_id)] == [kept]
+    estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
+    assert estimate["valid"] == 1
+    assert (await client.post(f"/campaigns/{campaign_id}/start", headers=headers)).json()["counts"] == {
+        "queued": 1
+    }
+
+
+async def test_upload_with_replace_ignores_template_change_of_removed_rows(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _resync(db_session, components=_oferta(body=OFERTA_BODY.replace("Cluster", "Cluster Leblon")))
+    other_template = "21955556666;Hugo;sim;reativacao_cliente;;Hugo;;;;"
+
+    blocked = await _upload(client, headers, campaign_id, [other_template])
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "template_changed"
+
+    replaced = await _upload(client, headers, campaign_id, [other_template], replace=True)
+
+    assert replaced.status_code == 200 and replaced.json()["valid"] == 1
+    start = await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+    assert start.status_code == 200, start.text
+
+
+async def test_upload_with_replace_is_refused_after_start(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+    await client.post(f"/campaigns/{campaign_id}/start", headers=headers)
+
+    response = await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)
+
+    assert response.status_code == 409 and response.json()["error"]["code"] == "campaign_not_draft"
+    assert len(await _recipients(db_session, campaign_id)) == 2
+
+
+REATIVACAO_ROW = "21944443333;Rita;sim;reativacao_cliente;;Rita;;;;"
+BAD_PHONE_ROW = "123;Sem DDD;sim;oferta_produto;;a;b;c;;"
+NEW_PHONE_ROW = "21933332222;Nova;sim;oferta_produto;;Nova;b;c;;"
+
+
+async def _upload_audits(session: AsyncSession, campaign_id: int) -> list[dict[str, Any]]:
+    rows = await session.scalars(
+        select(AuditLog.data)
+        .where(AuditLog.action == "campaign.recipients_upload", AuditLog.entity_id == str(campaign_id))
+        .order_by(AuditLog.id)
+    )
+    return list(rows)
+
+
+async def _snapshot(session: AsyncSession, campaign_id: int) -> list[tuple[Any, ...]]:
+    return [
+        (r.id, r.status, r.params, r.validation_errors, r.template_id)
+        for r in await _recipients(session, campaign_id)
+    ]
+
+
+async def test_identical_upload_with_replace_changes_nothing(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    # Linha válida, inválida, repetida e sem contato: todas precisam sobreviver ao reenvio.
+    lines = [VALID_ROW, HUGO_ROW, BAD_PHONE_ROW, HUGO_ROW, REATIVACAO_ROW]
+    first = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+    before = await _snapshot(db_session, campaign_id)
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None
+    fingerprints = dict(campaign.template_fingerprints)
+    estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
+
+    for _ in range(2):
+        again = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
+        assert again == first
+
+    assert await _snapshot(db_session, campaign_id) == before
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None and campaign.template_fingerprints == fingerprints
+    assert (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json() == estimate
+    assert [a["removed"] for a in await _upload_audits(db_session, campaign_id)] == [0, 0, 0]
+
+
+async def test_replace_rolls_back_everything_when_it_fails(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+    before = await _snapshot(db_session, campaign_id)
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None
+    fingerprints = dict(campaign.template_fingerprints)
+
+    # A auditoria roda depois do flush: DELETE, INSERT e contato novo já foram para o banco.
+    async def failing_log_action(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("falha simulada depois de apagar as linhas")
+
+    monkeypatch.setattr("app.api.routes.campaigns.log_action", failing_log_action)
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        await _upload(client, headers, campaign_id, [NEW_PHONE_ROW], replace=True)
+
+    assert await _snapshot(db_session, campaign_id) == before
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None and campaign.template_fingerprints == fingerprints
+    assert await db_session.scalar(select(func.count()).where(Contact.name == "Nova")) == 0
+    assert len(await _upload_audits(db_session, campaign_id)) == 1
+
+
+async def test_replace_keeps_fingerprints_of_remaining_templates_and_audits_removal(
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, REATIVACAO_ROW])
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    assert campaign is not None and len(campaign.template_fingerprints) == 2
+
+    response = await _upload(client, headers, campaign_id, [REATIVACAO_ROW], replace=True)
+    assert response.status_code == 200, response.text
+
+    campaign = await db_session.get(Campaign, campaign_id, populate_existing=True)
+    template = templates["reativacao_cliente"]
+    assert campaign is not None
+    assert campaign.template_fingerprints == {str(template.id): template_fingerprint(template)}
+    audits = await _upload_audits(db_session, campaign_id)
+    assert (audits[0]["removed"], audits[1]["removed"]) == (0, 1)
+    assert (await client.post(f"/campaigns/{campaign_id}/start", headers=headers)).status_code == 200
+
+
+async def _second_session_user(session: AsyncSession, user_id: int) -> User:
+    user = await session.get(User, user_id)
+    assert user is not None
+    return user
+
+
+async def test_replace_does_not_touch_the_queue_when_start_wins_the_race(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    analyst: User,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """O start entra entre a checagem de draft da rota e a gravação do upload."""
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+    analyst_id = analyst.id
+    original = campaign_routes.import_recipients
+
+    async def start_then_import(*args: Any, **kwargs: Any) -> Any:
+        async with create_sessionmaker(engine)() as other:
+            campaign = await other.get(Campaign, campaign_id)
+            assert campaign is not None
+            user = await _second_session_user(other, analyst_id)
+            await campaign_service.start(other, campaign, user=user, settings=settings, scheduled_at=None)
+            await other.commit()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(campaign_routes, "import_recipients", start_then_import)
+
+    response = await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "campaign_not_draft"
+    assert [r.status for r in await _recipients(db_session, campaign_id)] == [
+        RecipientStatus.QUEUED,
+        RecipientStatus.QUEUED,
+    ]
+
+
+async def test_start_waits_for_replace_and_queues_only_the_new_list(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    analyst: User,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW, HUGO_ROW])
+    analyst_id = analyst.id
+    sessions = create_sessionmaker(engine)
+    table = read_csv(("\n".join([HEADER, HUGO_ROW]) + "\n").encode("latin-1"))
+    mapping = RecipientMappingIn.model_validate(MAPPING)
+
+    async def start() -> int:
+        async with sessions() as session:
+            campaign = await session.get(Campaign, campaign_id)
+            assert campaign is not None
+            user = await _second_session_user(session, analyst_id)
+            count = await campaign_service.start(
+                session, campaign, user=user, settings=settings, scheduled_at=None
+            )
+            await session.commit()
+            return count
+
+    async with sessions() as uploader:
+        campaign = await uploader.get(Campaign, campaign_id)
+        assert campaign is not None
+        await import_recipients(
+            uploader, campaign, table, mapping, settings=settings, source="teste", replace=True
+        )
+        pending = asyncio.create_task(start())
+        done, _ = await asyncio.wait({pending}, timeout=0.3)
+        assert not done, "o start não pode ver a lista no meio da substituição"
+        await uploader.commit()
+
+    assert await asyncio.wait_for(pending, timeout=5) == 1
+    assert [r.status for r in await _recipients(db_session, campaign_id)] == [RecipientStatus.QUEUED]
 
 
 @pytest.mark.parametrize(
