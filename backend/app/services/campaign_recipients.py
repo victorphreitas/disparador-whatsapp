@@ -120,7 +120,7 @@ async def _suppressed_variants(session: AsyncSession, digits: set[str]) -> set[s
     return found
 
 
-async def _recent_marketing(
+async def recently_marketed(
     session: AsyncSession, campaign_id: int, contacts: Iterable[Contact], cutoff: datetime
 ) -> set[int]:
     """Contatos com marketing enviado depois de `cutoff` em OUTRA campanha (ou marcado no contato)."""
@@ -375,7 +375,7 @@ async def import_recipients(
         templates_by_key={(t.name, t.language): t for t in templates},
         suppressed=await _suppressed_variants(session, valid_digits),
         recent_marketing=(
-            await _recent_marketing(session, campaign.id, set(by_variant.values()), cutoff)
+            await recently_marketed(session, campaign.id, set(by_variant.values()), cutoff)
             if settings.marketing_frequency_cap_days > 0
             else set()
         ),

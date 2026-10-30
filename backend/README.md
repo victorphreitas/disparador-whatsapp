@@ -302,3 +302,65 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
 make api   # Swagger: POST /templates/sync (mock) → POST /campaigns → POST /campaigns/{id}/recipients com
            # docs/exemplos/campanha_exemplo.csv (8 válidas, 2 inválidas) → preview → estimate
 ```
+
+## Worker de envio (`app/workers/`, `make worker`)
+
+> **MVP: rode UM único processo worker.** O token bucket (ritmo por campanha) e o contador de erros de
+> template ficam em memória, por processo — ainda não são distribuídos. Dois workers não duplicam envios
+> (SKIP LOCKED + porta final), mas **somam o ritmo** (2 × `SEND_RATE_PER_SECOND`) e cada um conta seus
+> próprios erros de template. Não suba réplicas nem um segundo `make worker` apontando para o mesmo banco.
+
+`python -m app.workers.run` sobe quatro laços (`asyncio.TaskGroup`):
+
+| Laço | Intervalo | O que faz |
+|---|---|---|
+| agendador (`scheduler.py`) | 5 s | `scheduled → running` (scheduled_at ≤ agora); `running → completed` sem `queued/sending/deferred`; `sending` com `locked_at` mais antigo que `STALE_SENDING_MINUTES` → `unknown` (**nunca reenvia**) |
+| envio (`sender.py`) | `WORKER_POLL_SECONDS` (emenda lotes enquanto houver fila) | ver abaixo |
+| eventos | 30 s | placeholder (B10) |
+| heartbeat | 15 s | `system_status["worker_heartbeat"] = {at, pid, version}` |
+
+**Ciclo de envio** — transações curtas, nenhuma chamada HTTP com transação aberta:
+1. Campanhas `running` com a janela aberta (`APP_TIMEZONE`, `SEND_WINDOW_DAYS`, janela da campanha ou do .env).
+2. Limite de 24h: `MESSAGING_LIMIT_24H − contatos distintos (sent_at nas últimas 24h ou em 'sending')`. Esgotado →
+   `system_status["messaging_limit"] = {blocked, limit, used_last_24h, next_available_at}`.
+3. Reivindica até `min(WORKER_BATCH_SIZE, disponível)` com `FOR UPDATE … SKIP LOCKED` sob um advisory lock
+   (vários workers não duplicam nem estouram o limite): `status='sending'`, `locked_at`, `attempts+1`.
+4. Espera o token bucket da campanha (`min(rate_per_second da campanha, SEND_RATE_PER_SECOND)`, sem rajada).
+5. **Porta final**, imediatamente antes de **cada** POST, numa transação curta (campanha `FOR SHARE`, linha
+   `FOR UPDATE`): linha ainda `sending` (senão não envia — ex.: virou `unknown`); campanha `running` e janela
+   aberta (senão devolve à fila, ou `cancelled` se a campanha foi cancelada); supressão (variantes BR) e opt-in
+   (senão `suppressed`); frequency cap de marketing (senão `skipped` com `FREQUENCY_CAP`);
+   `check_templates_for_send` — categoria, status e fingerprint do B07.2 (divergência → pausa + alerta, sem
+   enviar). Passou: renova `locked_at`, faz commit e só então o POST, com `callback_data = "r:<id>"` e quick
+   replies com payload `"r<id>|b<índice>"`.
+6. Resultado: aceito → `sent` + wamid/wa_id (também no contato) + `messages` (out, template, texto renderizado) +
+   `last_marketing_sent_at`; desconhecido → `unknown` (nunca reenvia); RETRYABLE → backoff
+   `RETRY_BASE_SECONDS × 2^(tentativas−1) × fator (131056 = 4) + 0–10 s`, `failed` em `MAX_SEND_ATTEMPTS`;
+   131049 → `deferred` +`DEFER_131049_HOURS` uma única vez; 131026/131050 → `failed` + supressão
+   (`undeliverable`/`marketing_opt_out`); TEMPLATE_FATAL → `failed`, 3 seguidos pausam a campanha;
+   ACCOUNT_FATAL → linha volta à fila e a campanha pausa; alertas em `system_status["alerts"]`.
+
+**Pausa/cancelamento durante um lote:** a pausa ou o cancelamento pela API (UPDATE em `campaigns`) é
+serializado com a porta. Depois de observado, nenhum POST novo começa; o POST que já tinha passado pela porta
+(no máximo um) termina e tem o resultado gravado normalmente (`sent`, `unknown`, `failed`…; um RETRYABLE numa
+campanha cancelada vira `cancelled`). As linhas reivindicadas e não enviadas voltam a `queued` sem gastar
+tentativa (pausa) ou viram `cancelled` (cancelamento).
+
+**Queda entre o POST e o commit:** se o processo morre ou o banco falha depois que o POST começou, a linha fica
+`sending` — o provedor pode ter aceitado. Ela não é reivindicada de novo; passado `STALE_SENDING_MINUTES`, o
+agendador a marca `unknown` e ela **nunca** é reenviada (o B10 reconcilia por `biz_opaque_callback_data`). O
+resto do lote que não chegou ao POST volta para `queued`. Se o provedor confirmar o aceite de uma linha que o
+agendador já deu como `unknown` (POST muito lento), ela é gravada como `sent`.
+
+**Contagem:** cada destinatário está em exatamente um estado; `enviadas` = linhas com wamid. Uma linha que só sai
+na 2ª tentativa (ex.: `…2222` no mock, 130429 na 1ª) conta **uma** vez como enviada, com `attempts = 2`; as
+tentativas aparecem nas chamadas ao provedor, não nos contadores.
+
+Logs por envio: `send_result` com `campaign_id`, `recipient_id`, `to` mascarado (`5521*****6706`), `result`,
+`code` e `latency_ms`. SIGINT/SIGTERM: termina o envio em curso e devolve o resto do lote para `queued`.
+
+**Limites conhecidos:** um único worker no MVP (ver o aviso no topo desta seção). Supressão por erro de envio usa a origem `webhook_error` (o enum
+não tem uma origem específica para isso).
+
+**Aceite manual (Meta):** `WA_PROVIDER=meta`, template `hello_world` sincronizado, campanha com 2–5 números da
+lista de teste → `make worker` → cada destinatário fica `sent` com `wamid` e a mensagem chega no celular.

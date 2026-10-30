@@ -3,19 +3,35 @@
 import math
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models import CampaignRecipient
+from app.models.enums import RecipientStatus
 
 
-async def used_last_24h(session: AsyncSession, now: datetime) -> int:
-    """Contatos distintos que receberam template (sent_at) nas últimas 24h."""
-    query = select(func.count(func.distinct(CampaignRecipient.contact_id))).where(
-        CampaignRecipient.sent_at >= now - timedelta(hours=24)
-    )
+async def used_last_24h(session: AsyncSession, now: datetime, *, include_in_flight: bool = False) -> int:
+    """Contatos distintos que receberam template (sent_at) nas últimas 24h.
+
+    include_in_flight: conta também as linhas em 'sending' (o worker não pode estourar o limite com envios
+    que ainda não voltaram).
+    """
+    condition = CampaignRecipient.sent_at >= now - timedelta(hours=24)
+    if include_in_flight:
+        condition = or_(condition, CampaignRecipient.status == RecipientStatus.SENDING)
+    query = select(func.count(func.distinct(CampaignRecipient.contact_id))).where(condition)
     return (await session.scalar(query)) or 0
+
+
+async def next_slot_at(session: AsyncSession, now: datetime) -> datetime | None:
+    """Quando o contato mais antigo da janela de 24h deixa de contar (próximo horário provável)."""
+    oldest = await session.scalar(
+        select(func.min(CampaignRecipient.sent_at)).where(
+            CampaignRecipient.sent_at >= now - timedelta(hours=24)
+        )
+    )
+    return oldest + timedelta(hours=24) if oldest is not None else None
 
 
 async def available_now(session: AsyncSession, settings: Settings, now: datetime) -> int:

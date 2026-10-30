@@ -255,6 +255,9 @@ async def start(
 
 async def cancel(session: AsyncSession, campaign: Campaign, *, user: User) -> int:
     """Cancela a campanha; queued/deferred → cancelled. 'sending' fica para o worker reconciliar."""
+    # Trava a campanha antes de tocar nos destinatários: o worker lê o status com FOR SHARE ao devolver
+    # linhas à fila, então nenhuma linha volta a 'queued' numa campanha já cancelada.
+    await session.refresh(campaign, with_for_update=True)
     if not can_transition(campaign.status, CampaignStatus.CANCELLED):
         await transition(session, campaign, CampaignStatus.CANCELLED, user=user)  # levanta o 409
     result = await session.execute(
