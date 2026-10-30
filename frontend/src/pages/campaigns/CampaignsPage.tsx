@@ -26,9 +26,9 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useClampPage } from '@/hooks/useClampPage'
-import { formatDateTime, formatPercent } from '@/lib/format'
+import { formatDateTime } from '@/lib/format'
 
-import { summarizeProgress } from './campaignProgress'
+import { describeCampaign, formatProgressPercent } from './campaignProgress'
 import { CampaignStatusBadge } from './CampaignStatusBadge'
 import { CAMPAIGN_STATUS_BADGES } from './labels'
 
@@ -36,7 +36,9 @@ const PAGE_SIZE = 50
 const ALL = 'all'
 
 function CampaignRow({ campaign }: { campaign: Campaign }) {
-  const { valid, sent, failed, percent } = summarizeProgress(campaign.counts ?? {})
+  const overview = describeCampaign(campaign)
+  const { valid, sent, failed, processedPercent, stateLabel, stateDetail } = overview
+  const note = stateLabel === CAMPAIGN_STATUS_BADGES[campaign.status].label ? stateDetail : stateLabel
   return (
     <TableRow>
       <TableCell className="max-w-72 truncate font-medium">
@@ -46,6 +48,11 @@ function CampaignRow({ campaign }: { campaign: Campaign }) {
       </TableCell>
       <TableCell>
         <CampaignStatusBadge status={campaign.status} />
+        {note && (
+          <p title={note} className="mt-1 max-w-56 truncate text-xs text-muted-foreground">
+            {note}
+          </p>
+        )}
       </TableCell>
       <TableCell className="text-muted-foreground">{formatDateTime(campaign.created_at)}</TableCell>
       <TableCell className="text-right tabular-nums">{valid.toLocaleString('pt-BR')}</TableCell>
@@ -53,8 +60,8 @@ function CampaignRow({ campaign }: { campaign: Campaign }) {
       <TableCell className="text-right tabular-nums">{failed.toLocaleString('pt-BR')}</TableCell>
       <TableCell>
         <div className="flex items-center gap-2">
-          <Progress value={percent} aria-hidden className="w-24" />
-          <span className="text-xs tabular-nums">{formatPercent(percent / 100)}</span>
+          <Progress value={processedPercent} aria-hidden className="w-24" />
+          <span className="text-xs tabular-nums">{formatProgressPercent(processedPercent)}</span>
         </div>
       </TableCell>
     </TableRow>

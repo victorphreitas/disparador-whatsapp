@@ -70,14 +70,15 @@ function json(body: unknown, status = 200) {
 interface Stub {
   campaign?: () => unknown
   user?: typeof USER
+  recipient?: unknown
 }
 
-function stubApi({ campaign = () => CAMPAIGN, user = USER }: Stub = {}) {
+function stubApi({ campaign = () => CAMPAIGN, user = USER, recipient = RECIPIENT }: Stub = {}) {
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const { pathname } = new URL(String(input))
     if (pathname === '/auth/me') return json(user)
     if (pathname === '/campaigns/7/recipients') {
-      return json({ items: [RECIPIENT], total: 1, page: 1, page_size: 50 })
+      return json({ items: [recipient], total: 1, page: 1, page_size: 50 })
     }
     if (pathname === '/campaigns/7/recipients/report.csv') return new Response('linha;telefone\n')
     if (pathname === '/campaigns/7/failures') return json([FAILURE])
@@ -110,6 +111,30 @@ function renderPage() {
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+describe('estado operacional', () => {
+  it('detalhe usa o estado derivado sem mudar o badge', async () => {
+    stubApi({
+      campaign: () => ({ ...CAMPAIGN, counts: { skipped: 2, sent: 6, failed: 1, deferred: 1 } }),
+    })
+    renderPage()
+
+    expect(await screen.findByText('Aguardando próxima tentativa')).toBeInTheDocument()
+    expect(screen.getByText('Em andamento')).toBeInTheDocument()
+    expect(screen.getByText('87,5%')).toBeInTheDocument()
+    expect(screen.getByText('Aceitas: 6 de 8 (75%)')).toBeInTheDocument()
+  })
+
+  it('motivo da pausa aparece uma vez só, no alerta', async () => {
+    stubApi({
+      campaign: () => ({ ...CAMPAIGN, status: 'paused', pause_reason: 'Erro de conta' }),
+    })
+    renderPage()
+
+    expect(await screen.findByText('Erro de conta')).toBeInTheDocument()
+    expect(screen.getAllByText('Erro de conta')).toHaveLength(1)
+  })
+})
 
 describe('polling', () => {
   it.each(['running', 'scheduled'])('fica ligado com status %s', async (status) => {
@@ -149,7 +174,7 @@ describe('polling', () => {
     })
     renderPage()
 
-    expect(await screen.findByText('Concluída')).toBeInTheDocument()
+    expect(await screen.findAllByText('Concluída')).toHaveLength(2)
     await wait(POLL_MS * 5)
 
     expect(calls(fetchMock, '/campaigns/7')).toHaveLength(3)
@@ -250,7 +275,7 @@ describe('ações', () => {
     stubApi({ campaign: () => ({ ...CAMPAIGN, status: 'completed' }) })
     renderPage()
 
-    await screen.findByText('Concluída')
+    await screen.findAllByText('Concluída')
     expect(screen.queryByRole('button', { name: 'Cancelar' })).not.toBeInTheDocument()
   })
 
@@ -277,6 +302,52 @@ describe('abas', () => {
     expect(within(row).getByText('Mensagem não entregável')).toBeInTheDocument()
     expect(within(row).getByText('Enviada: 30/10/2026, 11:31')).toBeInTheDocument()
     expect(within(row).queryByText('5521997436706')).not.toBeInTheDocument()
+  })
+
+  it('destinatário adiado mostra quando volta a ser elegível', async () => {
+    stubApi({
+      recipient: {
+        ...RECIPIENT,
+        status: 'deferred',
+        attempts: 1,
+        failed_at: null,
+        next_attempt_at: '2099-01-02T14:31:00Z',
+      },
+    })
+    renderPage()
+
+    const row = (await screen.findByText('Bruno Lima')).closest('tr') as HTMLElement
+    expect(within(row).getByText('Enviada: 30/10/2026, 11:31')).toBeInTheDocument()
+    expect(
+      within(row).getByText('Próxima tentativa: a partir de 02/01/2099, 11:31'),
+    ).toBeInTheDocument()
+  })
+
+  it('tentativa vencida aparece como elegível, sem dizer que está em envio', async () => {
+    stubApi({
+      recipient: {
+        ...RECIPIENT,
+        status: 'queued',
+        attempts: 1,
+        sent_at: null,
+        failed_at: null,
+        next_attempt_at: '2020-01-02T14:31:00Z',
+      },
+    })
+    renderPage()
+
+    const row = (await screen.findByText('Bruno Lima')).closest('tr') as HTMLElement
+    expect(
+      within(row).getByText('Elegível para nova tentativa desde 02/01/2020, 11:31'),
+    ).toBeInTheDocument()
+  })
+
+  it('destinatário sem nova tentativa não mostra a data', async () => {
+    stubApi({ recipient: { ...RECIPIENT, next_attempt_at: '2099-01-02T14:31:00Z' } })
+    renderPage()
+
+    const row = (await screen.findByText('Bruno Lima')).closest('tr') as HTMLElement
+    expect(within(row).queryByText(/Próxima tentativa|Elegível/)).not.toBeInTheDocument()
   })
 
   it('filtro de status vai para a API e para o CSV', async () => {

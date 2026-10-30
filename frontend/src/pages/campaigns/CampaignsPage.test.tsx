@@ -63,13 +63,41 @@ describe('CampaignsPage', () => {
     const cells = within(row).getAllByRole('cell').map((cell) => cell.textContent)
     expect(cells).toEqual([
       'Bodytech',
-      'Em andamento',
+      'Em andamentoNa fila para envio',
       '30/10/2026, 11:31',
       '10',
       '5',
       '1',
-      '50%',
+      '60%',
     ])
+  })
+
+  it('mostra o estado derivado só quando acrescenta informação', async () => {
+    stubApi({
+      items: [
+        { ...CAMPAIGN, id: 1, name: 'Com falhas', status: 'completed', counts: { sent: 2, failed: 1 } },
+        { ...CAMPAIGN, id: 2, name: 'Sem falhas', status: 'completed', counts: { sent: 3 } },
+        {
+          ...CAMPAIGN,
+          id: 3,
+          name: 'Pausada',
+          status: 'paused',
+          pause_reason: 'Erro de conta',
+          counts: { queued: 3 },
+        },
+      ] as (typeof CAMPAIGN)[],
+    })
+    renderPage()
+
+    const statusOf = async (name: string) => {
+      const row = (await screen.findByRole('link', { name })).closest('tr') as HTMLElement
+      return within(row).getAllByRole('cell')
+    }
+    const failed = await statusOf('Com falhas')
+    expect(failed[1]).toHaveTextContent('ConcluídaConcluída com falhas')
+    expect(failed[6]).toHaveTextContent('100%')
+    expect((await statusOf('Sem falhas'))[1].textContent).toBe('Concluída')
+    expect((await statusOf('Pausada'))[1]).toHaveTextContent('PausadaErro de conta')
   })
 
   it('filtro de status vai para a API', async () => {

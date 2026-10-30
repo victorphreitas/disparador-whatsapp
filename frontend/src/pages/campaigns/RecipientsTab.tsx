@@ -30,6 +30,7 @@ import { useClampPage } from '@/hooks/useClampPage'
 import { downloadBlob } from '@/lib/download'
 import { formatDateTime, maskPhone } from '@/lib/format'
 
+import { nextAttemptLabel } from './campaignProgress'
 import { RECIPIENT_STATUS_LABELS } from './labels'
 
 const PAGE_SIZE = 50
@@ -44,7 +45,8 @@ const TIMES: readonly { key: keyof Recipient; label: string }[] = [
 
 function RecipientTimes({ recipient }: { recipient: Recipient }) {
   const times = TIMES.filter(({ key }) => recipient[key])
-  if (times.length === 0) return <>—</>
+  const nextAttempt = nextAttemptLabel(recipient)
+  if (times.length === 0 && !nextAttempt) return <>—</>
   return (
     <ul className="space-y-0.5 text-xs">
       {times.map(({ key, label }) => (
@@ -52,6 +54,7 @@ function RecipientTimes({ recipient }: { recipient: Recipient }) {
           {label}: {formatDateTime(recipient[key] as string)}
         </li>
       ))}
+      {nextAttempt && <li>{nextAttempt}</li>}
     </ul>
   )
 }

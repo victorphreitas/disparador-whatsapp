@@ -23,3 +23,14 @@ export const RECIPIENT_STATUS_LABELS: Record<RecipientStatus, string> = {
   cancelled: 'Cancelada',
   unknown: 'Desconhecido',
 }
+
+/** Só os status que costumam gerar dúvida. */
+export const RECIPIENT_STATUS_HELP: Partial<Record<RecipientStatus, string>> = {
+  failed: 'Esta mensagem não será enviada de novo. Veja o motivo na aba Falhas.',
+  deferred:
+    'O WhatsApp limitou este contato. O sistema tenta de novo uma única vez, após pelo menos 24 horas.',
+  suppressed:
+    'Bloqueado antes do envio: número na lista de supressão ou sem opt-in no momento do envio.',
+  unknown:
+    'O provedor pode ter aceitado a mensagem, mas não houve confirmação. Não haverá reenvio automático; a conciliação depende do webhook.',
+}

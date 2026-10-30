@@ -76,7 +76,7 @@ function CampaignDetail({ campaign }: { campaign: Campaign }) {
       <CampaignFacts campaign={campaign} />
 
       <div className="mt-6 space-y-6">
-        <CampaignProgress counts={campaign.counts ?? {}} />
+        <CampaignProgress campaign={campaign} />
         <Tabs defaultValue="recipients">
           <TabsList>
             <TabsTrigger value="recipients">Destinatários</TabsTrigger>
