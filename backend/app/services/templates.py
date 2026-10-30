@@ -241,7 +241,7 @@ async def seed_mock_templates(session: AsyncSession, provider: TemplateSource) -
 def _apply_params(text: str, values: dict[str, str]) -> str:
     def replace(match: re.Match[str]) -> str:
         value = values.get(match.group(1))
-        return sanitize_param(value)[0] if value is not None else match.group(0)
+        return (sanitize_param(value)[0] if value is not None else "") or match.group(0)
 
     return PLACEHOLDER.sub(replace, text)
 

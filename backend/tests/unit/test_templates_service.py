@@ -132,6 +132,12 @@ def test_preview_keeps_missing_variables_visible() -> None:
     assert preview["header"] == {"type": "IMAGE", "value": None}
 
 
+def test_preview_keeps_blank_variables_visible() -> None:
+    body = render_preview(make_template(CONVITE), ["Ana", "", "   "], None)["body"]
+    assert "Ana" in body
+    assert "{{2}}" in body and "{{3}}" in body
+
+
 def test_preview_named_with_text_header() -> None:
     preview = render_preview(named_template(), {"nome": "Ana", "produto": "JBL", "prazo": "sexta"}, "Ana")
     assert preview["header"] == {"type": "TEXT", "value": "Novidade para Ana"}
