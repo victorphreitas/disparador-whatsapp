@@ -1476,6 +1476,11 @@ Prompts Claude Code · Disparador WhatsApp Pulso/Cluster · v1.1                
      parar/sair → opt_out; não/agora não → rejection; foto → photos; senão interest). Cria
      outcome(source=button) e recipient.outcome (opt_out > rejection > interest; um desfecho manual posterior
      prevalece).
+         - Opt-out por botão: antes de ler button_outcomes, se o texto do botão indicar descadastramento (mesmas
+     palavras do opt-out: parar, sair, stop, cancelar, descadastrar), aplique o opt_out global (B06). A
+     supressão independe da classificação comercial: vale mesmo que button_outcomes marque esse índice como
+     rejection/interest ou que o índice mude de sentido entre templates da mesma campanha. button_outcomes
+     decide só o desfecho do funil (ver frontend/src/pages/campaigns/new/suggestions.ts, isOptOutButton).
          - Opt-out por texto: mensagem cujo texto normalizado (sem acento, maiúsculo, sem pontuação) seja
      exatamente uma das OPT_OUT_KEYWORDS → opt_out global (B06) + outcome opt_out + resposta automática de
      confirmação via send_text ("Pronto, você não vai mais receber nossas promoções. Se mudar de ideia, é só

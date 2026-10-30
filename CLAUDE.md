@@ -56,6 +56,9 @@ make ngrok
 - Parâmetros de template sem \n, \t ou 4+ espaços seguidos (sanitizar).
 - Opt-out (botão "Parar promoções" ou palavras SAIR/PARAR/STOP/CANCELAR/DESCADASTRAR) → supressão global
   imediata.
+  A supressão não depende da classificação comercial: botão de descadastramento suprime mesmo que
+  button_outcomes da campanha o marque com outro desfecho (ou com nenhum). button_outcomes só define o
+  desfecho do funil, nunca decide se o contato sai.
 - Números BR: o wa_id pode vir sem o 9º dígito. Guardar o wa_id da resposta de envio e casar contato por
   ele (com variantes BR).
 - Marketing pela 360dialog vai para /marketing_messages (sem sobretaxa), sempre com product_policy=STRICT;
