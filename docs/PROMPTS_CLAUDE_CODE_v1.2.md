@@ -1,15 +1,15 @@
 <div class="cover">
 <p class="kicker">Plano de construção + Prompts para o Claude Code</p>
 <h1 class="title">Disparador de Campanhas WhatsApp · Pulso / Cluster</h1>
-<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F04.1</p>
+<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F03.2</p>
 <p class="meta">Base: Plano v1.1 (29/10/2026), PRD v1.0 (28/10/2026), código e testes em 30/10/2026. Responsável técnico: Victor Freitas.
 Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Estratégia: construir tudo em sandbox, sem contratar a 360dialog.</p>
 </div>
 
 <div class="here">
 <p class="here-k">VOCÊ ESTÁ AQUI</p>
-<p class="here-t">➤ PRÓXIMA TAREFA: F03.2 — Dados da campanha, CSV e mapeamento</p>
-<p class="here-s">F04 e F04.1 já estão commitados. Depois dela: F03.3 → F03.4 → F03.5 → E2-VAL → B09.</p>
+<p class="here-t">➤ PRÓXIMA TAREFA: F03.3 — Validação, relatório e preview</p>
+<p class="here-s">F03.2 concluído e commitado. Depois dela: F03.4 → F03.5 → E2-VAL → B09.</p>
 </div>
 
 <h2 class="plain">STATUS ATUAL DO DESENVOLVIMENTO</h2>
@@ -24,8 +24,8 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 <tr><td>F03.0, F03.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>F04</td><td><span class="st part">◐ VALIDAR</span></td><td>Commitado. Cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.</td></tr>
 <tr><td>F04.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
-<tr class="rownext"><td><strong>F03.2</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Telas 1 e 2 do assistente.</td></tr>
-<tr><td>F03.3</td><td><span class="st todo">○ FUTURO</span></td><td>Validação e preview.</td></tr>
+<tr><td>F03.2</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
+<tr class="rownext"><td><strong>F03.3</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Validação e preview.</td></tr>
 <tr><td>F03.4</td><td><span class="st todo">○ FUTURO</span></td><td>Custo, agendamento e disparo.</td></tr>
 <tr><td>F03.5</td><td><span class="st todo">○ FUTURO</span></td><td>E2E do assistente.</td></tr>
 <tr><td>E2-VAL</td><td><span class="st todo">○ FUTURO</span></td><td>Homologação da Etapa 2; libera o B09.</td></tr>
@@ -38,7 +38,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 
 **Legenda:** <span class="st done">✔ VERDE</span> concluído e validado · <span class="st part">◐ LARANJA</span> implementado, validação pendente · <span class="st next">➤ AMARELO</span> próxima tarefa a executar · <span class="st todo">○ CINZA</span> pendente para etapas futuras.
 
-**Qualidade em 30/10/2026:** backend 530 testes passando, ruff e mypy sem erros (backend sem alteração desde essa execução); frontend 233 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.**
+**Qualidade em 30/10/2026:** backend 590 testes passando, ruff e mypy sem erros; frontend 339 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.**
 
 <div class="pagebreak"></div>
 
@@ -52,7 +52,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 - [A4. Ordem de execução v1.2](#a4-ordem-de-execução-v12)
 - [A5. Checkpoints A–G](#a5-checkpoints-ag)
 - [A6. Divergências encontradas](#a6-divergências-encontradas)
-- [A7. Decisões complementares D15–D22](#a7-decisões-complementares-d15d22)
+- [A7. Decisões complementares D15–D24](#a7-decisões-complementares-d15d24)
 - [A8. Requisitos órfãos e decisões pendentes](#a8-requisitos-órfãos-e-decisões-pendentes)
 - [A9. O que mudou da v1.1 para a v1.2](#a9-o-que-mudou-da-v11-para-a-v12)
 
@@ -108,8 +108,10 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | 30/10 | `742afc1` | F04: frontend (lista e detalhe) |
 | 30/10 | `8c609d4` | Documentação: auditoria e plano v1.2 |
 | 30/10 | `b13773b` | F04.1: progresso operacional e estados claros |
+| 30/10 | `0f48ead` | F03.2: precedência de consentimento no upload de campanha |
+| 30/10 | `19f68d6` | F03.2: Telas 1 e 2 do assistente |
 
-**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). Só F03.0 e F03.1 foram feitas; as telas do assistente seguem como placeholder, por decisão. O F04 e o F04.1 vieram em seguida. Resultado: a campanha pode ser acompanhada pela interface, mas só nasce pelo Swagger. A Etapa 2 não está concluída.
+**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). F03.0, F03.1 e F03.2 foram feitas; a Tela 3 segue como placeholder, e a Tela 2 ainda não valida destinatários. O F04 e o F04.1 vieram antes do F03.2. Resultado: a campanha já é criada e mapeada pela interface, mas os destinatários e o disparo ainda dependem do Swagger. A Etapa 2 não está concluída.
 
 **Execuções registradas (não são cobertura automatizada):**
 
@@ -117,6 +119,7 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 - F02 no navegador contra a API real em mock, informado pelo usuário.
 - F04 no navegador, execução pontual de 30/10 com banco descartável: 300 válidos, pausa em 59, retomada, 299 aceitas e 1 falha; polling parou ao pausar e ao concluir; filtro, CSV, aba Falhas e alerta conferidos. O usuário informou também testes manuais com 131026, 131049 e pausa.
 - F04.1 no navegador, validação visual informada pelo usuário na campanha do B08: 7 de 8 processadas (87,5%), 6 de 8 aceitas (75%), "Aguardando próxima tentativa" e próxima tentativa exibida corretamente.
+- F03.2 no navegador, em 30/10, com provedor mock e banco descartável: 25 verificações das Telas 1 e 2, com textos e rótulos do painel, selo de descadastro, Voltar e retomada do rascunho. Nenhum upload de destinatários.
 
 **Correção de um relatório do F04.** Foi dito que houve só uma falha "apesar das taxas de 5% e 3%". Isso estava errado: no envio, o mock é determinístico pelo final do telefone, e as taxas `MOCK_*` só afetam webhooks emitidos. A única falha veio do único número terminado em 0000. Não há defeito.
 
@@ -137,7 +140,8 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | F02 | Concluído | ✔ Concluído | `a61c5fa`, `32b9e5d`, testes de templates e contatos | — |
 | F03.0 | Concluído | ✔ Concluído | `d1eacf1`, `test_upload_with_replace_*`, `test_replace_*` | — |
 | F03.1 | Concluído | ✔ Concluído | `a61c5fa`, testes em `pages/campaigns/new/` | Placeholders intencionais |
-| F03.2–F03.5 | Pendente | ○ Pendente | Telas com "Esta etapa ainda está em construção." | Prompts v1.2 |
+| F03.2 | Concluído | ✔ Concluído | `0f48ead`, `19f68d6`; 590 testes do backend, 339 do frontend; validação em banco descartável | Pendências herdadas nas fases F03.3, F03.5 e E2-VAL |
+| F03.3–F03.5 | Pendente | ○ Pendente | Tela 3 com "Esta etapa ainda está em construção."; Tela 2 sem validação | Prompts v1.2 |
 | F04 | Implementado | ◐ Validar | Commits `2315cbc`, `742afc1`; testes de componente e integração passando | Cenários integrados no E2-VAL |
 | F04.1 | A verificar | ✔ Concluído | `b13773b`; 233 testes do frontend; validação visual informada pelo usuário | — |
 | B09–B12 | Pendente | ○ Pendente | Sem rotas de webhook, reports, conversations ou system; `event_loop` placeholder | Prompts v1.2 |
@@ -153,8 +157,8 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 |---|---|---|---|
 | 0 | Commit do F04 (`2315cbc`, `742afc1`) | — | ✔ Feito |
 | 1 | F04.1 — Progresso e clareza operacional (`b13773b`) | F04 | ✔ Concluído |
-| 2 | **F03.2 — Dados, CSV e mapeamento** | F03.1, F04.1 | ➤ **PRÓXIMA TAREFA** |
-| 3 | F03.3 — Validação, relatório e preview | F03.2 | ○ |
+| 2 | F03.2 — Dados, CSV e mapeamento (`0f48ead`, `19f68d6`) | F03.1, F04.1 | ✔ Concluído |
+| 3 | **F03.3 — Validação, relatório e preview** | F03.2 | ➤ **PRÓXIMA TAREFA** |
 | 4 | F03.4 — Estimativa, agendamento e disparo | F03.3, F04.1 | ○ |
 | 5 | F03.5 — E2E e revisão do assistente | F03.4 | ○ |
 | 6 | E2-VAL — Homologação da Etapa 2 | F03.5, F04.1 | ○ |
@@ -177,7 +181,7 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 |---|---|---|---|---|---|
 | **A.** Backend de disparos em mock<br><span class="st done">✔ ALCANÇADO</span> | B00–B08 | pytest, ruff, mypy | 530 testes; `test_300_recipients_with_mock_failures`, `test_two_concurrent_workers_never_send_twice` | Nenhum em mock | Prova real Meta fica no Q01 |
 | **B.** Templates e contatos no frontend<br><span class="st done">✔ ALCANÇADO</span> | F01, F02 | vitest + navegador | 233 testes do frontend; teste manual informado | Nenhum | — |
-| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Telas não feitas | F03.2 |
+| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Validação, Tela 3 e E2E não feitos | F03.3 |
 | **D.** Campanha 100% pelo frontend<br><span class="st todo">○ PENDENTE</span> | Checkpoint C, F04, F04.1 | E2-VAL | `docs/homologacao_etapa2.md` | Checkpoint C | E2-VAL |
 | **E.** Webhooks processados<br><span class="st todo">○ FUTURO</span> | B09–B12 | Fixtures, reprocessamento, Bodytech | Status e respostas no banco | Checkpoint D | B09 |
 | **F.** Funil, inbox e monitoramento<br><span class="st todo">○ FUTURO</span> | F05, F06 | vitest + smoke Playwright | Banner em ≤ 60 s; funil confere | Checkpoint E | F05 |
@@ -198,9 +202,13 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 | 9 | F03/F06/Q01 | Três menções a Playwright sem dono da configuração | F03.5 cria; E2-VAL e F06 estendem; Q01 automatiza |
 | 10 | B08 × mock | Sufixo 4444 (aceitação desconhecida) existe no código e não no prompt B04 | Documentado na seção 13.5 |
 | 11 | PRD × plano | `send_jobs`, `/webhooks/whatsapp/{token}`, `wa_accounts`, Cloudflare Tunnel, custos em BRL | Decisões D1, D2, D3, D5, D9 já prevalecem |
+| 12 | Seção 13.5 × código | Valor desconhecido passava quando o contato já tinha opt-in, e "não" só bloqueava porque revogava o cadastro global | Corrigido no backend durante o F03.2; D23 |
+| 13 | F03.2 × idempotência | Se a resposta de `POST /campaigns` se perde depois de gravar, repetir cria outro rascunho: não há chave de idempotência | **Pendente no F03.5.** Exige contrato novo e aprovação |
+| 14 | `/contacts/import` × upload de campanha | O importador convencional grava "sim" de número com supressão manual; removida a supressão, o contato já fica elegível | **Pendente: revisar antes do E2-VAL** |
+| 15 | Relatório × precedência | Uma linha pode trazer vários motivos, como `NO_OPT_IN` e `SUPPRESSED` | **Pendente no F03.3:** explicar os motivos na validação definitiva |
 | 12 | PRD × `.env` | Ritmo padrão 5 msg/s no PRD; 2 msg/s no `.env` e no script original | Ver A8 |
 
-## A7. Decisões complementares D15–D22
+## A7. Decisões complementares D15–D24
 
 Continuam a tabela D1–D14 da seção 3. Nenhuma altera arquitetura, stack ou escopo do PRD.
 
@@ -214,6 +222,8 @@ Continuam a tabela D1–D14 da seção 3. Nenhuma altera arquitetura, stack ou e
 | D20 | Botão de descadastramento suprime independentemente de `button_outcomes` | `ae4d284` |
 | D21 | Preview por destinatário na Tela 3; barras em CSS; campanha criada depois de nome + arquivo; `sessionStorage` sem CSV nem PII | Plano aprovado do F03 |
 | D22 | Estado operacional é derivado na tela; "Concluída com falhas" não é status do backend | F04.1 |
+| D23 | Upload de campanha: "não" ou valor desconhecido bloqueia a linha mesmo com opt-in anterior, sem alterar o consentimento histórico e sem ser opt-out global. Vazio ou coluna não mapeada consulta o cadastro: não concede nem revoga | Product Owner, F03.2 |
+| D24 | Telefone suprimido segue bloqueado: o CSV de campanha não muda o consentimento, não remove a supressão e não reativa o contato, inclusive com `replace=true`. `/contacts/import` não muda | Product Owner, F03.2 |
 
 ## A8. Requisitos órfãos e decisões pendentes
 
@@ -241,6 +251,13 @@ Itens do PRD sem fase responsável. **Nenhum foi retirado nem incluído nesta ve
 - Acessibilidade: `components/ui/progress.tsx` não repassa corretamente o valor ao componente Radix, então a barra não expõe `aria-valuenow`. A correção deve ser avaliada na revisão de acessibilidade do F03.5.
 - Os demais cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.
 - A API não expõe o motivo da espera (janela fechada ou limite de 24 h). A tela diz "Na fila para envio" sem inventar motivo; o detalhe entra no F06.
+
+**Pendências registradas no fechamento do F03.2:**
+
+- **F03.3:** a validação definitiva precisa explicar os motivos de exclusão, inclusive vários motivos na mesma linha.
+- **F03.5:** corrigir a idempotência da criação da campanha quando a resposta de `POST /campaigns` se perde.
+- **Antes do E2-VAL:** revisar a política de consentimento em `/contacts/import` e os efeitos posteriores da remoção de uma supressão.
+- **Observação para o F03.5:** enquanto o aviso de retomada está na tela, o formulário da Tela 1 segue ativo, com dois botões "Continuar". Preencher e enviar por ele cria outro rascunho.
 
 ## A9. O que mudou da v1.1 para a v1.2
 
@@ -1456,7 +1473,7 @@ o balão mudar.
 
 ### F03 — Assistente "Nova campanha" (do CSV ao disparo)
 
-<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0 e F03.1 concluídas; F03.2 a F03.5 pendentes</span></div>
+<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0, F03.1 e F03.2 concluídas; F03.3 a F03.5 pendentes</span></div>
 
 Objetivo: cumprir o RNF-08: do CSV ao disparo em ≤ 3 telas e ≤ 5 minutos, sem ajuda. Conceitos: o assistente espelha a máquina de estados do backend; nada é enviado sem preview e confirmação explícita; o custo e o limite aparecem antes do clique.
 
@@ -1524,13 +1541,12 @@ Executado pelo plano aprovado (seção 13.6). As três telas mostram "Esta etapa
 
 <div class="evidence"><strong>Evidência:</strong> <code>a61c5fa</code>. <code>pages/campaigns/new/</code> (<code>wizardReducer</code>, <code>wizardStorage</code>, <code>recipientMapping</code>, <code>suggestions</code>, <code>reasons</code>, <code>WizardStepper</code>, <code>NewCampaignPage</code>), <code>lib/csv.ts</code>, <code>lib/timezone.ts</code>, <code>components/csv/</code>, com testes.</div>
 
-<div class="nextsec">
-
 ### F03.2 — Dados da campanha, CSV e mapeamento
 
-<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
-</div>
+<div class="evidence"><strong>Evidência:</strong> <code>0f48ead</code> (backend) e <code>19f68d6</code> (frontend). 590 testes do backend e 339 do frontend; ruff, mypy, typecheck, oxlint e build sem erros. Validação no navegador com provedor mock e banco descartável, removido em seguida. Na tela, as categorias do painel passaram a descrever só o que o arquivo informa: "Com opt-in indicado no arquivo", "Com negativa indicada no arquivo", "Sem informação no arquivo" e "Valor desconhecido". Decisões D23 e D24. O prompt abaixo foi preservado; só o item 9 recebeu as decisões de consentimento tomadas nesta fase.</div>
+
 
 **Prompt v1.2 — F03.2**
 
@@ -1582,12 +1598,13 @@ Sem mudança de backend. Decimais chegam como string.
 Opt-in (espelhar backend/app/services/csv_import.py parse_opt_in e contacts.py):
 - Compara em minúsculas e sem acento.
 - sim, s, yes, y, 1, true, x, opt-in, optin, opt in → "Autorizado": grava opt-in no cadastro GLOBAL do
-  contato, exceto se ele já tiver opt-out (opt-out sempre vence).
-- nao, n, no, 0, false → "Não autorizado": rebaixa contato opted_in para unknown no cadastro GLOBAL; a linha
-  sai como NO_OPT_IN.
+  contato, exceto se ele tiver opt-out ou estiver suprimido (D24).
+- nao, n, no, 0, false → "Não autorizado": a linha sai como NO_OPT_IN nesta campanha, mesmo com opt-in anterior. O
+  cadastro não muda (D23) e não é descadastramento: opt-out é pelo fluxo explícito de supressão. Só POST
+  /contacts/import rebaixa opted_in para unknown.
 - Vazio → "Sem informação": não altera o cadastro. A linha só será válida se o contato JÁ tiver opt-in
   registrado; caso contrário, NO_OPT_IN. Nunca assuma autorização por falta de informação.
-- Qualquer outro valor → "Valor desconhecido": a linha é inválida e o cadastro não muda.
+- Qualquer outro valor → "Valor desconhecido": a linha é inválida, mesmo com opt-in anterior, e o cadastro não muda.
 - Sem coluna de opt-in mapeada: todos caem em "Sem informação"; a tela deve dizer isso com destaque.
 O painel mostra contagem por categoria e até 3 valores de exemplo de cada, sem telefones. O resultado oficial
 continua sendo o relatório do backend (F03.3).
@@ -1638,9 +1655,15 @@ agendamento ou disparo. Não mude o backend. Sem commit ou push.
 ````
 
 
+<div class="nextsec">
+
 ### F03.3 — Validação, relatório e preview
 
-<div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+
+</div>
+
+<div class="evidence"><strong>Pendência herdada do F03.2:</strong> a validação definitiva precisa explicar adequadamente os motivos de exclusão, inclusive múltiplos motivos na mesma linha, como <code>NO_OPT_IN</code> e <code>SUPPRESSED</code>.</div>
 
 **Prompt v1.2 — F03.3**
 
@@ -1814,6 +1837,8 @@ UTC no banco de teste descartável; data passada mostra erro; F5 na Tela 3 não 
 <div class="tstatus"><span class="st todo">○ FUTURO</span></div>
 
 <div class="evidence"><strong>Pendência herdada do F04.1:</strong> na revisão de acessibilidade, avaliar <code>components/ui/progress.tsx</code>, que não repassa corretamente o valor ao componente Radix.</div>
+
+<div class="evidence"><strong>Pendência herdada do F03.2:</strong> corrigir a idempotência da criação da campanha quando a resposta de <code>POST /campaigns</code> se perde. Precisa estar pronta antes do E2-VAL. Exige um contrato novo, que depende de aprovação, porque o item 8 do prompt abaixo diz "nenhum novo".</div>
 
 **Prompt v1.2 — F03.5**
 
@@ -2055,6 +2080,8 @@ como ficou, pendências.
 ### E2-VAL — Homologação da Etapa 2
 
 <div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+
+<div class="evidence"><strong>Pendência herdada do F03.2, a resolver antes desta tarefa:</strong> revisar a política de consentimento no endpoint <code>/contacts/import</code> e os efeitos posteriores da remoção de uma supressão. Depende também da idempotência do F03.5.</div>
 
 Tarefa complementar (D18). **Justificativa:** F03 e F04 foram feitos em ordem invertida, e a prova conjunta não cabe em nenhum deles. É o critério principal para concluir a Etapa 2 e iniciar o B09.
 
@@ -3050,13 +3077,25 @@ conflito.
 
 | Valor na célula | Categoria | Efeito no cadastro global | Efeito na linha |
 |---|---|---|---|
-| sim, s, yes, y, 1, true, x, opt-in, optin, opt in | Autorizado | Grava `opted_in`, exceto se houver opt-out | Válida, se o resto passar |
-| não, nao, n, no, 0, false | Não autorizado | `opted_in` vira `unknown` | NO_OPT_IN |
-| Vazio, ou coluna não mapeada | Sem informação | Nenhum | Válida só se já havia opt-in; senão NO_OPT_IN |
-| Qualquer outro | Desconhecido | Nenhum | Inválida, NO_OPT_IN "opt-in inválido" |
+| sim, s, yes, y, 1, true, x, opt-in, optin, opt in | Com opt-in indicado no arquivo | Grava `opted_in`, exceto se houver opt-out ou supressão (D24) | Válida, se o resto passar |
+| não, nao, n, no, 0, false | Com negativa indicada no arquivo | Nenhum no upload de campanha (D23); em `/contacts/import`, `opted_in` vira `unknown` | NO_OPT_IN, mesmo com opt-in anterior |
+| Vazio, ou coluna não mapeada | Sem informação no arquivo | Nenhum | Válida só se já havia opt-in; senão NO_OPT_IN |
+| Qualquer outro | Desconhecido | Nenhum | NO_OPT_IN "opt-in inválido", mesmo com opt-in anterior |
 | Contato com opt-out | Opt-out vence | Nenhum | NO_OPT_IN |
 
-Telefone repetido no arquivo: vale o opt-in mais restritivo ("não" > "sim" > vazio).
+Telefone repetido no arquivo: vale o opt-in mais restritivo. No upload de campanha, recusa ("não" ou valor desconhecido) em qualquer linha bloqueia o contato e impede que um "sim" do mesmo arquivo grave consentimento.
+
+**Precedência no upload de campanha** (a primeira regra que se aplica decide):
+
+1. **Supressão ou opt-out:** a linha é bloqueada e o CSV não muda o consentimento, não remove a supressão e não reativa o contato. A variante do 9º dígito conta como o mesmo número.
+2. **Recusa no arquivo** ("não" ou valor desconhecido, em qualquer linha do telefone): bloqueia nesta campanha, mesmo com opt-in anterior, sem alterar o cadastro.
+3. **"Sim":** grava o opt-in, e a linha segue para as demais validações.
+4. **Vazio ou coluna não mapeada:** não concede nem revoga. A linha só é elegível se já houver opt-in registrado.
+5. **Demais validações:** telefone, template, variáveis, cabeçalho e limite de frequência.
+
+**"Não" no CSV × opt-out.** O valor "não" na coluna `opt_in` vale só para a campanha daquele arquivo e não é descadastramento. Pedido efetivo de opt-out segue o fluxo explícito: botão ou palavra-chave do cliente, ação "Marcar opt-out" ou lista de supressão. Esse fluxo tem efeito global e imediato.
+
+`POST /contacts/import` tem regras próprias e não segue esta precedência: "não" rebaixa `opted_in` para `unknown`, e "sim" grava o opt-in de contato sem opt-out, mesmo com supressão manual. A supressão continua bloqueando o envio.
 
 **MockProvider no envio** (determinístico pelo final do número; é assim que os estados excepcionais são produzidos):
 
@@ -3098,8 +3137,8 @@ Plano aprovado pelo usuário em 30/10/2026, reproduzido na parte que orienta as 
 **Ajustes obrigatórios pedidos pelo usuário**
 
 1. F03.0: cobrir com testes rollback, reenvio idêntico, concorrência, fingerprints e auditoria. **Concluído.**
-2. Antes da validação que grava contatos, mostrar como os valores de `opt_in` foram interpretados. **Pendente: F03.2 e F03.3.**
-3. Botões de descadastramento identificados na tela. **Pendente: F03.2.** Regra do B10 documentada.
+2. Antes da validação que grava contatos, mostrar como os valores de `opt_in` foram interpretados. **Painel concluído no F03.2; aviso e confirmação pendentes no F03.3.**
+3. Botões de descadastramento identificados na tela. **Concluído no F03.2.** Regra do B10 documentada.
 4. CSV Injection no export de inválidos, com testes. **Concluído no F04.**
 5. Git: não misturar blocos silenciosamente; listar arquivos, testes e fase. **Regra permanente.**
 
@@ -3107,7 +3146,8 @@ Plano aprovado pelo usuário em 30/10/2026, reproduzido na parte que orienta as 
 
 - **F03.0 — Backend `replace`.** `replace: bool = Form(False)`; com `true`, apaga as linhas não tocadas pelo upload, antes de `_merge_fingerprints`; só alcança `draft`; audita a contagem; sem migração. **Concluído.**
 - **F03.1 — Contratos, estado e estrutura.** Esqueleto navegável e lógica pura testada: `api/campaigns.ts`, `api.download`, `wizardReducer`, `wizardStorage`, `recipientMapping`, `suggestions`, `reasons`, `lib/timezone`, extrações do F02, `NewCampaignPage`, rotas lazy. **Concluído.**
-- **F03.2 a F03.5.** Ver os prompts v1.2 na seção 8.
+- **F03.2.** Telas 1 e 2 e precedência de consentimento. **Concluído.**
+- **F03.3 a F03.5.** Ver os prompts v1.2 na seção 8.
 
 **Riscos registrados no plano:** estimativa desatualizada entre etapas; rascunhos abandonados, pois não existe exclusão de campanha ("Descartar" chama `/cancel`); janela × horário agendado não validados no frontend, porque `send_window_days` não é exposto.
 
@@ -3165,9 +3205,9 @@ Situação: Concluído, Parcial, Pendente ou Bloqueado. DR = requisito derivado 
 | US-23 | Cockpit do vendedor | — | — | — | P2-03 | Pendente | Fase 2 |
 | US-24 | Atribuir vendas | — | — | — | P2-04 | Pendente | Fase 2 |
 | US-25 | Retroalimentar base | — | — | — | P2-04 | Pendente | Fase 2 |
-| DR-01 | Consentimento: amostra e aviso global (7.1) | `parse_opt_in` | OptInSample, confirmação | `optIn.test` | F03.2, F03.3 | Pendente | 4 categorias explicadas antes de gravar |
+| DR-01 | Consentimento: amostra e aviso global (7.1) | `parse_opt_in` | OptInSample, confirmação | `optIn.test` | F03.2, F03.3 | Parcial | 4 categorias explicadas; aviso e confirmação no F03.3 |
 | DR-02 | Supressão no upload e antes do envio | `campaign_recipients`, sender | Aba Supressões | `test_consent_is_rechecked_before_each_send` | B06, B08, E2-VAL | Parcial | Interface validada no E2-VAL |
-| DR-03 | Botões de descadastro (7.2) | Processador B10 | ButtonsSection | `suggestions.test`, `test_event_processor` | F03.2, B10 | Parcial | Heurística pronta; tela e B10 pendentes |
+| DR-03 | Botões de descadastro (7.2) | Processador B10 | ButtonsSection | `suggestions.test`, `test_event_processor` | F03.2, B10 | Parcial | Tela pronta; B10 pendente |
 | DR-04 | Importação CSV: limites e codificação | `csv_import` | `lib/csv.ts` | `test_csv_import` | B06, F03.2 | Parcial | 5 MB, 20.000 linhas |
 | DR-05 | Mapeamento completo | `RecipientMappingIn` | MappingStep | `recipientMapping.test` | F03.1, F03.2 | Parcial | Coluna ou fixo; header; botões |
 | DR-06 | Reenvio seguro | `replace`, trava | F03.3 | `test_replace_*` | F03.0, F03.3 | Parcial | Backend pronto |

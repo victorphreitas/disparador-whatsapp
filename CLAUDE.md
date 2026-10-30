@@ -59,6 +59,9 @@ make ngrok
   A supressão não depende da classificação comercial: botão de descadastramento suprime mesmo que
   button_outcomes da campanha o marque com outro desfecho (ou com nenhum). button_outcomes só define o
   desfecho do funil, nunca decide se o contato sai.
+- Coluna opt_in do CSV de campanha não é descadastramento: "não" ou valor desconhecido bloqueia a linha só
+  naquela campanha, sem alterar o cadastro. Telefone suprimido nunca muda de consentimento pelo CSV. Precedência
+  completa: seção 13.5 do plano v1.2.
 - Números BR: o wa_id pode vir sem o 9º dígito. Guardar o wa_id da resposta de envio e casar contato por
   ele (com variantes BR).
 - Marketing pela 360dialog vai para /marketing_messages (sem sobretaxa), sempre com product_policy=STRICT;
