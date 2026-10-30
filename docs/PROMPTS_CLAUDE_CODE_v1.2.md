@@ -1,15 +1,15 @@
 <div class="cover">
 <p class="kicker">Plano de construção + Prompts para o Claude Code</p>
 <h1 class="title">Disparador de Campanhas WhatsApp · Pulso / Cluster</h1>
-<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real</p>
+<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F04.1</p>
 <p class="meta">Base: Plano v1.1 (29/10/2026), PRD v1.0 (28/10/2026), código e testes em 30/10/2026. Responsável técnico: Victor Freitas.
 Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Estratégia: construir tudo em sandbox, sem contratar a 360dialog.</p>
 </div>
 
 <div class="here">
 <p class="here-k">VOCÊ ESTÁ AQUI</p>
-<p class="here-t">➤ PRÓXIMA TAREFA: F04.1 — Progresso e clareza operacional</p>
-<p class="here-s">Antes dela: commitar o F04 (24 arquivos locais). Depois dela: F03.2 → F03.3 → F03.4 → F03.5 → E2-VAL → B09.</p>
+<p class="here-t">➤ PRÓXIMA TAREFA: F03.2 — Dados da campanha, CSV e mapeamento</p>
+<p class="here-s">F04 e F04.1 já estão commitados. Depois dela: F03.3 → F03.4 → F03.5 → E2-VAL → B09.</p>
 </div>
 
 <h2 class="plain">STATUS ATUAL DO DESENVOLVIMENTO</h2>
@@ -22,9 +22,9 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 <tr><td>B08</td><td><span class="st part">◐ VALIDAR</span></td><td>Validado em mock. Critério manual com <code>WA_PROVIDER=meta</code> sem evidência.</td></tr>
 <tr><td rowspan="9">2. Frontend: enviar</td><td>F01, F02</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>F03.0, F03.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
-<tr><td>F04</td><td><span class="st part">◐ VALIDAR</span></td><td>Não commitado. Cancelamento e estados excepcionais sem validação integrada.</td></tr>
-<tr class="rownext"><td><strong>F04.1</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Não executado.</td></tr>
-<tr><td>F03.2</td><td><span class="st todo">○ FUTURO</span></td><td>Telas 1 e 2 do assistente.</td></tr>
+<tr><td>F04</td><td><span class="st part">◐ VALIDAR</span></td><td>Commitado. Cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.</td></tr>
+<tr><td>F04.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
+<tr class="rownext"><td><strong>F03.2</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Telas 1 e 2 do assistente.</td></tr>
 <tr><td>F03.3</td><td><span class="st todo">○ FUTURO</span></td><td>Validação e preview.</td></tr>
 <tr><td>F03.4</td><td><span class="st todo">○ FUTURO</span></td><td>Custo, agendamento e disparo.</td></tr>
 <tr><td>F03.5</td><td><span class="st todo">○ FUTURO</span></td><td>E2E do assistente.</td></tr>
@@ -38,7 +38,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 
 **Legenda:** <span class="st done">✔ VERDE</span> concluído e validado · <span class="st part">◐ LARANJA</span> implementado, validação pendente · <span class="st next">➤ AMARELO</span> próxima tarefa a executar · <span class="st todo">○ CINZA</span> pendente para etapas futuras.
 
-**Qualidade em 30/10/2026:** backend 530 testes passando, ruff e mypy sem erros; frontend 169 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.**
+**Qualidade em 30/10/2026:** backend 530 testes passando, ruff e mypy sem erros (backend sem alteração desde essa execução); frontend 233 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.**
 
 <div class="pagebreak"></div>
 
@@ -104,15 +104,19 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | 30/10 | `d1eacf1` | F03.0: replace atômico e trava de campanha |
 | 30/10 | `ae4d284` | Documentação: opt-out obrigatório para o B10 |
 | 30/10 | `a61c5fa` | F01, F02 e F03.1 no mesmo commit |
-| 30/10 | não commitado | F04: 24 arquivos locais |
+| 30/10 | `2315cbc` | F04: backend (falhas, relatório e CSV seguro) |
+| 30/10 | `742afc1` | F04: frontend (lista e detalhe) |
+| 30/10 | `8c609d4` | Documentação: auditoria e plano v1.2 |
+| 30/10 | `b13773b` | F04.1: progresso operacional e estados claros |
 
-**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). Só F03.0 e F03.1 foram feitas; as telas do assistente seguem como placeholder, por decisão. O F04 veio em seguida. Resultado: a campanha pode ser acompanhada pela interface, mas só nasce pelo Swagger. A Etapa 2 não está concluída.
+**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). Só F03.0 e F03.1 foram feitas; as telas do assistente seguem como placeholder, por decisão. O F04 e o F04.1 vieram em seguida. Resultado: a campanha pode ser acompanhada pela interface, mas só nasce pelo Swagger. A Etapa 2 não está concluída.
 
 **Execuções registradas (não são cobertura automatizada):**
 
 - B08 em mock, informado pelo usuário: 10 importados, 8 válidos, 2 ignorados; dos válidos, 6 enviados, 1 falha, 1 adiado. Consistente com `campanha_exemplo.csv`, que tem finais 0000 e 1111.
 - F02 no navegador contra a API real em mock, informado pelo usuário.
 - F04 no navegador, execução pontual de 30/10 com banco descartável: 300 válidos, pausa em 59, retomada, 299 aceitas e 1 falha; polling parou ao pausar e ao concluir; filtro, CSV, aba Falhas e alerta conferidos. O usuário informou também testes manuais com 131026, 131049 e pausa.
+- F04.1 no navegador, validação visual informada pelo usuário na campanha do B08: 7 de 8 processadas (87,5%), 6 de 8 aceitas (75%), "Aguardando próxima tentativa" e próxima tentativa exibida corretamente.
 
 **Correção de um relatório do F04.** Foi dito que houve só uma falha "apesar das taxas de 5% e 3%". Isso estava errado: no envio, o mock é determinístico pelo final do telefone, e as taxas `MOCK_*` só afetam webhooks emitidos. A única falha veio do único número terminado em 0000. Não há defeito.
 
@@ -134,8 +138,8 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | F03.0 | Concluído | ✔ Concluído | `d1eacf1`, `test_upload_with_replace_*`, `test_replace_*` | — |
 | F03.1 | Concluído | ✔ Concluído | `a61c5fa`, testes em `pages/campaigns/new/` | Placeholders intencionais |
 | F03.2–F03.5 | Pendente | ○ Pendente | Telas com "Esta etapa ainda está em construção." | Prompts v1.2 |
-| F04 | Implementado | ◐ Validar | 24 arquivos locais; testes de componente e integração passando | Commit; E2-VAL |
-| F04.1 | A verificar | ➤ Próxima | Nenhuma ocorrência no repositório; barra ainda é enviadas/válidas | Executar |
+| F04 | Implementado | ◐ Validar | Commits `2315cbc`, `742afc1`; testes de componente e integração passando | Cenários integrados no E2-VAL |
+| F04.1 | A verificar | ✔ Concluído | `b13773b`; 233 testes do frontend; validação visual informada pelo usuário | — |
 | B09–B12 | Pendente | ○ Pendente | Sem rotas de webhook, reports, conversations ou system; `event_loop` placeholder | Prompts v1.2 |
 | F05, F06 | Pendente | ○ Pendente | Placeholders em `pages/placeholders.tsx` | Prompts v1.2 |
 | Q01–Q03 | Pendente | ○ Pendente | Sem Playwright config, sem compose de produção | Prompts v1.2 |
@@ -147,9 +151,9 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 
 | # | Tarefa | Depende de | Situação |
 |---|---|---|---|
-| 0 | Commit do F04 (ação do usuário) | — | ◐ Pré-condição |
-| 1 | **F04.1 — Progresso e clareza operacional** | F04 | ➤ **PRÓXIMA TAREFA** |
-| 2 | F03.2 — Dados, CSV e mapeamento | F03.1, F04.1 | ○ |
+| 0 | Commit do F04 (`2315cbc`, `742afc1`) | — | ✔ Feito |
+| 1 | F04.1 — Progresso e clareza operacional (`b13773b`) | F04 | ✔ Concluído |
+| 2 | **F03.2 — Dados, CSV e mapeamento** | F03.1, F04.1 | ➤ **PRÓXIMA TAREFA** |
 | 3 | F03.3 — Validação, relatório e preview | F03.2 | ○ |
 | 4 | F03.4 — Estimativa, agendamento e disparo | F03.3, F04.1 | ○ |
 | 5 | F03.5 — E2E e revisão do assistente | F03.4 | ○ |
@@ -172,8 +176,8 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 | Checkpoint | Funcionalidades exigidas | Testes necessários | Evidência | Bloqueadores | Próximo passo |
 |---|---|---|---|---|---|
 | **A.** Backend de disparos em mock<br><span class="st done">✔ ALCANÇADO</span> | B00–B08 | pytest, ruff, mypy | 530 testes; `test_300_recipients_with_mock_failures`, `test_two_concurrent_workers_never_send_twice` | Nenhum em mock | Prova real Meta fica no Q01 |
-| **B.** Templates e contatos no frontend<br><span class="st done">✔ ALCANÇADO</span> | F01, F02 | vitest + navegador | 169 testes; teste manual informado | Nenhum | — |
-| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Telas não feitas | F04.1, depois F03.2 |
+| **B.** Templates e contatos no frontend<br><span class="st done">✔ ALCANÇADO</span> | F01, F02 | vitest + navegador | 233 testes do frontend; teste manual informado | Nenhum | — |
+| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Telas não feitas | F03.2 |
 | **D.** Campanha 100% pelo frontend<br><span class="st todo">○ PENDENTE</span> | Checkpoint C, F04, F04.1 | E2-VAL | `docs/homologacao_etapa2.md` | Checkpoint C | E2-VAL |
 | **E.** Webhooks processados<br><span class="st todo">○ FUTURO</span> | B09–B12 | Fixtures, reprocessamento, Bodytech | Status e respostas no banco | Checkpoint D | B09 |
 | **F.** Funil, inbox e monitoramento<br><span class="st todo">○ FUTURO</span> | F05, F06 | vitest + smoke Playwright | Banner em ≤ 60 s; funil confere | Checkpoint E | F05 |
@@ -231,6 +235,12 @@ Itens do PRD sem fase responsável. **Nenhum foi retirado nem incluído nesta ve
 
 - Se os critérios Meta e 360dialog de B04, B05 e B08 foram executados. Sem evidência, seguem como ◐ e voltam no Q01.
 - O prompt específico do F04.1 citado na tarefa de auditoria não está no repositório. O Prompt v1.2 foi reconstruído a partir da descrição da tarefa.
+
+**Pendências técnicas registradas no fechamento do F04.1:**
+
+- Acessibilidade: `components/ui/progress.tsx` não repassa corretamente o valor ao componente Radix, então a barra não expõe `aria-valuenow`. A correção deve ser avaliada na revisão de acessibilidade do F03.5.
+- Os demais cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.
+- A API não expõe o motivo da espera (janela fechada ou limite de 24 h). A tela diz "Na fila para envio" sem inventar motivo; o detalhe entra no F06.
 
 ## A9. O que mudou da v1.1 para a v1.2
 
@@ -1514,9 +1524,13 @@ Executado pelo plano aprovado (seção 13.6). As três telas mostram "Esta etapa
 
 <div class="evidence"><strong>Evidência:</strong> <code>a61c5fa</code>. <code>pages/campaigns/new/</code> (<code>wizardReducer</code>, <code>wizardStorage</code>, <code>recipientMapping</code>, <code>suggestions</code>, <code>reasons</code>, <code>WizardStepper</code>, <code>NewCampaignPage</code>), <code>lib/csv.ts</code>, <code>lib/timezone.ts</code>, <code>components/csv/</code>, com testes.</div>
 
+<div class="nextsec">
+
 ### F03.2 — Dados da campanha, CSV e mapeamento
 
-<div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+
+</div>
 
 **Prompt v1.2 — F03.2**
 
@@ -1799,6 +1813,8 @@ UTC no banco de teste descartável; data passada mostra erro; F5 na Tela 3 não 
 
 <div class="tstatus"><span class="st todo">○ FUTURO</span></div>
 
+<div class="evidence"><strong>Pendência herdada do F04.1:</strong> na revisão de acessibilidade, avaliar <code>components/ui/progress.tsx</code>, que não repassa corretamente o valor ao componente Radix.</div>
+
 **Prompt v1.2 — F03.5**
 
 ````text
@@ -1867,7 +1883,7 @@ identificado; 6) relatório com motivos e inválidos para baixar; 7) reenvio sub
 
 Objetivo: ver o envio progredir e controlar pausa, retomada e cancelamento. O funil completo entra no F05, depois do webhook.
 
-<div class="evidence"><strong>Evidência:</strong> 24 arquivos locais, <strong>não commitados</strong> em 30/10/2026. <code>CampaignsPage</code>, <code>CampaignDetailPage</code>, <code>CampaignActions</code>, <code>CampaignProgress</code>, <code>RecipientsTab</code>, <code>FailuresTab</code>; backend <code>error_texts.py</code>, <code>csv_export.py</code>, <code>GET /campaigns/{id}/failures</code>, <code>/recipients/report.csv</code>; <code>CampaignProgress.test</code>, <code>CampaignDetailPage.test</code>, <code>CampaignsPage.test</code>, testes em <code>test_campaigns</code>. Execução no navegador registrada em A2. <strong>Pendente:</strong> commit; cancelamento e estados excepcionais em validação integrada (E2-VAL). Ampliações de API aprovadas pelo usuário.</div>
+<div class="evidence"><strong>Evidência:</strong> Commits <code>2315cbc</code> (backend), <code>742afc1</code> (frontend) e <code>8c609d4</code> (documentação v1.2). <code>CampaignsPage</code>, <code>CampaignDetailPage</code>, <code>CampaignActions</code>, <code>CampaignProgress</code>, <code>RecipientsTab</code>, <code>FailuresTab</code>; backend <code>error_texts.py</code>, <code>csv_export.py</code>, <code>GET /campaigns/{id}/failures</code>, <code>/recipients/report.csv</code>; <code>CampaignProgress.test</code>, <code>CampaignDetailPage.test</code>, <code>CampaignsPage.test</code>, testes em <code>test_campaigns</code>. Execução no navegador registrada em A2. <strong>Pendente:</strong> cancelamento e estados excepcionais em validação integrada (E2-VAL). Ampliações de API aprovadas pelo usuário.</div>
 
 **PROMPT — copie este bloco para o Claude Code** (prompt original v1.1, executado)
 
@@ -1900,15 +1916,13 @@ pause e retome no meio. Fim da Etapa 2: envio em massa pela interface funcionand
 ````
 
 
-<div class="nextsec">
-
 ### F04.1 — Progresso e clareza operacional
 
-<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
 Complemento do F04, sem prompt na v1.1. **Justificativa:** o cálculo 6/8 = 75% está certo como proporção de enviadas, mas não representa o andamento da operação.
 
-</div>
+<div class="evidence"><strong>Evidência:</strong> <code>b13773b</code>. <code>describeCampaign</code>, usada na lista e no detalhe. 233 testes do frontend, typecheck, oxlint e build sem erros; backend sem alteração. Validação visual informada pelo usuário na campanha do B08: 7 de 8 processadas (87,5%), 6 de 8 aceitas (75%), "Aguardando próxima tentativa" e próxima tentativa exibida corretamente. <strong>Pendente:</strong> demais cenários integrados no E2-VAL; <code>components/ui/progress.tsx</code> na revisão do F03.5.</div>
 
 **Prompt v1.2 — F04.1**
 
@@ -2010,6 +2024,32 @@ como ficou, pendências.
 
 19. CONDIÇÃO PARA AVANÇAR: critérios da seção 16 atendidos e aprovados pelo usuário. Próxima tarefa: F03.2.
 ````
+
+**Comportamento implementado (`b13773b`).** O prompt acima fica preservado como registro; onde divergir, vale o que segue.
+
+| Status | Condição (avaliada de cima para baixo) | Texto |
+|---|---|---|
+| `draft` | — | Rascunho |
+| `scheduled` | — | Agendada para \<data em São Paulo\> |
+| `running` | `sending > 0` | Enviando mensagens |
+| `running` | `queued > 0` | Na fila para envio |
+| `running` | `draft > 0` ou status não reconhecido pela tela | Em andamento |
+| `running` | só `deferred` pendente | Aguardando próxima tentativa |
+| `running` | sem pendências | Finalizando |
+| `paused` | — | Pausada; motivo no alerta do detalhe e na lista |
+| `completed` | zero válidas | Concluída sem envios |
+| `completed` | sem `failed` e sem `unknown` | Concluída |
+| `completed` | `failed > 0` | Concluída com falhas |
+| `completed` | `unknown > 0` | Concluída · N envio(s) aguardando reconciliação |
+| `completed` | `failed > 0` e `unknown > 0` | Concluída com falhas · N envio(s) aguardando reconciliação |
+| `cancelled` | nada deixou de sair | Cancelada |
+| `cancelled` | `draft + queued + deferred + cancelled > 0` | Cancelada · N não enviada(s) |
+
+- **Processamento:** soma explícita de aceitas, `failed`, `suppressed`, `cancelled` e `unknown`, sem subtração. Status que a tela não conhece fica em "Não reconhecidos" e nunca conta como processado; não se confunde com `unknown`.
+- **Percentual:** o valor real é mantido. O teto de 99,9% com pendência aberta existe só na exibição.
+- **Zero válidas e cancelada com `draft`:** 0%, sem 100% artificial. Campanha cancelada mostra "Não enviadas" em vez de pendentes.
+- **Próxima tentativa:** linha na coluna Horários, para `queued` e `deferred` com tentativa. Data futura: "Próxima tentativa: a partir de ...". Data vencida: "Elegível para nova tentativa desde ...". A data é elegibilidade, não garantia de envio.
+- **Ignorados:** aparecem à parte, fora das válidas. As explicações de status são legendas condicionais.
 
 
 ### E2-VAL — Homologação da Etapa 2
@@ -3131,15 +3171,15 @@ Situação: Concluído, Parcial, Pendente ou Bloqueado. DR = requisito derivado 
 | DR-04 | Importação CSV: limites e codificação | `csv_import` | `lib/csv.ts` | `test_csv_import` | B06, F03.2 | Parcial | 5 MB, 20.000 linhas |
 | DR-05 | Mapeamento completo | `RecipientMappingIn` | MappingStep | `recipientMapping.test` | F03.1, F03.2 | Parcial | Coluna ou fixo; header; botões |
 | DR-06 | Reenvio seguro | `replace`, trava | F03.3 | `test_replace_*` | F03.0, F03.3 | Parcial | Backend pronto |
-| DR-07 | CSV Injection (7.3) | `render_csv`, `safe_cell` | `escapeFormulae` | `test_csv_exports_neutralize_formulas_from_the_file` | F02, F04, B11 | Parcial | Pronto, falta commit do F04; B11 reutiliza |
+| DR-07 | CSV Injection (7.3) | `render_csv`, `safe_cell` | `escapeFormulae` | `test_csv_exports_neutralize_formulas_from_the_file` | F02, F04, B11 | Parcial | Pronto (`2315cbc`); B11 reutiliza |
 | DR-08 | Agendamento e fuso (7.4) | `scheduled_in_past` | `lib/timezone.ts`, ScheduleField | `timezone.test`, `test_start_scheduled` | F03.1, F03.4 | Parcial | Offset explícito |
 | DR-09 | Privacidade do sessionStorage (7.5) | — | `wizardStorage.ts` | `wizardStorage.test` | F03.1 | Concluído | Sem CSV nem linhas inválidas |
-| DR-10 | Retry, deferred, unknown explicados (7.6) | `next_attempt_at` já exposto | RecipientsTab, labels | Testes do F04.1 | F04.1 | Pendente | Textos e próxima tentativa |
+| DR-10 | Retry, deferred, unknown explicados (7.6) | `next_attempt_at` já exposto | RecipientsTab, labels | `CampaignProgress.test` | F04.1 | Concluído | Textos e próxima tentativa |
 | DR-11 | Operações críticas (7.7): pausa, retomada, cancelamento | Serviços e worker | CampaignActions | `test_pause_or_cancel_during_batch`, E2-VAL | F04, E2-VAL | Parcial | Determinístico no navegador |
 | DR-12 | Limites por papel em start/pause/resume/cancel | `AnalystUser` | `useHasRole` | Lacuna: sem teste de 403 nessas rotas | E2-VAL | Parcial | 403 para operator |
-| DR-13 | Indicadores de progresso (7.8) | — | `campaignProgress.ts` | Testes do F04.1 | F04.1 | Pendente | Sem pendências = 100% processado |
+| DR-13 | Indicadores de progresso (7.8) | — | `campaignProgress.ts` | `CampaignProgress.test` | F04.1 | Concluído | Sem pendências = 100% processado; 0% sem válidas ou cancelada com `draft` |
 | DR-14 | Status desconhecido | `recover_stale`, sender | Texto do F04.1 | `test_stale_sending_becomes_unknown_and_is_never_resent` | B08, F04.1, B10 | Parcial | Reconciliação no B10 |
-| DR-15 | Retentativas | Sender, backoff | Próxima tentativa | `test_retryable_gives_up_after_max_attempts` | B08, F04.1 | Parcial | Tela pendente |
+| DR-15 | Retentativas | Sender, backoff | Próxima tentativa | `test_retryable_gives_up_after_max_attempts` | B08, F04.1 | Concluído | Tela pronta |
 | DR-16 | Aprovação | `start`, `approved_by` | F04 | `test_campaign_exposes_who_approved_and_when` | B07, F04 | Concluído | Só analyst+ |
 | DR-17 | Operação | Compose, backup | F06 | Q02 | Q02, F06 | Pendente | Restore comprovado |
 | DR-18 | Go-live | `golive_check.py` | — | Q03 | Q03 | Bloqueado | Depende de conta 360dialog e termos |
@@ -3207,7 +3247,7 @@ node docs/tools/build_prompts_pdf.mjs
 
 **Fim da Etapa 2 (antes do B09)**
 
-- [ ] F04 e F04.1 commitados
+- [x] F04 e F04.1 commitados
 - [ ] Os 12 critérios do F03.5 atendidos
 - [ ] E2-VAL verde duas vezes, com relatório em `docs/homologacao_etapa2.md`
 - [ ] Nenhuma etapa do roteiro exige o Swagger
