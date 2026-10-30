@@ -6,7 +6,7 @@ Sistema que dispara campanhas de WhatsApp em massa, personalizadas por contato, 
 Fase 1 = disparo + webhook + funil + inbox. Fase 2 = inteligência de conversa (NÃO implementar sem pedido
 explícito).
 Documentos: docs/PRD_Disparador_WhatsApp_Pulso_Cluster.pdf, docs/fluxograma_disparador_whatsapp.md,
-docs/PROMPTS_CLAUDE_CODE.md (a seção 3 "Decisões v1.1" prevalece sobre o PRD).
+docs/PROMPTS_CLAUDE_CODE_v1.2.md (planejamento vigente; a seção 3 "Decisões v1.1" prevalece sobre o PRD).
 
 ## Stack
 - backend/: Python 3.12, FastAPI, SQLAlchemy 2 (async) + asyncpg, Alembic, Pydantic v2 + pydantic-settings,
