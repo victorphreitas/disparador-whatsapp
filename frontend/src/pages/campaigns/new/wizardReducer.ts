@@ -1,5 +1,5 @@
 import type { UploadResult } from '@/api/campaigns'
-import type { CsvPreview } from '@/lib/csv'
+import type { CsvContents } from '@/lib/csv'
 
 import {
   emptyMappingDraft,
@@ -20,7 +20,7 @@ export interface CampaignDetails {
   budgetCapUsd: string
 }
 
-export type WizardCsv = CsvPreview & { file: File }
+export type WizardCsv = CsvContents & { file: File }
 
 export interface LastUpload {
   /** null depois de recarregar a página: o arquivo não volta, então não há o que comparar. */
@@ -85,10 +85,17 @@ export function isUploadCurrent({ lastUpload, csv, mapping }: WizardState): bool
   return lastUpload.signature === uploadSignature(csv.file, mapping)
 }
 
+/** Mudou algo na Tela 1 que a API ainda não tem? Sair pelo stepper perderia o PATCH do Continuar. */
+export function hasUnsavedDetails({ details, savedDetails }: WizardState): boolean {
+  return savedDetails !== null && JSON.stringify(details) !== JSON.stringify(savedDetails)
+}
+
 /** Pré-condições para avançar. Quem decide de verdade o que pode sair é o backend. */
 export function canEnterStep(state: WizardState, step: WizardStep): boolean {
   if (step === 1) return true
-  if (step === 2) return state.campaignId !== null && state.csv !== null
+  if (step === 2) {
+    return state.campaignId !== null && state.csv !== null && !hasUnsavedDetails(state)
+  }
   return (
     state.campaignId !== null &&
     isUploadCurrent(state) &&

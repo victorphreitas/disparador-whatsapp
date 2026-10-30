@@ -1,6 +1,8 @@
 import type { OutcomeType, RecipientMappingBody } from '@/api/campaigns'
 import { type ColumnMapping, suggestMapping } from '@/lib/csv'
 
+import { suggestTemplateColumns } from './suggestions'
+
 export type TemplateChoice =
   | { mode: 'fixed'; templateId: number | null }
   | {
@@ -28,6 +30,8 @@ export interface RecipientMappingDraft extends ColumnMapping {
   variables: Record<string, VariableSource>
   header: HeaderSource
   outcomes: Record<string, OutcomeType>
+  /** Botões a que `outcomes` se refere: se mudarem, as escolhas deixam de fazer sentido. */
+  buttonsSignature: string | null
 }
 
 export function emptyMappingDraft(): RecipientMappingDraft {
@@ -41,6 +45,7 @@ export function emptyMappingDraft(): RecipientMappingDraft {
     variables: {},
     header: { source: 'none' },
     outcomes: {},
+    buttonsSignature: null,
   }
 }
 
@@ -112,6 +117,23 @@ export function uploadSignature(file: File, draft: RecipientMappingDraft): strin
   return JSON.stringify([file.name, file.size, file.lastModified, toRecipientMapping(draft), outcomes])
 }
 
+/** Colunas usadas no mapeamento, para avisar quais somem ao trocar o arquivo. */
+export function mappedColumns(draft: RecipientMappingDraft): string[] {
+  const { template, header } = draft
+  const columns = [
+    draft.phone,
+    draft.name,
+    draft.optIn,
+    ...draft.attributes,
+    ...(template.mode === 'column' ? [template.column, template.languageColumn] : []),
+    ...Object.values(draft.variables).map((source) =>
+      source.source === 'column' ? source.column : null,
+    ),
+    header.source === 'column' ? header.column : null,
+  ]
+  return [...new Set(columns.filter((column) => column !== null))]
+}
+
 /** Arquivo novo: mantém as escolhas cujas colunas ainda existem e sugere o que ficou vazio. */
 export function reconcileMapping(
   draft: RecipientMappingDraft,
@@ -120,6 +142,8 @@ export function reconcileMapping(
   const known = (column: string | null) => (column && headers.includes(column) ? column : null)
   const suggested = suggestMapping([...headers])
   const { template, header } = draft
+  const templateColumns = suggestTemplateColumns(headers)
+  const nothingChosen = template.mode === 'fixed' && template.templateId === null
 
   return {
     ...draft,
@@ -134,7 +158,9 @@ export function reconcileMapping(
             column: known(template.column),
             languageColumn: known(template.languageColumn),
           }
-        : template,
+        : nothingChosen && templateColumns.column
+          ? { mode: 'column', ...templateColumns, defaultTemplateId: null }
+          : template,
     variables: Object.fromEntries(
       Object.entries(draft.variables).map(([key, source]) => [
         key,

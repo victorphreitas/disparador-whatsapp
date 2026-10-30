@@ -14,7 +14,7 @@ const DETAILS = { ...initialWizardState().details, name: 'Bodytech' }
 const RESULT: UploadResult = { total: 10, valid: 8, skipped: 2, by_reason: {}, sample_invalid: [] }
 
 function csv(headers = ['telefone', 'nome', 'opt_in'], name = 'a.csv'): WizardCsv {
-  return { file: new File(['x'], name, { lastModified: 1 }), headers, rows: [] }
+  return { file: new File(['x'], name, { lastModified: 1 }), headers, rows: [], allRows: [] }
 }
 
 function run(actions: WizardAction[], state = initialWizardState()): WizardState {
@@ -169,5 +169,15 @@ describe('restaurar e recomeçar', () => {
 
   it('RESET limpa tudo, inclusive o campaignId', () => {
     expect(wizardReducer(reviewState(), { type: 'RESET' })).toEqual(initialWizardState())
+  })
+})
+
+describe('alterações não salvas na Tela 1', () => {
+  it('bloqueiam a Tela 2 até o Continuar gravar', () => {
+    const saved = run([SAVED, { type: 'SET_CSV', csv: csv() }])
+    expect(canEnterStep(saved, 2)).toBe(true)
+
+    const edited = run([{ type: 'SET_DETAILS', details: { ...DETAILS, name: 'Outro' } }], saved)
+    expect(canEnterStep(edited, 2)).toBe(false)
   })
 })

@@ -1,5 +1,6 @@
 import {
   emptyMappingDraft,
+  mappedColumns,
   reconcileMapping,
   type RecipientMappingDraft,
   toRecipientMapping,
@@ -167,5 +168,42 @@ describe('reconcileMapping', () => {
       '2': { source: 'fixed', value: 'x' },
     })
     expect(result.header).toEqual({ source: 'column', column: null })
+  })
+})
+
+describe('troca de arquivo', () => {
+  it('arquivo com coluna de template sugere o modo coluna', () => {
+    const { template } = reconcileMapping(emptyMappingDraft(), ['telefone', 'template', 'idioma'])
+
+    expect(template).toEqual({
+      mode: 'column',
+      column: 'template',
+      languageColumn: 'idioma',
+      defaultTemplateId: null,
+    })
+  })
+
+  it('não troca um template fixo já escolhido', () => {
+    const fixed = { mode: 'fixed', templateId: 3 } as const
+    const { template } = reconcileMapping({ ...emptyMappingDraft(), template: fixed }, ['template'])
+
+    expect(template).toEqual(fixed)
+  })
+
+  it('lista as colunas em uso, sem repetir', () => {
+    const columns = mappedColumns({
+      ...emptyMappingDraft(),
+      phone: 'telefone',
+      optIn: 'opt_in',
+      attributes: ['segmento'],
+      variables: {
+        1: { source: 'column', column: 'var1' },
+        2: { source: 'column', column: 'var1' },
+        3: { source: 'fixed', value: 'x' },
+      },
+      header: { source: 'column', column: 'imagem_url' },
+    })
+
+    expect(columns).toEqual(['telefone', 'opt_in', 'segmento', 'var1', 'imagem_url'])
   })
 })

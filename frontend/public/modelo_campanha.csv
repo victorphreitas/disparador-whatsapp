@@ -1,0 +1,11 @@
+telefone;nome;opt_in;template;idioma;var1;var2;var3;imagem_url;segmento
+(21) 98765-4301;Ana Souza;sim;convite_evento_fotos;pt_BR;Ana;Bodytech;sábado;https://exemplo.com/fotos/ana.jpg;academia
+21987654302;Bruno Lima;sim;convite_evento_fotos;pt_BR;Bruno;Bodytech;sábado;https://exemplo.com/fotos/bruno.jpg;academia
++55 21 98765-4303;Carla Dias;sim;oferta_produto;pt_BR;Carla;JBL Flip 6;sexta;;varejo
+5521987654304;Diego Rocha;sim;oferta_produto;;Diego;JBL Flip 6;sexta;;varejo
+21987650000;Elisa Nunes;sim;oferta_produto;pt_BR;Elisa;JBL Flip 6;sexta;;varejo
+21987651111;Fábio Melo;sim;oferta_produto;pt_BR;Fábio;JBL Flip 6;sexta;;varejo
+(21) 98765-4307;Gabi Torres;sim;reativacao_cliente;pt_BR;Gabi;;;;inativo
+21987654308;Hugo Alves;sim;oferta_produto;;Hugo;JBL Flip 6;sexta;;varejo
+98765-4309;Iara Costa;sim;oferta_produto;pt_BR;Iara;JBL Flip 6;sexta;;varejo
+21987654310;João Pires;não;oferta_produto;pt_BR;João;JBL Flip 6;sexta;;varejo

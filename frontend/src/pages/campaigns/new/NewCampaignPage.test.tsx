@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 
@@ -19,7 +19,35 @@ const USER = {
 }
 
 const CAMPAIGN = { id: 7, name: 'Bodytech', status: 'draft', counts: {} }
+const FILE_CAMPAIGN = { ...CAMPAIGN, wa_provider: 'mock' }
 const HEALTH = { status: 'ok', env: 'development', provider: 'mock', sandbox: true, db: 'ok' }
+
+const CSV = [
+  'telefone;nome;opt_in;var1',
+  '5521997436706;Ana;sim;Ana',
+  '5521997436707;Bia;não;Bia',
+  '5521997436708;Caio;;Caio',
+  '5521997436709;Davi;talvez;Davi',
+].join('\n')
+
+const TEMPLATE = {
+  id: 3,
+  provider: 'mock',
+  name: 'oferta_produto',
+  language: 'pt_BR',
+  category: 'MARKETING',
+  status: 'APPROVED',
+  parameter_format: 'POSITIONAL',
+  body_text: 'Oi {{1}}',
+  header_type: 'NONE',
+  header_param_count: 0,
+  body_param_count: 1,
+  body_param_names: [],
+  buttons: [
+    { index: 0, type: 'QUICK_REPLY', text: 'Tenho interesse' },
+    { index: 1, type: 'QUICK_REPLY', text: 'Parar promoções' },
+  ],
+}
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status })
@@ -58,6 +86,51 @@ function renderPage() {
     </Providers>,
   )
 }
+
+function stubCampaignFlow(createResponse: () => Response = () => json(FILE_CAMPAIGN, 201)) {
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    const { pathname } = new URL(String(input))
+    if (pathname === '/auth/me') return json(USER)
+    if (pathname === '/health') return json(HEALTH)
+    if (pathname === '/campaigns' && init?.method === 'POST') return createResponse()
+    if (pathname === '/campaigns/7') return json(FILE_CAMPAIGN)
+    if (pathname === '/templates') return json([TEMPLATE])
+    if (pathname === '/templates/3') return json({ ...TEMPLATE, issues: [] })
+    if (pathname === '/templates/3/preview') {
+      const { params } = JSON.parse(String(init?.body)) as { params: string[] }
+      return json({
+        preview: { header: null, body: `Oi ${params[0]}`, footer: null, buttons: [] },
+        errors: [],
+      })
+    }
+    return json({}, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+async function chooseOption(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: string | RegExp,
+  option: string,
+) {
+  await user.click(await screen.findByRole('combobox', { name: combobox }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+async function fillFirstStep(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole('heading', { name: 'Nova campanha' })
+  await user.upload(
+    screen.getByLabelText('Arquivo CSV'),
+    new File([CSV], 'Bodytech maio.csv', { type: 'text/csv' }),
+  )
+  await screen.findByText(/4 linhas no total/)
+}
+
+const posts = (fetchMock: ReturnType<typeof stubApi>, path: string) =>
+  fetchMock.mock.calls.filter(
+    ([input, init]) => init?.method === 'POST' && new URL(String(input)).pathname === path,
+  )
 
 afterEach(() => clearWizard())
 
@@ -99,6 +172,20 @@ describe('NewCampaignPage', () => {
     expect(writes(fetchMock)).toEqual([])
   })
 
+  it('retomar pede o arquivo de novo, sem criar outra campanha', async () => {
+    saveWizard({ ...initialWizardState(), campaignId: 7 })
+    const fetchMock = stubApi()
+    const user = userEvent.setup()
+    renderPage()
+
+    const banner = (await screen.findByText(/campanha em andamento/)).closest('[role="alert"]')
+    await user.click(within(banner as HTMLElement).getByRole('button', { name: 'Continuar' }))
+
+    expect(await screen.findByText(/O arquivo não fica salvo/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Mapeamento e validação/ })).toBeDisabled()
+    expect(writes(fetchMock)).toEqual([])
+  })
+
   it('descartar cancela o rascunho e limpa o que estava guardado', async () => {
     saveWizard({ ...initialWizardState(), campaignId: 7 })
     const fetchMock = stubApi()
@@ -121,5 +208,242 @@ describe('NewCampaignPage', () => {
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/campanhas/7'))
     expect(loadWizard()).toBeNull()
     expect(writes(fetchMock)).toEqual([])
+  })
+
+  describe('Tela 1', () => {
+    it('sugere o nome pelo arquivo e o modelo pode ser baixado', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      expect(screen.getByLabelText('Nome')).toHaveValue('Bodytech maio')
+      expect(screen.getByRole('link', { name: 'Baixar modelo de CSV' })).toHaveAttribute(
+        'href',
+        '/modelo_campanha.csv',
+      )
+      expect(screen.getAllByRole('cell', { name: 'Caio' }).length).toBeGreaterThan(0)
+    })
+
+    it('não avança sem arquivo nem cria a campanha', async () => {
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByRole('heading', { name: 'Nova campanha' })
+
+      await user.type(screen.getByLabelText('Nome'), 'Bodytech')
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+      expect(await screen.findByText('Escolha o arquivo CSV para continuar.')).toBeInTheDocument()
+      expect(posts(fetchMock, '/campaigns')).toEqual([])
+    })
+
+    it('duplo clique cria uma campanha só', async () => {
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      await user.dblClick(screen.getByRole('button', { name: 'Continuar' }))
+
+      expect(await screen.findByRole('region', { name: 'Mapeamento e validação' })).toBeInTheDocument()
+      expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+    })
+
+    it('mostra o erro da API em português e permanece na tela', async () => {
+      stubCampaignFlow(() => json({ error: { code: 'validation_error', message: 'Nome de campanha recusado.' } }, 422))
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+      expect(await screen.findByText('Nome de campanha recusado.')).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+    })
+
+    it('falha de rede permite tentar de novo, sem campanha duplicada', async () => {
+      let attempts = 0
+      const fetchMock = stubCampaignFlow(() => {
+        attempts += 1
+        if (attempts === 1) throw new TypeError('Failed to fetch')
+        return json(FILE_CAMPAIGN, 201)
+      })
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      expect(await screen.findByText('Não foi possível conectar à API.')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+      await screen.findByRole('region', { name: 'Mapeamento e validação' })
+      expect(posts(fetchMock, '/campaigns')).toHaveLength(2)
+    })
+
+    it('voltar e continuar envia PATCH só do que mudou', async () => {
+      const fetchMock = stubCampaignFlow()
+      const implementation = fetchMock.getMockImplementation() as typeof fetch
+      fetchMock.mockImplementation(async (input, init) =>
+        init?.method === 'PATCH' ? json(FILE_CAMPAIGN) : implementation(input, init),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+
+      await user.clear(await screen.findByLabelText('Nome'))
+      await user.type(screen.getByLabelText('Nome'), 'Novo nome')
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+      await screen.findByRole('region', { name: 'Mapeamento e validação' })
+      const patches = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+      expect(patches).toHaveLength(1)
+      expect(JSON.parse(String(patches[0][1]?.body))).toEqual({ name: 'Novo nome' })
+      expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+    })
+
+    it('voltar e continuar sem mudar nada não escreve', async () => {
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Continuar' }))
+
+      await screen.findByRole('region', { name: 'Mapeamento e validação' })
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toEqual([])
+    })
+
+    it('avisa as colunas que somem ao trocar o arquivo', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      await user.upload(
+        screen.getByLabelText('Arquivo CSV'),
+        new File(['celular;nome\n1;Ana\n'], 'outro.csv', { type: 'text/csv' }),
+      )
+
+      expect(await screen.findByText(/telefone, opt_in\. Revise o mapeamento/)).toBeInTheDocument()
+    })
+  })
+
+  describe('Tela 2', () => {
+    async function openMapping(user: ReturnType<typeof userEvent.setup>) {
+      renderPage()
+      await fillFirstStep(user)
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      await screen.findByRole('region', { name: 'Colunas' })
+    }
+
+    it('explica como o opt-in do arquivo foi entendido, sem mostrar telefones', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+
+      const panel = screen.getByRole('region', { name: 'Como o opt-in foi entendido' })
+      const group = (label: string) => within(panel).getByText(label).closest('li')
+      expect(group('Com opt-in indicado no arquivo')).toHaveTextContent(
+        'Com opt-in indicado no arquivo1',
+      )
+      expect(group('Com negativa indicada no arquivo')).toHaveTextContent('isto não descadastra')
+      expect(group('Sem informação no arquivo')).toHaveTextContent('Não concede nem revoga')
+      expect(group('Valor desconhecido')).toHaveTextContent('Exemplos: talvez')
+      expect(panel).not.toHaveTextContent('Autorizado')
+      expect(within(panel).getByText('Exemplos: talvez')).toBeInTheDocument()
+      expect(panel).not.toHaveTextContent('5521997436706')
+    })
+
+    it('avisa que o painel é estimativa e o que ele não considera', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+
+      const panel = screen.getByRole('region', { name: 'Como o opt-in foi entendido' })
+      expect(within(panel).getByText('Estimativa pelo arquivo, não a decisão final')).toBeInTheDocument()
+      for (const limit of [
+        'supressões cadastradas',
+        'consentimento histórico completo',
+        'duplicidades resolvidas pelo backend',
+        'outras regras da validação oficial',
+      ]) {
+        expect(within(panel).getByText(limit)).toBeInTheDocument()
+      }
+      expect(within(panel).getByText('A decisão definitiva vem da validação da API.')).toBeInTheDocument()
+      expect(screen.getByText(/A validação dos destinatários ainda não está disponível/)).toBeInTheDocument()
+    })
+
+    it('Voltar preserva nome e arquivo', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+
+      await user.click(screen.getByRole('button', { name: 'Voltar' }))
+
+      expect(await screen.findByLabelText('Nome')).toHaveValue('Bodytech maio')
+      expect(screen.getByText(/4 linhas no total/)).toBeInTheDocument()
+    })
+
+    it('destaca a falta da coluna de opt-in', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+
+      await chooseOption(user, /^Opt-in/, 'Não importar')
+
+      const panel = screen.getByRole('region', { name: 'Como o opt-in foi entendido' })
+      expect(within(panel).getByText('Nenhuma coluna de opt-in escolhida')).toBeInTheDocument()
+      expect(within(panel).getByText('Sem informação no arquivo').closest('li')).toHaveTextContent(
+        '4',
+      )
+    })
+
+    it('a prévia acompanha a troca da variável', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+      await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+      const preview = await screen.findByRole('region', { name: 'Prévia da mensagem' })
+      expect(await within(preview).findByText('Oi Ana')).toBeInTheDocument()
+
+      await chooseOption(user, 'Coluna de {{1}}', 'telefone')
+
+      expect(await within(preview).findByText('Oi 5521997436706')).toBeInTheDocument()
+    })
+
+    it('botão de descadastro mantém o selo e avisa ao escolher outro desfecho', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+      await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+      const buttons = await screen.findByRole('region', { name: 'Botões' })
+      expect(within(buttons).getByText('Descadastro')).toBeInTheDocument()
+      const warning = 'Este botão continuará descadastrando o contato; a escolha só altera o funil.'
+      expect(screen.queryByText(warning)).not.toBeInTheDocument()
+
+      await chooseOption(user, 'Botão 2: Parar promoções', 'Rejeição')
+
+      expect(await screen.findByText(warning)).toBeInTheDocument()
+      expect(within(buttons).getByText('Descadastro')).toBeInTheDocument()
+    })
+
+    it('não envia o arquivo: a validação é da etapa seguinte', async () => {
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      await openMapping(user)
+      await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+      await screen.findByRole('region', { name: 'Botões' })
+
+      const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)
+      expect(paths).not.toContain('/campaigns/7/recipients')
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toEqual([])
+    })
   })
 })

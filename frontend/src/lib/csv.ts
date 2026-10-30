@@ -1,11 +1,17 @@
 import Papa from 'papaparse'
 
 export const MAX_FILE_BYTES = 5 * 1024 * 1024
+export const MAX_DATA_ROWS = 20_000
 export const PREVIEW_ROWS = 10
 
 export interface CsvPreview {
   headers: string[]
   rows: string[][]
+}
+
+/** O arquivo inteiro em memória. Nunca vai para sessionStorage nem para logs. */
+export interface CsvContents extends CsvPreview {
+  allRows: string[][]
 }
 
 export interface ColumnMapping {
@@ -35,14 +41,13 @@ function decodeCsv(bytes: Uint8Array): string {
   }
 }
 
-/** Lê o cabeçalho e as primeiras linhas. Erros no formato do backend, em português. */
-export async function readCsvPreview(file: File): Promise<CsvPreview> {
+async function readTable(file: File, preview?: number): Promise<CsvPreview> {
   if (file.size > MAX_FILE_BYTES) throw new Error('O arquivo passa de 5 MB.')
   const text = decodeCsv(new Uint8Array(await file.arrayBuffer()))
   if (!text.trim()) throw new Error('O arquivo está vazio.')
 
   const { data } = Papa.parse<string[]>(text, {
-    preview: PREVIEW_ROWS + 1,
+    preview,
     skipEmptyLines: 'greedy',
     delimitersToGuess: [',', ';', '\t'],
   })
@@ -60,6 +65,19 @@ export async function readCsvPreview(file: File): Promise<CsvPreview> {
     headers: kept.map((index) => headers[index]),
     rows: rawRows.map((row) => kept.map((index) => (row[index] ?? '').trim())),
   }
+}
+
+/** Lê o cabeçalho e as primeiras linhas. Erros no formato do backend, em português. */
+export function readCsvPreview(file: File): Promise<CsvPreview> {
+  return readTable(file, PREVIEW_ROWS + 1)
+}
+
+/** Lê tudo, para contar as linhas e resumir colunas. Mesmos limites do backend. */
+export async function readCsvContents(file: File): Promise<CsvContents> {
+  const { headers, rows } = await readTable(file)
+  if (rows.length === 0) throw new Error('O arquivo só tem o cabeçalho: não há linhas de dados.')
+  if (rows.length > MAX_DATA_ROWS) throw new Error('O arquivo passa de 20.000 linhas.')
+  return { headers, rows: rows.slice(0, PREVIEW_ROWS), allRows: rows }
 }
 
 /** "Opt-in" → "optin", "Número" → "numero". */

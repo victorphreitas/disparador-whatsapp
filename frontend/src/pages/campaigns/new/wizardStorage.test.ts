@@ -36,6 +36,7 @@ describe('wizardStorage', () => {
       file: new File(['21988887777;Ana'], 'lista.csv'),
       headers: ['telefone', 'nome'],
       rows: [['21988887777', 'Ana']],
+      allRows: [['21988887777', 'Ana']],
     }
     saveWizard(state({ csv, lastUpload: { signature: 'x', result: RESULT } }))
 

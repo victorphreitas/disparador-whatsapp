@@ -16,6 +16,7 @@ export function CsvDropzone({ onFile }: { onFile: (file: File) => Promise<void> 
       await onFile(file)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível ler o arquivo.')
+    } finally {
       setReading(false)
     }
   }

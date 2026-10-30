@@ -115,8 +115,10 @@ export function NewCampaignPage() {
           canEnter={canEnter}
           onSelect={(step) => dispatch({ type: 'GO_TO', step })}
         />
-        {state.step === 1 && <CampaignFileStep />}
-        {state.step === 2 && <MappingStep />}
+        {state.step === 1 && (
+          <CampaignFileStep key={state.campaignId ?? 'nova'} state={state} dispatch={dispatch} />
+        )}
+        {state.step === 2 && <MappingStep state={state} dispatch={dispatch} />}
         {state.step === 3 && <ReviewStep />}
       </div>
     </>
