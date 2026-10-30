@@ -1,7 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+
+import { env } from '@/lib/env'
 
 import { api } from './client'
-import type { components } from './schema'
+import type { components, operations } from './schema'
 
 export type Campaign = components['schemas']['CampaignOut']
 export type CampaignCreateBody = components['schemas']['CampaignCreate']
@@ -10,6 +12,16 @@ export type CampaignPreview = components['schemas']['CampaignPreviewOut']
 export type Estimate = components['schemas']['EstimateOut']
 export type OutcomeType = components['schemas']['OutcomeType']
 export type UploadResult = components['schemas']['UploadOut']
+export type CampaignStatus = components['schemas']['CampaignStatus']
+export type Recipient = components['schemas']['RecipientOut']
+export type RecipientStatus = components['schemas']['RecipientStatus']
+export type FailureGroup = components['schemas']['FailureGroupOut']
+
+type CampaignFilters = NonNullable<operations['list_campaigns_campaigns_get']['parameters']['query']>
+type RecipientFilters = NonNullable<
+  operations['list_recipients_campaigns__campaign_id__recipients_get']['parameters']['query']
+>
+export type RecipientReportFilters = Pick<RecipientFilters, 'status' | 'q'>
 
 /** Vai como JSON dentro do multipart, por isso não aparece no schema gerado. */
 export interface RecipientMappingBody {
@@ -40,6 +52,72 @@ export function useCampaign(campaignId: number | null) {
       api.get('/campaigns/{campaign_id}', { path: { campaign_id: campaignId ?? 0 }, signal }),
     enabled: campaignId !== null,
     staleTime: 0,
+  })
+}
+
+/** Só estas mudam sozinhas no servidor; as demais dependem de uma ação do usuário. */
+export function isLiveStatus(status: CampaignStatus | undefined): boolean {
+  return status === 'running' || status === 'scheduled'
+}
+
+/** Mesma chave de `useCampaign`, com polling enquanto a campanha estiver viva. */
+export function useLiveCampaign(campaignId: number) {
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, campaignId],
+    queryFn: ({ signal }) =>
+      api.get('/campaigns/{campaign_id}', { path: { campaign_id: campaignId }, signal }),
+    staleTime: 0,
+    refetchInterval: (query) =>
+      isLiveStatus(query.state.data?.status) ? env.pollIntervalMs : false,
+  })
+}
+
+export function useCampaigns(filters: CampaignFilters) {
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, 'list', filters],
+    queryFn: ({ signal }) => api.get('/campaigns', { query: filters, signal }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useRecipients(campaignId: number, filters: RecipientFilters, live: boolean) {
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, campaignId, 'recipients', filters],
+    queryFn: ({ signal }) =>
+      api.get('/campaigns/{campaign_id}/recipients', {
+        path: { campaign_id: campaignId },
+        query: filters,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: live ? env.pollIntervalMs : false,
+  })
+}
+
+export function useCampaignFailures(campaignId: number, live: boolean) {
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, campaignId, 'failures'],
+    queryFn: ({ signal }) =>
+      api.get('/campaigns/{campaign_id}/failures', { path: { campaign_id: campaignId }, signal }),
+    refetchInterval: live ? env.pollIntervalMs : false,
+  })
+}
+
+export function usePauseCampaign() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (campaignId: number) =>
+      api.post('/campaigns/{campaign_id}/pause', { path: { campaign_id: campaignId } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  })
+}
+
+export function useResumeCampaign() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (campaignId: number) =>
+      api.post('/campaigns/{campaign_id}/resume', { path: { campaign_id: campaignId } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
   })
 }
 
@@ -141,6 +219,16 @@ export function useCancelCampaign() {
     mutationFn: (campaignId: number) =>
       api.post('/campaigns/{campaign_id}/cancel', { path: { campaign_id: campaignId } }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+  })
+}
+
+export function downloadRecipientsReport(
+  campaignId: number,
+  filters: RecipientReportFilters,
+): Promise<Blob> {
+  return api.download('/campaigns/{campaign_id}/recipients/report.csv', {
+    path: { campaign_id: campaignId },
+    query: filters,
   })
 }
 

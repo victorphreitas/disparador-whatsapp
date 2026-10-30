@@ -5,9 +5,9 @@ import { ProtectedRoute, RequireRole } from '@/auth/guards'
 import { AppLayout } from '@/layout/AppLayout'
 import { LoginPage } from '@/pages/LoginPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
+import { CampaignDetailPage } from '@/pages/campaigns/CampaignDetailPage'
+import { CampaignsPage } from '@/pages/campaigns/CampaignsPage'
 import {
-  CampaignDetailPage,
-  CampaignsPage,
   InboxPage,
   SettingsPage,
 } from '@/pages/placeholders'

@@ -1,0 +1,25 @@
+import type { CampaignStatus, RecipientStatus } from '@/api/campaigns'
+
+export const CAMPAIGN_STATUS_BADGES: Record<CampaignStatus, { label: string; className: string }> = {
+  draft: { label: 'Rascunho', className: 'bg-stone-200 text-stone-800' },
+  scheduled: { label: 'Agendada', className: 'bg-sky-100 text-sky-900' },
+  running: { label: 'Em andamento', className: 'bg-emerald-100 text-emerald-900' },
+  paused: { label: 'Pausada', className: 'bg-amber-100 text-amber-900' },
+  completed: { label: 'Concluída', className: 'bg-primary text-primary-foreground' },
+  cancelled: { label: 'Cancelada', className: 'bg-red-100 text-red-900' },
+}
+
+export const RECIPIENT_STATUS_LABELS: Record<RecipientStatus, string> = {
+  draft: 'Válido',
+  skipped: 'Ignorado',
+  queued: 'Na fila',
+  sending: 'Enviando',
+  sent: 'Enviada',
+  delivered: 'Entregue',
+  read: 'Lida',
+  failed: 'Falhou',
+  deferred: 'Adiada',
+  suppressed: 'Suprimido',
+  cancelled: 'Cancelada',
+  unknown: 'Desconhecido',
+}

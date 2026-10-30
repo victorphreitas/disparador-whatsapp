@@ -17,6 +17,8 @@ interface ConfirmDialogProps {
   title: string
   description: ReactNode
   confirmLabel: string
+  /** Só para ações que não destroem nada, como retomar. */
+  confirmVariant?: 'default' | 'destructive'
   pending?: boolean
   onConfirm: () => void
 }
@@ -27,6 +29,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  confirmVariant = 'destructive',
   pending = false,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -41,7 +44,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
-          <Button variant="destructive" disabled={pending} onClick={onConfirm}>
+          <Button variant={confirmVariant} disabled={pending} onClick={onConfirm}>
             {pending && <LoaderCircle className="animate-spin" aria-hidden />}
             {confirmLabel}
           </Button>

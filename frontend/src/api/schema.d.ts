@@ -345,6 +345,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/campaigns/{campaign_id}/recipients/report.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Recipients
+         * @description Todos os destinatários (ou o filtro da tela), com telefone mascarado e horários no fuso local.
+         */
+        get: operations["export_recipients_campaigns__campaign_id__recipients_report_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Failures
+         * @description Falhas agrupadas por código, da mais frequente para a menos frequente.
+         */
+        get: operations["list_failures_campaigns__campaign_id__failures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns/{campaign_id}/preview": {
         parameters: {
             query?: never;
@@ -560,6 +600,10 @@ export interface components {
             created_by: number;
             /** Approved By */
             approved_by: number | null;
+            /** Approved By Name */
+            approved_by_name?: string | null;
+            /** Approved At */
+            approved_at?: string | null;
             /** Pause Reason */
             pause_reason: string | null;
             /**
@@ -736,6 +780,19 @@ export interface components {
             budget_cap_usd: string | null;
             /** Budget Ok */
             budget_ok: boolean;
+        };
+        /** FailureGroupOut */
+        FailureGroupOut: {
+            /** Code */
+            code: number | null;
+            /** Title Pt */
+            title_pt: string;
+            /** Kind */
+            kind: string;
+            /** Count */
+            count: number;
+            /** Recommended Action Pt */
+            recommended_action_pt: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -949,6 +1006,24 @@ export interface components {
             validation_errors: components["schemas"]["ValidationIssue"][];
             /** Next Attempt At */
             next_attempt_at: string | null;
+            /** Attempts */
+            attempts: number;
+            /** Deferred Count */
+            deferred_count: number;
+            /** Last Error Code */
+            last_error_code: number | null;
+            /** Error Title Pt */
+            error_title_pt?: string | null;
+            /** Error Action Pt */
+            error_action_pt?: string | null;
+            /** Sent At */
+            sent_at: string | null;
+            /** Delivered At */
+            delivered_at: string | null;
+            /** Read At */
+            read_at: string | null;
+            /** Failed At */
+            failed_at: string | null;
             contact?: components["schemas"]["RecipientContact"] | null;
         };
         /** RecipientPage */
@@ -2010,6 +2085,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_recipients_campaigns__campaign_id__recipients_report_csv_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["RecipientStatus"] | null;
+                q?: string | null;
+            };
+            header?: never;
+            path: {
+                campaign_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_failures_campaigns__campaign_id__failures_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureGroupOut"][];
                 };
             };
             /** @description Validation Error */
