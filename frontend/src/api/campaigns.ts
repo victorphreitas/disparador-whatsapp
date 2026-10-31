@@ -196,6 +196,7 @@ interface StartInput {
   campaignId: number
   /** A versão da lista apresentada na revisão: sem ela, o backend recusa o início. */
   expectedRecipientsVersion: number
+  expectedConfigVersion: number
   /** ISO com offset (`saoPauloLocalToIso`). Ausente = começar agora. */
   scheduledAt?: string
 }
@@ -204,11 +205,17 @@ interface StartInput {
 export function useStartCampaign() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ campaignId, expectedRecipientsVersion, scheduledAt }: StartInput) =>
+    mutationFn: ({
+      campaignId,
+      expectedRecipientsVersion,
+      expectedConfigVersion,
+      scheduledAt,
+    }: StartInput) =>
       api.post('/campaigns/{campaign_id}/start', {
         path: { campaign_id: campaignId },
         body: {
           expected_recipients_version: expectedRecipientsVersion,
+          expected_config_version: expectedConfigVersion,
           ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
         },
       }),

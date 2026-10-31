@@ -44,6 +44,7 @@ class Campaign(IdMixin, TimestampMixin, Base):
         ),
         CheckConstraint("budget_cap_usd IS NULL OR budget_cap_usd >= 0", name="budget_cap_non_negative"),
         CheckConstraint("recipients_version >= 0", name="recipients_version_non_negative"),
+        CheckConstraint("config_version >= 0", name="config_version_non_negative"),
     )
 
     name: Mapped[str] = mapped_column(String(200))
@@ -75,6 +76,8 @@ class Campaign(IdMixin, TimestampMixin, Base):
     # Sobe quando a lista efetiva muda (D27). Nunca volta: A → B → A dá uma terceira versão, porque quem
     # revisou a primeira não viu o que aconteceu depois. O start compara com a versão apresentada na revisão.
     recipients_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # Sobe quando a configuração de envio muda (D28), na mesma transação da mudança. Também nunca volta.
+    config_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
     approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     pause_reason: Mapped[str | None] = mapped_column(Text)

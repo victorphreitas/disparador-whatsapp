@@ -173,26 +173,12 @@ async def patch_campaign(
     campaign_id: int, body: CampaignPatch, user: AnalystUser, session: SessionDep
 ) -> CampaignOut:
     campaign = await _get_campaign(session, campaign_id)
-    campaign_service.ensure_draft(campaign)
-    changes = body.model_dump(exclude_unset=True)
-    if changes.get("name", "") is None:
-        raise AppError("invalid_name", "O nome da campanha não pode ficar vazio.", status_code=422)
-    start = changes.get("send_window_start", campaign.send_window_start)
-    end = changes.get("send_window_end", campaign.send_window_end)
-    if (start is None) != (end is None) or (start is not None and end is not None and start >= end):
-        raise AppError(
-            "invalid_send_window",
-            "A janela de envio precisa de início e fim, com o início antes do fim.",
-            status_code=422,
-        )
-    if changes.get("button_outcomes", {}) is None:
-        changes["button_outcomes"] = {}
-    for key, value in changes.items():
-        setattr(campaign, key, value)
+    changes = await campaign_service.update_draft(session, campaign, body.model_dump(exclude_unset=True))
     if changes:
-        await log_action(session, user, "campaign.update", "campaign", campaign.id, _jsonable(changes))
-        await session.commit()
-        await session.refresh(campaign)
+        data = _jsonable({**changes, "config_version": campaign.config_version})
+        await log_action(session, user, "campaign.update", "campaign", campaign.id, data)
+    await session.commit()
+    await session.refresh(campaign)
     return await _campaign_out(session, campaign)
 
 
@@ -534,6 +520,7 @@ async def start_campaign(
         user=user,
         settings=settings,
         expected_recipients_version=body.expected_recipients_version,
+        expected_config_version=body.expected_config_version,
         scheduled_at=body.scheduled_at,
     )
     await session.commit()

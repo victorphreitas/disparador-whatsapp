@@ -1525,13 +1525,25 @@ async def _version(client: AsyncClient, headers: dict[str, str], campaign_id: in
     return int(response.json()["recipients_version"])
 
 
+async def _config_version(client: AsyncClient, headers: dict[str, str], campaign_id: int) -> int:
+    campaign = await _session.get(Campaign, campaign_id)
+    assert campaign is not None
+    await _session.refresh(campaign)
+    response = await client.get(f"/campaigns/{campaign_id}", headers=headers)
+    return int(response.json()["config_version"])
+
+
 async def _start(client: AsyncClient, headers: dict[str, str], campaign_id: int, **body: Any) -> Response:
     """Start de quem revisou a lista atual. O teste da versão divergente monta o corpo à mão."""
     version = await _version(client, headers, campaign_id)
     return await client.post(
         f"/campaigns/{campaign_id}/start",
         headers=headers,
-        json={"expected_recipients_version": version, **body},
+        json={
+            "expected_recipients_version": version,
+            "expected_config_version": await _config_version(client, headers, campaign_id),
+            **body,
+        },
     )
 
 
@@ -1688,6 +1700,7 @@ async def test_replace_does_not_touch_the_queue_when_start_wins_the_race(
                 user=user,
                 settings=settings,
                 expected_recipients_version=campaign.recipients_version,
+                expected_config_version=0,
                 scheduled_at=None,
             )
             await other.commit()
@@ -1733,6 +1746,7 @@ async def test_start_waits_for_replace_and_queues_only_the_new_list(
                 user=user,
                 settings=settings,
                 expected_recipients_version=expected,
+                expected_config_version=0,
                 scheduled_at=None,
             )
             await session.commit()
@@ -1901,13 +1915,18 @@ async def test_authentication_category_is_blocked(
 
 
 async def _start_with(
-    client: AsyncClient, headers: dict[str, str], campaign_id: int, version: int, **body: Any
+    client: AsyncClient,
+    headers: dict[str, str],
+    campaign_id: int,
+    version: int,
+    config_version: int = 0,
+    **body: Any,
 ) -> Response:
-    """Start de uma aba que guardou a versão que revisou."""
+    """Start de uma aba que guardou as versões que revisou."""
     return await client.post(
         f"/campaigns/{campaign_id}/start",
         headers=headers,
-        json={"expected_recipients_version": version, **body},
+        json={"expected_recipients_version": version, "expected_config_version": config_version, **body},
     )
 
 
@@ -2125,10 +2144,36 @@ async def test_start_with_an_old_version_changes_nothing(
         pytest.param({}, id="sem_corpo"),
         pytest.param({"json": {}}, id="corpo_vazio"),
         pytest.param({"json": {"scheduled_at": None}}, id="so_agendamento"),
-        pytest.param({"json": {"expected_recipients_version": None}}, id="nula"),
-        pytest.param({"json": {"expected_recipients_version": "1"}}, id="texto"),
-        pytest.param({"json": {"expected_recipients_version": True}}, id="booleana"),
-        pytest.param({"json": {"expected_recipients_version": -1}}, id="negativa"),
+        pytest.param({"json": {"expected_recipients_version": 1}}, id="sem_config"),
+        pytest.param({"json": {"expected_config_version": 0}}, id="sem_lista"),
+        pytest.param(
+            {"json": {"expected_recipients_version": None, "expected_config_version": 0}}, id="nula"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": "1", "expected_config_version": 0}}, id="texto"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": True, "expected_config_version": 0}}, id="booleana"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": -1, "expected_config_version": 0}}, id="negativa"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": 1, "expected_config_version": None}}, id="config_nula"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": 1, "expected_config_version": "0"}}, id="config_texto"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": 1, "expected_config_version": 0.0}}, id="config_real"
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": 1, "expected_config_version": False}},
+            id="config_booleana",
+        ),
+        pytest.param(
+            {"json": {"expected_recipients_version": 1, "expected_config_version": -1}}, id="config_negativa"
+        ),
     ],
 )
 async def test_start_without_a_valid_version_is_rejected(
@@ -2215,6 +2260,7 @@ async def test_start_waiting_for_a_replace_sees_the_new_version_and_stops(
                 user=user,
                 settings=settings,
                 expected_recipients_version=1,
+                expected_config_version=0,
                 scheduled_at=None,
             )
 
@@ -2281,6 +2327,7 @@ async def test_replace_and_start_at_the_same_time_never_queue_an_unreviewed_list
                     user=user,
                     settings=settings,
                     expected_recipients_version=1,
+                    expected_config_version=0,
                     scheduled_at=None,
                 )
             except AppError as exc:
@@ -2347,3 +2394,473 @@ async def test_no_other_route_takes_a_draft_to_the_queue(
     body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
     assert (body["status"], body["approved_by"]) == ("draft", None)
     assert await _queued(db_session, campaign_id) == 0
+
+
+# ---------------- versão da configuração de envio (D28) ----------------
+
+
+async def _patch(client: AsyncClient, headers: dict[str, str], campaign_id: int, **body: Any) -> Response:
+    # Só nos testes o client divide a sessão: o PATCH deixa o objeto expirado para a próxima leitura.
+    response = await client.patch(f"/campaigns/{campaign_id}", headers=headers, json=body)
+    campaign = await _session.get(Campaign, campaign_id)
+    assert campaign is not None
+    await _session.refresh(campaign)
+    return response
+
+
+def _assert_config_changed(response: Response) -> None:
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "campaign_config_changed"
+
+
+async def test_new_campaign_starts_at_config_version_zero(  # A
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    created = await client.post(
+        "/campaigns",
+        headers=headers,
+        json={"name": "Com configuração", "rate_per_second": "2", "budget_cap_usd": "5"},
+    )
+
+    assert created.status_code == 201 and created.json()["config_version"] == 0
+    listed = (await client.get("/campaigns", headers=headers)).json()["items"]
+    assert [item["config_version"] for item in listed] == [0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"rate_per_second": "3.5"}, id="ritmo"),
+        pytest.param({"send_window_start": "10:00:00", "send_window_end": "18:00:00"}, id="janela"),
+        pytest.param({"budget_cap_usd": "12.50"}, id="orcamento"),
+        pytest.param({"button_outcomes": {"0": "interest"}}, id="desfechos"),
+    ],
+)
+async def test_each_send_setting_increments_the_version_once(  # B, C, D, E
+    client: AsyncClient, headers: dict[str, str], change: dict[str, Any]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    response = await _patch(client, headers, campaign_id, name="Outro nome", **change)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["config_version"] == 1
+
+
+@pytest.mark.parametrize(
+    "edge",
+    [
+        pytest.param({"send_window_start": "10:00:00"}, id="inicio"),
+        pytest.param({"send_window_end": "17:00:00"}, id="fim"),
+    ],
+)
+async def test_window_edge_alone_counts_as_a_change(
+    client: AsyncClient, headers: dict[str, str], edge: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers, send_window_start="09:00:00", send_window_end="18:00:00")
+
+    response = await _patch(client, headers, campaign_id, **edge)
+
+    assert response.json()["config_version"] == 1
+
+
+async def test_clearing_a_setting_counts_as_a_change(client: AsyncClient, headers: dict[str, str]) -> None:
+    campaign_id = await _create(client, headers, rate_per_second="2", button_outcomes={"0": "sale"})
+
+    assert (await _patch(client, headers, campaign_id, rate_per_second=None)).json()["config_version"] == 1
+    assert (await _patch(client, headers, campaign_id, button_outcomes=None)).json()["config_version"] == 2
+
+
+async def test_several_settings_in_one_patch_increment_once(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    response = await _patch(client, headers, campaign_id, rate_per_second="3", budget_cap_usd="1")
+
+    assert response.json()["config_version"] == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "again"),
+    [
+        pytest.param({"rate_per_second": "2.50"}, {"rate_per_second": 2.5}, id="ritmo"),
+        pytest.param({"budget_cap_usd": "10"}, {"budget_cap_usd": "10.00"}, id="orcamento"),
+        pytest.param(
+            {"send_window_start": "09:00", "send_window_end": "18:00"},
+            {"send_window_start": "09:00:00", "send_window_end": "18:00:00"},
+            id="janela",
+        ),
+        pytest.param(
+            {"button_outcomes": {"0": "sale", "1": "other"}},
+            {"button_outcomes": {"1": "other", "0": "sale"}},
+            id="desfechos_em_outra_ordem",
+        ),
+    ],
+)
+async def test_repeating_the_same_patch_keeps_the_version(  # F
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    first: dict[str, Any],
+    again: dict[str, Any],
+) -> None:
+    campaign_id = await _create(client, headers)
+    assert (await _patch(client, headers, campaign_id, **first)).json()["config_version"] == 1
+
+    assert (await _patch(client, headers, campaign_id, **first)).json()["config_version"] == 1
+    assert (await _patch(client, headers, campaign_id, **again)).json()["config_version"] == 1
+
+
+async def test_window_with_an_offset_is_the_same_wall_clock(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+    window = {"send_window_start": "09:00:00-03:00", "send_window_end": "18:00:00-03:00"}
+    assert (await _patch(client, headers, campaign_id, **window)).json()["config_version"] == 1
+
+    repeated = await _patch(client, headers, campaign_id, **window)
+    mixed = await _patch(
+        client, headers, campaign_id, send_window_start="09:00:00", send_window_end="18:00:00-03:00"
+    )
+
+    assert repeated.json()["config_version"] == 1
+    assert mixed.status_code == 200 and mixed.json()["config_version"] == 1
+
+
+async def test_clearing_what_is_already_empty_keeps_the_version(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    response = await _patch(
+        client, headers, campaign_id, rate_per_second=None, budget_cap_usd=None, button_outcomes=None
+    )
+
+    assert response.status_code == 200 and response.json()["config_version"] == 0
+
+
+async def test_name_and_description_are_not_send_settings(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    response = await _patch(client, headers, campaign_id, name="Outro", description="Outra")
+
+    assert response.status_code == 200 and response.json()["config_version"] == 0
+
+
+async def test_returning_to_a_previous_config_never_reuses_its_version(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers, rate_per_second="2")
+    await _patch(client, headers, campaign_id, rate_per_second="3")
+
+    response = await _patch(client, headers, campaign_id, rate_per_second="2")
+
+    assert response.json()["config_version"] == 2
+
+
+async def test_refused_patch_keeps_the_version(client: AsyncClient, headers: dict[str, str]) -> None:
+    campaign_id = await _create(client, headers)
+
+    response = await _patch(
+        client, headers, campaign_id, send_window_start="18:00:00", send_window_end="09:00:00"
+    )
+
+    assert response.status_code == 422
+    assert await _config_version(client, headers, campaign_id) == 0
+
+
+async def test_recipients_never_touch_the_config_version(  # G
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)
+
+    assert await _version(client, headers, campaign_id) == 2
+    assert await _config_version(client, headers, campaign_id) == 0
+
+
+async def test_config_never_touches_the_recipients_version(
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+
+    await _patch(client, headers, campaign_id, rate_per_second="3")
+
+    assert await _version(client, headers, campaign_id) == 1
+
+
+async def test_start_with_both_current_versions_records_them(  # H, O
+    client: AsyncClient,
+    db_session: AsyncSession,
+    analyst: User,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _patch(client, headers, campaign_id, rate_per_second="3")
+
+    response = await _start_with(client, headers, campaign_id, 1, config_version=1)
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["config_version"], response.json()["approved_by"]) == (1, analyst.id)
+    assert await _queued(db_session, campaign_id) == 1
+    audits = list(
+        await db_session.scalars(select(AuditLog.data).where(AuditLog.entity_id == str(campaign_id)))
+    )
+    assert any((data or {}).get("queued") == 1 and data["config_version"] == 1 for data in audits)
+    assert any((data or {}).get("rate_per_second") == "3" and data["config_version"] == 1 for data in audits)
+
+
+async def test_start_with_an_old_config_changes_nothing(  # I
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _patch(client, headers, campaign_id, budget_cap_usd="100")
+
+    response = await _start_with(client, headers, campaign_id, 1, config_version=0)
+
+    _assert_config_changed(response)
+    assert response.json()["error"]["details"] == {"expected_config_version": 0, "config_version": 1}
+    assert await _queued(db_session, campaign_id) == 0
+    body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+    assert (body["status"], body["approved_by"], body["estimated_cost_usd"]) == ("draft", None, None)
+    transitions = await _audit_transitions(db_session, campaign_id)
+    assert transitions == []
+
+
+async def test_list_divergence_is_reported_first_when_both_changed(  # P
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)
+    await _patch(client, headers, campaign_id, rate_per_second="3")
+
+    _assert_recipients_changed(await _start_with(client, headers, campaign_id, 1, config_version=0))
+
+    assert await _queued(db_session, campaign_id) == 0
+
+
+async def test_operator_cannot_start_even_with_both_versions(  # O
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    make_user: MakeUser,
+    settings: Settings,
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    operator = auth_headers(await make_user(role=UserRole.OPERATOR), settings)
+
+    assert (await _start_with(client, operator, campaign_id, 1)).status_code == 403
+    refused = await client.patch(f"/campaigns/{campaign_id}", headers=operator, json={"rate_per_second": "3"})
+
+    assert refused.status_code == 403
+    assert await _config_version(client, headers, campaign_id) == 0
+    assert await _queued(db_session, campaign_id) == 0
+
+
+async def test_rollback_keeps_the_config_and_its_version(  # M
+    client: AsyncClient,
+    headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign_id = await _create(client, headers, rate_per_second="2")
+
+    async def failing_log_action(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("falha simulada depois de aplicar a configuração")
+
+    monkeypatch.setattr("app.api.routes.campaigns.log_action", failing_log_action)
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        await client.patch(f"/campaigns/{campaign_id}", headers=headers, json={"rate_per_second": "3"})
+    monkeypatch.undo()
+
+    await _session.rollback()
+    assert await _config_version(client, headers, campaign_id) == 0
+    body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+    assert Decimal(body["rate_per_second"]) == 2
+
+
+async def test_scheduling_respects_the_config_version_and_freezes_it(  # N
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    await _patch(client, headers, campaign_id, rate_per_second="3")
+    when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+
+    _assert_config_changed(
+        await _start_with(client, headers, campaign_id, 1, config_version=0, scheduled_at=when)
+    )
+
+    assert await _queued(db_session, campaign_id) == 0
+    body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+    assert (body["status"], body["scheduled_at"]) == ("draft", None)
+
+    scheduled = await _start_with(client, headers, campaign_id, 1, config_version=1, scheduled_at=when)
+    assert scheduled.json()["status"] == "scheduled", scheduled.text
+    late = await client.patch(f"/campaigns/{campaign_id}", headers=headers, json={"rate_per_second": "4"})
+    assert late.status_code == 409 and late.json()["error"]["code"] == "campaign_not_draft"
+    assert await _config_version(client, headers, campaign_id) == 1
+
+
+async def _start_in(
+    sessions: Any, campaign_id: int, analyst_id: int, settings: Settings, config_version: int = 0
+) -> str:
+    """Start numa sessão própria, como uma requisição real. Devolve o código da recusa, se houver."""
+    async with sessions() as session:
+        campaign = await session.get(Campaign, campaign_id)
+        assert campaign is not None
+        user = await _second_session_user(session, analyst_id)
+        try:
+            await campaign_service.start(
+                session,
+                campaign,
+                user=user,
+                settings=settings,
+                expected_recipients_version=1,
+                expected_config_version=config_version,
+                scheduled_at=None,
+            )
+        except AppError as exc:
+            return exc.code
+        await session.commit()
+        return "started"
+
+
+async def _patch_in(sessions: Any, campaign_id: int, **changes: Any) -> str:
+    async with sessions() as session:
+        campaign = await session.get(Campaign, campaign_id)
+        assert campaign is not None
+        try:
+            await campaign_service.update_draft(session, campaign, changes)
+        except AppError as exc:
+            return exc.code
+        await session.commit()
+        return "patched"
+
+
+async def _stored_config(sessions: Any, campaign_id: int) -> tuple[Decimal | None, int, CampaignStatus]:
+    async with sessions() as session:
+        campaign = await session.get(Campaign, campaign_id)
+        assert campaign is not None
+        return campaign.rate_per_second, campaign.config_version, campaign.status
+
+
+async def test_start_waiting_for_a_patch_sees_the_new_version_and_stops(  # K
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    analyst: User,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+) -> None:
+    """A aba A já passou pela rota quando o PATCH da aba B ainda segura a trava."""
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    analyst_id = analyst.id
+    sessions = create_sessionmaker(engine)
+
+    async with sessions() as patcher:
+        campaign = await patcher.get(Campaign, campaign_id)
+        assert campaign is not None
+        await campaign_service.update_draft(patcher, campaign, {"rate_per_second": Decimal("3")})
+        pending = asyncio.create_task(_start_in(sessions, campaign_id, analyst_id, settings))
+        done, _ = await asyncio.wait({pending}, timeout=0.3)
+        assert not done, "o start não pode comparar a versão antes de o PATCH terminar"
+        await patcher.commit()
+
+    assert await asyncio.wait_for(pending, timeout=5) == "campaign_config_changed"
+    assert await _queued(db_session, campaign_id) == 0
+    assert await _stored_config(sessions, campaign_id) == (Decimal("3.00"), 1, CampaignStatus.DRAFT)
+
+
+async def test_patch_waiting_for_a_start_never_changes_the_campaign(  # L
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    analyst: User,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+) -> None:
+    """O PATCH leu a campanha ainda em draft; quando consegue a trava, ela já saiu de rascunho."""
+    campaign_id = await _create(client, headers, rate_per_second="2")
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    analyst_id = analyst.id
+    sessions = create_sessionmaker(engine)
+
+    async with sessions() as starter:
+        campaign = await starter.get(Campaign, campaign_id)
+        assert campaign is not None
+        user = await _second_session_user(starter, analyst_id)
+        await campaign_service.start(
+            starter,
+            campaign,
+            user=user,
+            settings=settings,
+            expected_recipients_version=1,
+            expected_config_version=0,
+            scheduled_at=None,
+        )
+        pending = asyncio.create_task(_patch_in(sessions, campaign_id, rate_per_second=Decimal("3")))
+        done, _ = await asyncio.wait({pending}, timeout=0.3)
+        assert not done, "o PATCH não pode avaliar o status antes de o start terminar"
+        await starter.commit()
+
+    assert await asyncio.wait_for(pending, timeout=5) == "campaign_not_draft"
+    assert await _queued(db_session, campaign_id) == 1
+    assert await _stored_config(sessions, campaign_id) == (Decimal("2.00"), 0, CampaignStatus.RUNNING)
+
+
+@pytest.mark.parametrize("attempt", range(8))
+async def test_patch_and_start_at_the_same_time_never_mix_configurations(  # K, L
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    analyst: User,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+    attempt: int,
+) -> None:
+    """Sessões separadas: só existem dois desfechos, e nenhum deles dispara o que não foi revisado."""
+    campaign_id = await _create(client, headers, rate_per_second="2")
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    analyst_id = analyst.id
+    sessions = create_sessionmaker(engine)
+    start = _start_in(sessions, campaign_id, analyst_id, settings)
+    patch = _patch_in(sessions, campaign_id, rate_per_second=Decimal("3"))
+
+    if attempt % 2:
+        started, patched = await asyncio.gather(start, patch)
+    else:
+        patched, started = await asyncio.gather(patch, start)
+
+    if started == "started":
+        assert patched == "campaign_not_draft"
+        assert await _queued(db_session, campaign_id) == 1
+        assert await _stored_config(sessions, campaign_id) == (Decimal("2.00"), 0, CampaignStatus.RUNNING)
+    else:
+        assert (started, patched) == ("campaign_config_changed", "patched")
+        assert await _queued(db_session, campaign_id) == 0
+        assert await _stored_config(sessions, campaign_id) == (Decimal("3.00"), 1, CampaignStatus.DRAFT)

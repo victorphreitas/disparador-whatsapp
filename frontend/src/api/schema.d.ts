@@ -598,6 +598,8 @@ export interface components {
             estimated_cost_usd: string | null;
             /** Recipients Version */
             recipients_version: number;
+            /** Config Version */
+            config_version: number;
             /** Created By */
             created_by: number;
             /** Approved By */
@@ -1056,6 +1058,11 @@ export interface components {
              * @description recipients_version da lista apresentada na revisão
              */
             expected_recipients_version: number;
+            /**
+             * Expected Config Version
+             * @description config_version da configuração apresentada na revisão
+             */
+            expected_config_version: number;
             /**
              * Scheduled At
              * @description Vazio = começar agora

@@ -26,6 +26,14 @@ from app.services.templates import template_fingerprint, template_issues
 
 # Destinatários que ainda vão sair (contam na estimativa e no limite).
 PENDING_STATUSES = (RecipientStatus.DRAFT, RecipientStatus.QUEUED, RecipientStatus.DEFERRED)
+# O que define como a campanha sai: mudar qualquer um invalida a revisão (D28). Nome e descrição não.
+SEND_CONFIG_FIELDS = (
+    "rate_per_second",
+    "send_window_start",
+    "send_window_end",
+    "budget_cap_usd",
+    "button_outcomes",
+)
 
 
 async def recipient_counts(session: AsyncSession, campaign_ids: Iterable[int]) -> dict[int, dict[str, int]]:
@@ -160,6 +168,35 @@ def check_templates_for_send(campaign: Campaign, templates: dict[int, Template])
         )
 
 
+async def update_draft(session: AsyncSession, campaign: Campaign, changes: dict[str, Any]) -> dict[str, Any]:
+    """Aplica o PATCH no rascunho e devolve o que foi gravado.
+
+    Só compara e grava sob a trava do start: quem chega depois dele encontra a campanha fora de draft.
+    """
+    await session.refresh(campaign, with_for_update=True)
+    ensure_draft(campaign)
+    if changes.get("name", "") is None:
+        raise AppError("invalid_name", "O nome da campanha não pode ficar vazio.", status_code=422)
+    window_start = changes.get("send_window_start", campaign.send_window_start)
+    window_end = changes.get("send_window_end", campaign.send_window_end)
+    if (window_start is None) != (window_end is None) or (
+        window_start is not None and window_end is not None and window_start >= window_end
+    ):
+        raise AppError(
+            "invalid_send_window",
+            "A janela de envio precisa de início e fim, com o início antes do fim.",
+            status_code=422,
+        )
+    if changes.get("button_outcomes", {}) is None:
+        changes = {**changes, "button_outcomes": {}}
+    # Compara por valor: 10 e 10.00, ou os mesmos desfechos em outra ordem, são a mesma configuração.
+    if any(key in changes and changes[key] != getattr(campaign, key) for key in SEND_CONFIG_FIELDS):
+        campaign.config_version += 1
+    for key, value in changes.items():
+        setattr(campaign, key, value)
+    return changes
+
+
 async def start(
     session: AsyncSession,
     campaign: Campaign,
@@ -167,6 +204,7 @@ async def start(
     user: User,
     settings: Settings,
     expected_recipients_version: int,
+    expected_config_version: int,
     scheduled_at: datetime | None,
 ) -> int:
     """draft → scheduled|running; destinatários draft → queued. Devolve quantos entraram na fila.
@@ -185,6 +223,17 @@ async def start(
             details={
                 "expected_recipients_version": expected_recipients_version,
                 "recipients_version": campaign.recipients_version,
+            },
+        )
+    # Mesma trava do PATCH: daqui até o commit, o que foi revisado é o que o worker vai ler (D28).
+    if campaign.config_version != expected_config_version:
+        raise AppError(
+            "campaign_config_changed",
+            "A configuração de envio mudou depois da revisão. Revise a campanha antes de disparar.",
+            status_code=409,
+            details={
+                "expected_config_version": expected_config_version,
+                "config_version": campaign.config_version,
             },
         )
     now = datetime.now(UTC)
@@ -249,6 +298,7 @@ async def start(
         data={
             "queued": count,
             "recipients_version": campaign.recipients_version,
+            "config_version": campaign.config_version,
             "scheduled_at": scheduled_at.isoformat() if scheduled_at else None,
             "cost_usd_max": str(cost["cost_usd_max"]),
         },

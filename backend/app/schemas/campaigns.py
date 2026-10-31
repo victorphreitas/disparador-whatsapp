@@ -30,6 +30,12 @@ class _CampaignFields(BaseModel):
             raise ValueError("as chaves de button_outcomes são índices de botão de 0 a 9")
         return value
 
+    @field_validator("send_window_start", "send_window_end", check_fields=False)
+    @classmethod
+    def _wall_clock(cls, value: time | None) -> time | None:
+        # A janela é hora local em APP_TIMEZONE: o banco guarda sem fuso e a comparação não pode ver offset.
+        return value.replace(tzinfo=None) if value is not None else None
+
 
 def _check_window(start: time | None, end: time | None) -> None:
     if (start is None) != (end is None):
@@ -83,6 +89,7 @@ class CampaignOut(BaseModel):
     budget_cap_usd: Decimal | None
     estimated_cost_usd: Decimal | None
     recipients_version: int
+    config_version: int
     created_by: int
     approved_by: int | None
     approved_by_name: str | None = None
@@ -103,6 +110,9 @@ class CampaignPage(BaseModel):
 class StartIn(BaseModel):
     expected_recipients_version: int = Field(
         strict=True, ge=0, description="recipients_version da lista apresentada na revisão"
+    )
+    expected_config_version: int = Field(
+        strict=True, ge=0, description="config_version da configuração apresentada na revisão"
     )
     scheduled_at: datetime | None = Field(default=None, description="Vazio = começar agora")
 
