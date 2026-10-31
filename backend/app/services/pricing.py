@@ -1,6 +1,6 @@
 """Preço estimado por mensagem ENTREGUE (USD), conforme a tabela do .env.
 
-O custo real vem do pricing dos webhooks (B10); aqui é só a estimativa antes de iniciar.
+Esperado e máximo são cálculos pela tabela, não a fatura: o sistema não conhece a cobrança do provedor.
 """
 
 from decimal import Decimal
@@ -62,6 +62,23 @@ def expected_endpoint(category: TemplateCategory, provider: Provider, settings: 
     else:
         use_mm = settings.meta_use_marketing_messages_api
     return SendEndpoint.MARKETING_MESSAGES if use_mm else SendEndpoint.MESSAGES
+
+
+def worst_case_endpoint(category: TemplateCategory, provider: Provider, settings: Settings) -> SendEndpoint:
+    """Endpoint mais caro que o envio pode usar: é o que entra no custo máximo.
+
+    Com D360_MM_FALLBACK_ERROR_CODES preenchido, a 360dialog pode recair em /messages (+7%). A sobretaxa vem
+    só de price_for, por endpoint: quem já sai por /messages continua pagando uma vez só.
+    """
+    endpoint = expected_endpoint(category, provider, settings)
+    if (
+        provider is Provider.D360
+        and endpoint is SendEndpoint.MARKETING_MESSAGES
+        and settings.d360_mm_fallback_to_messages
+        and settings.d360_mm_fallback_error_codes
+    ):
+        return SendEndpoint.MESSAGES
+    return endpoint
 
 
 def to_brl(usd: Decimal, settings: Settings) -> Decimal:

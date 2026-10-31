@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -21,11 +21,20 @@ from app.services.pricing import (
     price_for,
     round_usd,
     to_brl,
+    worst_case_endpoint,
 )
 from app.services.templates import template_fingerprint, template_issues
 
 # Destinatários que ainda vão sair (contam na estimativa e no limite).
 PENDING_STATUSES = (RecipientStatus.DRAFT, RecipientStatus.QUEUED, RecipientStatus.DEFERRED)
+# Já custam ou podem custar: em 'sending' e 'unknown' o provedor pode ter aceitado. 'failed' só com wamid.
+COMMITTED_STATUSES = (
+    RecipientStatus.SENDING,
+    RecipientStatus.SENT,
+    RecipientStatus.DELIVERED,
+    RecipientStatus.READ,
+    RecipientStatus.UNKNOWN,
+)
 # O que define como a campanha sai: mudar qualquer um invalida a revisão (D28). Nome e descrição não.
 SEND_CONFIG_FIELDS = (
     "rate_per_second",
@@ -52,7 +61,10 @@ async def recipient_counts(session: AsyncSession, campaign_ids: Iterable[int]) -
 
 
 async def estimate(session: AsyncSession, campaign: Campaign, settings: Settings) -> dict[str, Any]:
-    """Custo por mensagem ENTREGUE: máximo = todas entregues; esperado = × EXPECTED_DELIVERY_RATE."""
+    """Custo por mensagem ENTREGUE, pela tabela do .env, nunca o valor cobrado pelo provedor.
+
+    Esperado = endpoint previsto × EXPECTED_DELIVERY_RATE. Máximo = todas entregues pelo endpoint mais caro.
+    """
     rows = await session.execute(
         select(Template.category, func.count())
         .select_from(CampaignRecipient)
@@ -66,12 +78,16 @@ async def estimate(session: AsyncSession, campaign: Campaign, settings: Settings
     rate = settings.expected_delivery_rate
     provider = Provider(campaign.wa_provider)
     by_category: dict[TemplateCategory, dict[str, Any]] = {}
+    total_expected = Decimal("0")
     total_max = Decimal("0")
     surcharge = False
+    fallback = False
     for category, count in sorted(rows.all()):
         endpoint = expected_endpoint(category, provider, settings)
+        worst = worst_case_endpoint(category, provider, settings)
         try:
             unit = price_for(category, provider, endpoint, settings=settings)
+            unit_max = price_for(category, provider, worst, settings=settings)
         except UnsupportedPricingCategory as exc:
             raise AppError(
                 "template_category_unsupported",
@@ -79,22 +95,24 @@ async def estimate(session: AsyncSession, campaign: Campaign, settings: Settings
                 "e não é suportada em campanhas. Envie o CSV de novo com outro template.",
                 status_code=409,
             ) from exc
-        cost_max = unit * count
+        cost_expected = unit * count * rate
+        cost_max = unit_max * count
+        total_expected += cost_expected
         total_max += cost_max
         surcharge |= (
             provider is Provider.D360
             and category is TemplateCategory.MARKETING
             and endpoint is SendEndpoint.MESSAGES
         )
+        fallback |= worst is not endpoint
         by_category[category] = {
             "count": count,
             "endpoint": endpoint,
             "unit_price_usd": round_usd(unit),
-            "cost_usd_expected": round_usd(cost_max * rate),
+            "cost_usd_expected": round_usd(cost_expected),
             "cost_usd_max": round_usd(cost_max),
         }
     valid = sum(item["count"] for item in by_category.values())
-    total_expected = total_max * rate
 
     now = datetime.now(UTC)
     limit = settings.messaging_limit_24h
@@ -112,6 +130,9 @@ async def estimate(session: AsyncSession, campaign: Campaign, settings: Settings
             f"Marketing pela 360dialog via /messages: +{settings.d360_marketing_surcharge_pct}% de sobretaxa "
             "(Marketing Messages API desligada ou sandbox)."
             if surcharge
+            else f"O custo máximo inclui +{settings.d360_marketing_surcharge_pct}% caso o envio recorra a "
+            "/messages (fallback da 360dialog)."
+            if fallback
             else None
         ),
         "messaging_limit": {
@@ -165,6 +186,61 @@ def check_templates_for_send(campaign: Campaign, templates: dict[int, Template])
             + ". Envie o CSV de novo para revalidar.",
             status_code=409,
             details={"templates": changed},
+        )
+
+
+async def committed_cost(session: AsyncSession, campaign: Campaign, settings: Settings) -> Decimal:
+    """Custo já comprometido pela tabela do .env, com a linha que está na porta (ela já está em 'sending').
+
+    Só o endpoint de uma aceitação confirmada vale: sem wamid, a linha pode ter ido pelo mais caro.
+    """
+    rows = await session.execute(
+        select(
+            Template.category,
+            CampaignRecipient.endpoint_used,
+            CampaignRecipient.wamid.is_not(None),
+            func.count(),
+        )
+        .join(Template, Template.id == CampaignRecipient.template_id)
+        .where(
+            CampaignRecipient.campaign_id == campaign.id,
+            or_(CampaignRecipient.status.in_(COMMITTED_STATUSES), CampaignRecipient.wamid.is_not(None)),
+        )
+        .group_by(Template.category, CampaignRecipient.endpoint_used, CampaignRecipient.wamid.is_not(None))
+    )
+    provider = Provider(campaign.wa_provider)
+    total = Decimal("0")
+    for category, endpoint_used, accepted, count in rows.all():
+        endpoint = endpoint_used if accepted and endpoint_used else None
+        endpoint = endpoint or worst_case_endpoint(category, provider, settings)
+        total += price_for(category, provider, endpoint, settings=settings) * count
+    return round_usd(total)
+
+
+async def check_budget_for_send(session: AsyncSession, campaign: Campaign, settings: Settings) -> None:
+    """A linha na porta cabe no limite estimado da campanha? Levanta 409; não altera nada.
+
+    Dois workers não passam juntos do limite: a reivindicação faz commit antes da porta, então a última linha
+    autorizada sempre enxerga todas as anteriores, ainda em 'sending' ou já aceitas ou 'unknown'.
+    """
+    cap = campaign.budget_cap_usd
+    if cap is None:
+        return
+    try:
+        committed = await committed_cost(session, campaign, settings)
+    except UnsupportedPricingCategory as exc:
+        raise AppError(
+            "budget_unverifiable",
+            f"Não foi possível conferir o limite de custo: a categoria {exc.category} não tem preço "
+            "configurado. Revise a tabela de preços ou cancele a campanha.",
+            status_code=409,
+        ) from exc
+    if committed > cap:
+        raise AppError(
+            "budget_limit_reached",
+            f"Limite de custo estimado atingido: US$ {committed} comprometidos para um limite de US$ {cap}. "
+            "Revise a tabela de preços ou cancele a campanha.",
+            status_code=409,
         )
 
 

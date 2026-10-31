@@ -5,10 +5,16 @@ Idempotência: UNIQUE (campanha, contato) + reivindicação com SKIP LOCKED + es
 transação aberta: reivindicar, preparar e gravar o resultado são transações curtas separadas.
 
 Porta final (_prepare): imediatamente antes de cada POST, numa transação curta, a campanha é lida com FOR
-SHARE e a linha com FOR UPDATE; status da campanha, janela, consentimento (supressão e opt-in), frequency
-cap e template (categoria, status e fingerprint) são conferidos de novo e locked_at é renovado. Uma pausa
+SHARE e a linha com FOR UPDATE; status da campanha, janela, provedor, consentimento (supressão e opt-in),
+frequency cap, template (categoria, status e fingerprint) e limite de custo são conferidos de novo e locked_at
+é renovado. Uma pausa
 ou cancelamento (UPDATE em campaigns) ou é vista pela porta ou espera ela terminar: depois que a mudança é
 observada nenhum POST novo começa; no máximo o POST que já passou pela porta termina e é gravado.
+
+Frequency cap entre campanhas: a porta enxerga o que já foi aceito ou ficou 'unknown', mas não o POST de outra
+campanha em andamento, e contar 'sending' ali faria duas linhas se bloquearem. Por isso a reivindicação, que é
+serializada, não pega marketing de um contato que já tem marketing em 'sending' noutra campanha: a linha fica
+na fila e passa pela porta depois que o resultado da outra for conhecido.
 
 MVP: um único processo worker. O token bucket e o contador de TEMPLATE_FATAL ficam em memória; dois
 processos não duplicam envios (SKIP LOCKED + porta), mas somam o ritmo.
@@ -17,15 +23,16 @@ processos não duplicam envios (SKIP LOCKED + porta), mas somam o ritmo.
 import asyncio
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import ColumnElement, Row, exists, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -57,9 +64,14 @@ from app.providers.types import (
     SendResult,
     SendTemplateRequest,
 )
-from app.services.campaign_recipients import FREQUENCY_CAP, issue, recently_marketed
+from app.services.campaign_recipients import (
+    FREQUENCY_CAP,
+    frequency_cap_message,
+    issue,
+    recently_marketed,
+)
 from app.services.campaign_state import transition
-from app.services.campaigns import check_templates_for_send
+from app.services.campaigns import check_budget_for_send, check_templates_for_send
 from app.services.contacts import add_suppression, find_suppression
 from app.services.messaging_limit import next_slot_at, used_last_24h
 from app.services.phone import mask_phone
@@ -108,6 +120,35 @@ class _Prepared:
 
 # Desfecho da porta quando a linha não deve ser enviada: ação executada depois que a transação fecha.
 _Skip = Callable[[], Awaitable[None]]
+
+
+def _no_marketing_in_flight() -> ColumnElement[bool]:
+    """Falso para marketing de um contato que já tem marketing em 'sending' em outra campanha."""
+    in_flight = aliased(CampaignRecipient)
+    in_flight_template = aliased(Template)
+    return or_(
+        Template.category != TemplateCategory.MARKETING,
+        ~exists().where(
+            in_flight.contact_id == CampaignRecipient.contact_id,
+            in_flight.campaign_id != CampaignRecipient.campaign_id,
+            in_flight.status == RecipientStatus.SENDING,
+            in_flight_template.id == in_flight.template_id,
+            in_flight_template.category == TemplateCategory.MARKETING,
+        ),
+    )
+
+
+def _one_marketing_per_contact(rows: Sequence[Row[int, int | None, TemplateCategory]]) -> list[int]:
+    """Duas campanhas podem cair no mesmo lote: fica a primeira, a outra espera o resultado dela na fila."""
+    ids: list[int] = []
+    seen: set[int | None] = set()
+    for recipient_id, contact_id, category in rows:
+        if category is TemplateCategory.MARKETING:
+            if contact_id in seen:
+                continue
+            seen.add(contact_id)
+        ids.append(recipient_id)
+    return ids
 
 
 class Sender:
@@ -183,7 +224,8 @@ class Sender:
                 await self._record_limit(session, now, used, blocked=False)
 
             candidates = (
-                select(CampaignRecipient.id)
+                select(CampaignRecipient.id, CampaignRecipient.contact_id, Template.category)
+                .join(Template, Template.id == CampaignRecipient.template_id)
                 .where(
                     CampaignRecipient.campaign_id.in_(open_ids),
                     CampaignRecipient.status.in_(QUEUE_STATUSES),
@@ -193,9 +235,14 @@ class Sender:
                 .limit(min(settings.worker_batch_size, available))
                 .with_for_update(of=CampaignRecipient, skip_locked=True)
             )
+            frequency_cap = settings.marketing_frequency_cap_days > 0
+            if frequency_cap:
+                candidates = candidates.where(_no_marketing_in_flight())
+            found = (await session.execute(candidates)).all()
+            ids = _one_marketing_per_contact(found) if frequency_cap else [r.id for r in found]
             result = await session.execute(
                 update(CampaignRecipient)
-                .where(CampaignRecipient.id.in_(candidates.scalar_subquery()))
+                .where(CampaignRecipient.id.in_(ids))
                 .values(
                     status=RecipientStatus.SENDING,
                     locked_at=now,
@@ -309,6 +356,15 @@ class Sender:
             now, settings, campaign.send_window_start, campaign.send_window_end
         ):
             return partial(self._release_many, [row], reason="campanha pausada, cancelada ou fora da janela")
+        if campaign.wa_provider != self._provider.name:
+            # Campanha de simulação nunca sai pelo provedor real porque o WA_PROVIDER mudou, nem o contrário.
+            mismatch = AppError(
+                "provider_mismatch",
+                f"Campanha do provedor {campaign.wa_provider}, mas o worker usa {self._provider.name}. "
+                "Nada foi enviado: alinhe o WA_PROVIDER e retome, ou cancele a campanha.",
+                status_code=409,
+            )
+            return partial(self._release_and_pause, row, mismatch)
         contact = (
             await session.get(Contact, recipient.contact_id, with_for_update={"read": True})
             if recipient.contact_id
@@ -335,12 +391,12 @@ class Sender:
         try:
             check_templates_for_send(campaign, {template.id: template})
         except AppError as exc:
-            return partial(self._pause_and_release, row, exc)
+            return partial(self._release_and_pause, row, exc)
         days = settings.marketing_frequency_cap_days
         if template.category is TemplateCategory.MARKETING and days > 0:
             recent = await recently_marketed(session, campaign.id, [contact], now - timedelta(days=days))
             if contact.id in recent:
-                message = f"O contato recebeu marketing há menos de {days} dia(s)."
+                message = frequency_cap_message(days)
                 return partial(
                     self._finish,
                     row,
@@ -348,6 +404,11 @@ class Sender:
                     title=message,
                     validation_issue=issue(FREQUENCY_CAP, message),
                 )
+
+        try:
+            await check_budget_for_send(session, campaign, settings)
+        except AppError as exc:
+            return partial(self._release_and_pause, row, exc)
 
         try:
             request = self._build_request(recipient, contact, template)
@@ -362,9 +423,11 @@ class Sender:
         recipient.locked_at = now  # o prazo de 'sending' conta a partir do POST, não da reivindicação
         return _Prepared(request=request, phone=contact.phone_e164, template_name=template.name)
 
-    async def _pause_and_release(self, row: Claimed, exc: AppError) -> None:
-        await self._pause(row.campaign_id, exc.message, code=None)
+    async def _release_and_pause(self, row: Claimed, exc: AppError) -> None:
+        # Nesta ordem: uma queda entre as duas deixa a linha na fila, e a porta repete a recusa. Na ordem
+        # inversa, ela ficaria em 'sending' e viraria 'unknown' sem POST.
         await self._release_many([row], reason=exc.code)
+        await self._pause(row.campaign_id, exc.message, code=None, reason_code=exc.code)
 
     def _build_request(
         self, recipient: CampaignRecipient, contact: Contact, template: Template
@@ -621,13 +684,28 @@ class Sender:
         )
         return status is CampaignStatus.CANCELLED
 
-    async def _pause(self, campaign_id: int, reason: str, *, code: int | None) -> None:
+    async def _pause(
+        self, campaign_id: int, reason: str, *, code: int | None, reason_code: str | None = None
+    ) -> None:
         async with self._sessionmaker() as session, session.begin():
             campaign = await session.get(Campaign, campaign_id, with_for_update=True, populate_existing=True)
             if campaign is not None and campaign.status is CampaignStatus.RUNNING:
-                await transition(session, campaign, CampaignStatus.PAUSED, user=None, reason=reason[:500])
+                await transition(
+                    session,
+                    campaign,
+                    CampaignStatus.PAUSED,
+                    user=None,
+                    reason=reason[:500],
+                    data={"reason_code": reason_code} if reason_code else None,
+                )
             await add_alert(session, at=self._clock(), message=reason, campaign_id=campaign_id, code=code)
-        logger.warning("campaign_paused_by_worker", campaign_id=campaign_id, reason=reason, code=code)
+        logger.warning(
+            "campaign_paused_by_worker",
+            campaign_id=campaign_id,
+            reason=reason,
+            code=code,
+            reason_code=reason_code,
+        )
 
     async def _alert(self, campaign_id: int, message: str, code: int | None) -> None:
         async with self._sessionmaker() as session, session.begin():

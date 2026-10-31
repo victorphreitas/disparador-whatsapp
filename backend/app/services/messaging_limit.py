@@ -3,7 +3,7 @@
 import math
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -11,13 +11,25 @@ from app.models import CampaignRecipient
 from app.models.enums import RecipientStatus
 
 
+def maybe_sent_since(cutoff: datetime) -> ColumnElement[bool]:
+    """Aceitas desde `cutoff`, mais as 'unknown': o provedor pode ter aceitado.
+
+    'unknown' não tem sent_at; conta a partir de quando ficou assim, senão valeria para sempre. Linha recusada
+    com prova ('failed' sem sent_at) não conta. Base do limite de 24h e do frequency cap.
+    """
+    return or_(
+        CampaignRecipient.sent_at >= cutoff,
+        and_(CampaignRecipient.status == RecipientStatus.UNKNOWN, CampaignRecipient.updated_at >= cutoff),
+    )
+
+
 async def used_last_24h(session: AsyncSession, now: datetime, *, include_in_flight: bool = False) -> int:
-    """Contatos distintos que receberam template (sent_at) nas últimas 24h.
+    """Contatos distintos que receberam, ou podem ter recebido, template nas últimas 24h.
 
     include_in_flight: conta também as linhas em 'sending' (o worker não pode estourar o limite com envios
     que ainda não voltaram).
     """
-    condition = CampaignRecipient.sent_at >= now - timedelta(hours=24)
+    condition = maybe_sent_since(now - timedelta(hours=24))
     if include_in_flight:
         condition = or_(condition, CampaignRecipient.status == RecipientStatus.SENDING)
     query = select(func.count(func.distinct(CampaignRecipient.contact_id))).where(condition)
@@ -27,8 +39,8 @@ async def used_last_24h(session: AsyncSession, now: datetime, *, include_in_flig
 async def next_slot_at(session: AsyncSession, now: datetime) -> datetime | None:
     """Quando o contato mais antigo da janela de 24h deixa de contar (próximo horário provável)."""
     oldest = await session.scalar(
-        select(func.min(CampaignRecipient.sent_at)).where(
-            CampaignRecipient.sent_at >= now - timedelta(hours=24)
+        select(func.min(func.coalesce(CampaignRecipient.sent_at, CampaignRecipient.updated_at))).where(
+            maybe_sent_since(now - timedelta(hours=24))
         )
     )
     return oldest + timedelta(hours=24) if oldest is not None else None

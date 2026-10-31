@@ -30,6 +30,7 @@ from app.schemas.campaigns import (
 from app.services.campaign_state import ensure_draft
 from app.services.contacts import ImportMapping, import_contacts, preload_by_variants
 from app.services.csv_import import CsvRow, CsvTable, parse_opt_in
+from app.services.messaging_limit import maybe_sent_since
 from app.services.phone import InvalidPhone, br_variants, normalize_phone
 from app.services.templates import Params, template_fingerprint, template_issues, validate_params
 
@@ -125,10 +126,15 @@ async def _suppressed_variants(session: AsyncSession, digits: set[str]) -> set[s
     return found
 
 
+def frequency_cap_message(days: int) -> str:
+    return f"O contato recebeu, ou pode ter recebido, marketing há menos de {days} dia(s)."
+
+
 async def recently_marketed(
     session: AsyncSession, campaign_id: int, contacts: Iterable[Contact], cutoff: datetime
 ) -> set[int]:
-    """Contatos com marketing enviado depois de `cutoff` em OUTRA campanha (ou marcado no contato)."""
+    """Contatos com marketing enviado, ou possivelmente enviado ('unknown'), depois de `cutoff` em OUTRA
+    campanha (ou marcado no contato)."""
     contacts = list(contacts)
     recent = {
         c.id for c in contacts if c.last_marketing_sent_at is not None and c.last_marketing_sent_at >= cutoff
@@ -141,7 +147,7 @@ async def recently_marketed(
             .where(
                 CampaignRecipient.contact_id.in_(ids[start : start + _CHUNK]),
                 CampaignRecipient.campaign_id != campaign_id,
-                CampaignRecipient.sent_at >= cutoff,
+                maybe_sent_since(cutoff),
                 Template.category == TemplateCategory.MARKETING,
             )
             .distinct()
@@ -358,8 +364,7 @@ def _validate_row(
         and contact is not None
         and contact.id in ctx.recent_marketing
     ):
-        days = ctx.settings.marketing_frequency_cap_days
-        errors.append(issue(FREQUENCY_CAP, f"O contato recebeu marketing há menos de {days} dia(s)."))
+        errors.append(issue(FREQUENCY_CAP, frequency_cap_message(ctx.settings.marketing_frequency_cap_days)))
     return template, params, header
 
 

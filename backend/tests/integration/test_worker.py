@@ -3,15 +3,19 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
+import respx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.db import create_sessionmaker
 from app.models import (
+    AuditLog,
     Campaign,
     CampaignRecipient,
     Contact,
@@ -29,15 +33,20 @@ from app.models.enums import (
     SendEndpoint,
     SuppressionReason,
     SuppressionSource,
+    TemplateCategory,
     TemplateStatus,
     UserRole,
 )
+from app.providers.d360 import D360Provider
 from app.providers.errors import classify
 from app.providers.mock import MOCK_TEMPLATES, MockProvider
 from app.providers.types import ProviderError, ProviderTemplate, SendOutcome, SendResult, SendTemplateRequest
 from app.services import campaigns as campaign_service
+from app.services.campaign_recipients import recently_marketed
 from app.services.campaign_state import transition
 from app.services.contacts import add_suppression
+from app.services.messaging_limit import next_slot_at, used_last_24h
+from app.services.pricing import round_usd
 from app.services.templates import sync_templates, template_fingerprint
 from app.workers.run import Worker
 from app.workers.scheduler import Scheduler
@@ -147,13 +156,16 @@ async def make_campaign(
     rate: float | None = None,
     params: list[str] | None = None,
     header: str | None = None,
+    provider: Provider = Provider.MOCK,
+    budget: str | None = None,
 ) -> Campaign:
     campaign = Campaign(
         name="Worker",
-        wa_provider=Provider.MOCK,
+        wa_provider=provider,
         created_by=owner.id,
         status=status,
         rate_per_second=rate,
+        budget_cap_usd=Decimal(budget) if budget else None,
         template_fingerprints={str(template.id): template_fingerprint(template)},
     )
     contacts = [Contact(phone_e164=p, opt_in_status=OptInStatus.OPTED_IN, attributes={}) for p in phones]
@@ -873,3 +885,950 @@ async def test_worker_heartbeat_and_graceful_stop(
     assert set(heartbeat) == {"at", "pid", "version"} and heartbeat["version"] == "0.1.0"
     count = await db_session.scalar(select(func.count()).select_from(SystemStatus))
     assert count == 1
+
+
+# ---------------- provedor da campanha ----------------
+
+D360_URL = "https://waba-v2.360dialog.io"
+PRICE = Decimal("0.0625")
+SURCHARGED = Decimal("0.066875")  # 0,0625 + 7%
+
+
+def named(settings: Settings, name: str) -> CountingProvider:
+    provider = CountingProvider(settings)
+    provider.name = name
+    return provider
+
+
+def d360_settings(settings: Settings, **overrides: Any) -> Settings:
+    return settings.model_copy(
+        update={
+            "wa_provider": "d360",
+            "d360_base_url": D360_URL,
+            "d360_use_marketing_messages_api": True,
+            "d360_mm_fallback_to_messages": True,
+            "d360_mm_fallback_error_codes": [],
+            **overrides,
+        }
+    )
+
+
+async def pause_reason_codes(session: AsyncSession, campaign_id: int) -> list[str | None]:
+    rows = await session.scalars(
+        select(AuditLog.data).where(
+            AuditLog.entity == "campaign",
+            AuditLog.entity_id == str(campaign_id),
+            AuditLog.action == "campaign.transition",
+        )
+    )
+    return [data.get("reason_code") for data in rows if data["to"] == "paused"]
+
+
+async def assert_blocked_intact(session: AsyncSession, campaign_id: int, code: str, queued: int) -> None:
+    """Pausada, com o motivo na auditoria, e toda linha sem envio de volta à fila como estava."""
+    campaign = await campaign_status(session, campaign_id)
+    assert campaign.status is CampaignStatus.PAUSED and campaign.pause_reason
+    assert await pause_reason_codes(session, campaign_id) == [code]
+    rows = (await recipients_by_phone(session, campaign_id)).values()
+    waiting = [r for r in rows if r.status is RecipientStatus.QUEUED]
+    assert len(waiting) == queued
+    assert {(r.attempts, r.locked_at, r.next_attempt_at, r.wamid) for r in waiting} <= {
+        (0, None, NOW - timedelta(minutes=1), None)
+    }
+    assert not [r for r in rows if r.status in (RecipientStatus.UNKNOWN, RecipientStatus.SENDING)]
+
+
+@pytest.mark.parametrize(
+    ("campaign_provider", "worker_provider"),
+    [
+        pytest.param(Provider.MOCK, "d360", id="mock_com_worker_d360"),
+        pytest.param(Provider.MOCK, "meta", id="mock_com_worker_meta"),
+        pytest.param(Provider.D360, "mock", id="d360_com_worker_mock"),
+        pytest.param(Provider.META, "mock", id="meta_com_worker_mock"),
+        pytest.param(Provider.META, "d360", id="meta_com_worker_d360"),
+    ],
+)
+async def test_provider_mismatch_never_calls_the_provider(  # A, B, H
+    campaign_provider: Provider,
+    worker_provider: str,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3), provider=campaign_provider)
+    provider = named(settings, worker_provider)
+
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+
+    assert not provider.calls
+    await assert_blocked_intact(db_session, campaign.id, "provider_mismatch", queued=3)
+    assert not await db_session.scalar(select(func.count()).select_from(Message))
+    alerts = (await status_value(db_session, ALERTS))["items"]
+    assert alerts[-1]["campaign_id"] == campaign.id
+
+
+@respx.mock(assert_all_called=False)
+async def test_global_switch_to_360dialog_never_sends_a_mock_campaign(  # C
+    respx_mock: respx.MockRouter,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """O provedor real de verdade, com a rede simulada: nenhuma requisição pode sair."""
+    route = respx_mock.route(url__startswith=D360_URL).mock(return_value=httpx.Response(200, json={}))
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    real = d360_settings(settings)
+
+    async with httpx.AsyncClient() as client:
+        await drain(Sender(sessionmaker, D360Provider(real, client), real, clock=Clock()))
+
+    assert route.call_count == 0
+    await assert_blocked_intact(db_session, campaign.id, "provider_mismatch", queued=2)
+
+
+@respx.mock(assert_all_called=False)
+async def test_real_campaign_with_the_matching_provider_is_sent(
+    respx_mock: respx.MockRouter,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    phone = "5521987000001"
+    accepted = {"contacts": [{"input": phone, "wa_id": phone}], "messages": [{"id": "wamid.D360"}]}
+    route = respx_mock.post(f"{D360_URL}/marketing_messages").mock(
+        return_value=httpx.Response(200, json=accepted)
+    )
+    campaign = await make_campaign(db_session, owner, oferta, [phone], provider=Provider.D360)
+    real = d360_settings(settings)
+
+    async with httpx.AsyncClient() as client:
+        assert await drain(Sender(sessionmaker, D360Provider(real, client), real, clock=Clock())) == 1
+
+    assert route.call_count == 1
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.RUNNING
+    rows = await recipients_by_phone(db_session, campaign.id)
+    assert rows[phone].status is RecipientStatus.SENT
+    assert rows[phone].endpoint_used is SendEndpoint.MARKETING_MESSAGES
+
+
+async def test_mock_campaign_with_mock_worker_is_sent(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    provider = CountingProvider(settings)
+
+    assert await drain(Sender(sessionmaker, provider, settings, clock=Clock())) == 2
+
+    assert sum(provider.calls.values()) == 2
+    assert await pause_reason_codes(db_session, campaign.id) == []
+
+
+async def test_aligning_the_provider_and_resuming_recovers_the_campaign(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    await drain(Sender(sessionmaker, named(settings, "d360"), settings, clock=Clock()))
+
+    await transition(
+        db_session, await campaign_status(db_session, campaign.id), CampaignStatus.RUNNING, user=owner
+    )
+    await db_session.commit()
+    provider = CountingProvider(settings)
+
+    assert await drain(Sender(sessionmaker, provider, settings, clock=Clock())) == 2
+    assert len(provider.calls) == 2 and set(provider.calls.values()) == {1}
+
+
+# ---------------- custo máximo ----------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "unit_max", "note"),
+    [
+        pytest.param({}, PRICE, None, id="sem_codigos_de_fallback"),
+        pytest.param({"d360_mm_fallback_error_codes": [999001]}, SURCHARGED, "inclui", id="com_fallback"),
+        pytest.param(
+            {"d360_mm_fallback_error_codes": [999001], "d360_mm_fallback_to_messages": False},
+            PRICE,
+            None,
+            id="fallback_desligado",
+        ),
+    ],
+)
+async def test_maximum_cost_considers_the_360dialog_fallback(  # D
+    overrides: dict[str, Any],
+    unit_max: Decimal,
+    note: str | None,
+    db_session: AsyncSession,
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), provider=Provider.D360)
+
+    estimate = await campaign_service.estimate(db_session, campaign, d360_settings(settings, **overrides))
+
+    item = estimate["by_category"]["MARKETING"]
+    assert item["endpoint"] is SendEndpoint.MARKETING_MESSAGES
+    assert estimate["cost_usd_max"] == item["cost_usd_max"] == unit_max * 2
+    # O esperado continua sendo o caminho normal: o fallback só alarga o máximo.
+    assert item["unit_price_usd"] == PRICE
+    assert estimate["cost_usd_expected"] == item["cost_usd_expected"] == PRICE * 2 * Decimal("0.79")
+    assert (estimate["surcharge_note"] is None) == (note is None)
+
+
+async def test_surcharge_is_never_counted_twice(
+    db_session: AsyncSession, settings: Settings, owner: User, oferta: Template
+) -> None:
+    """Quem já sai por /messages paga +7% uma vez, mesmo com fallback configurado."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), provider=Provider.D360)
+    sandbox = d360_settings(
+        settings,
+        d360_base_url="https://waba-sandbox.360dialog.io",
+        d360_mm_fallback_error_codes=[999001],
+    )
+
+    estimate = await campaign_service.estimate(db_session, campaign, sandbox)
+
+    assert estimate["by_category"]["MARKETING"]["endpoint"] is SendEndpoint.MESSAGES
+    assert estimate["cost_usd_max"] == SURCHARGED * 2
+    assert estimate["cost_usd_expected"] == round_usd(SURCHARGED * 2 * Decimal("0.79"))
+
+
+async def test_fallback_can_make_the_limit_refuse_the_start_estimate(  # D, E
+    db_session: AsyncSession, settings: Settings, owner: User, oferta: Template
+) -> None:
+    campaign = await make_campaign(
+        db_session, owner, oferta, _phones(2), provider=Provider.D360, budget="0.13"
+    )
+
+    without = await campaign_service.estimate(db_session, campaign, d360_settings(settings))
+    with_fallback = await campaign_service.estimate(
+        db_session, campaign, d360_settings(settings, d360_mm_fallback_error_codes=[999001])
+    )
+
+    assert (without["budget_ok"], with_fallback["budget_ok"]) == (True, False)
+
+
+# ---------------- limite de custo no worker ----------------
+
+
+async def test_committed_cost_counts_what_may_be_billed(
+    db_session: AsyncSession, settings: Settings, owner: User, oferta: Template
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(13), provider=Provider.D360)
+    rows = list((await recipients_by_phone(db_session, campaign.id)).values())
+    mm = SendEndpoint.MARKETING_MESSAGES
+    states: list[tuple[RecipientStatus, SendEndpoint | None, str | None]] = [
+        (RecipientStatus.SENT, SendEndpoint.MESSAGES, "w1"),  # aceita por /messages: +7%
+        (RecipientStatus.SENT, mm, "w2"),
+        (RecipientStatus.DELIVERED, mm, "w3"),
+        (RecipientStatus.READ, mm, "w4"),
+        (RecipientStatus.FAILED, mm, "w5"),  # aceita pela API: pode ter custado
+        (RecipientStatus.SENDING, mm, None),
+        (RecipientStatus.UNKNOWN, mm, None),
+        (RecipientStatus.FAILED, mm, None),  # recusada: não custa
+        (RecipientStatus.QUEUED, None, None),
+        (RecipientStatus.DEFERRED, None, None),
+        (RecipientStatus.CANCELLED, None, None),
+        (RecipientStatus.SUPPRESSED, None, None),
+        (RecipientStatus.SKIPPED, None, None),
+    ]
+    for row, (status, endpoint, wamid) in zip(rows, states, strict=True):
+        row.status, row.endpoint_used, row.wamid = status, endpoint, wamid
+    await db_session.commit()
+
+    plain = await campaign_service.committed_cost(db_session, campaign, d360_settings(settings))
+    fallback = await campaign_service.committed_cost(
+        db_session, campaign, d360_settings(settings, d360_mm_fallback_error_codes=[999001])
+    )
+
+    assert plain == SURCHARGED + PRICE * 6
+    # Sem aceitação confirmada, 'sending' e 'unknown' podem ter ido pelo mais caro.
+    assert fallback == SURCHARGED * 3 + PRICE * 4
+
+
+async def test_limit_stops_new_sends_and_keeps_the_rows(  # E, H
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(6), budget="0.25")  # 4 × 0,0625
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    provider = CountingProvider(one_by_one)
+
+    await drain(Sender(sessionmaker, provider, one_by_one, clock=Clock()))
+
+    assert sum(provider.calls.values()) == 4  # exatamente no limite ainda passa
+    await assert_blocked_intact(db_session, campaign.id, "budget_limit_reached", queued=2)
+    assert "US$ 0.25" in str((await campaign_status(db_session, campaign.id)).pause_reason)
+    assert (await counts(sessionmaker, campaign.id)) == {"sent": 4, "queued": 2}
+
+
+async def test_crash_while_pausing_never_leaves_a_blocked_row_in_sending(  # H
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Se ficasse em 'sending', o agendador a tornaria 'unknown', mesmo sem POST nenhum."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1), budget="0.01")
+    provider = CountingProvider(settings)
+    sender = Sender(sessionmaker, provider, settings, clock=Clock())
+
+    async def dies(*_args: Any, **_kwargs: Any) -> None:
+        raise ProcessDied
+
+    monkeypatch.setattr(sender, "_pause", dies)
+    (row,) = await sender.claim()
+    with pytest.raises(ProcessDied):  # sem o run_once: uma queda real não passa pelo tratamento dele
+        await sender._process(row)
+    monkeypatch.undo()
+
+    assert not provider.calls
+    assert await counts(sessionmaker, campaign.id) == {"queued": 1}
+    await drain(sender)
+    await assert_blocked_intact(db_session, campaign.id, "budget_limit_reached", queued=1)
+
+
+async def test_campaign_without_limit_is_not_stopped(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(4))
+
+    assert await drain(Sender(sessionmaker, CountingProvider(settings), settings, clock=Clock())) == 4
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.RUNNING
+
+
+async def test_scheduled_campaign_respects_the_limit(  # F
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """O preço subiu entre o agendamento e o horário: o start aprovou, a porta recusa."""
+    campaign = await make_campaign(
+        db_session, owner, oferta, _phones(3), status=CampaignStatus.SCHEDULED, budget="0.19"
+    )
+    campaign.scheduled_at = NOW - timedelta(minutes=1)
+    await db_session.commit()
+    pricier = settings.model_copy(update={"price_marketing_usd": Decimal("0.10")})
+    provider = CountingProvider(pricier)
+
+    await Scheduler(sessionmaker, pricier, clock=Clock()).run_once()
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.RUNNING
+    await drain(Sender(sessionmaker, provider, pricier, clock=Clock()))
+
+    assert not provider.calls
+    await assert_blocked_intact(db_session, campaign.id, "budget_limit_reached", queued=3)
+
+
+async def test_resumed_campaign_respects_the_limit_until_it_is_recovered(  # G, H
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3), budget="0.10")
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    provider = CountingProvider(one_by_one)
+    sender = Sender(sessionmaker, provider, one_by_one, clock=Clock())
+    await drain(sender)
+    assert sum(provider.calls.values()) == 1
+
+    await transition(
+        db_session, await campaign_status(db_session, campaign.id), CampaignStatus.RUNNING, user=owner
+    )
+    await db_session.commit()
+    await drain(sender)
+
+    assert sum(provider.calls.values()) == 1
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 2}
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.PAUSED
+
+    # Corrigida a causa (aqui, a tabela de preços), retomar volta a enviar o que ficou na fila.
+    await transition(
+        db_session, await campaign_status(db_session, campaign.id), CampaignStatus.RUNNING, user=owner
+    )
+    await db_session.commit()
+    cheaper = one_by_one.model_copy(update={"price_marketing_usd": Decimal("0.03")})
+    await drain(Sender(sessionmaker, provider, cheaper, clock=Clock()))
+
+    assert len(provider.calls) == 3 and set(provider.calls.values()) == {1}
+
+
+async def test_blocked_campaign_can_be_cancelled_with_its_rows(  # H
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3), budget="0.01")
+    await drain(Sender(sessionmaker, CountingProvider(settings), settings, clock=Clock()))
+
+    await campaign_service.cancel(db_session, await campaign_status(db_session, campaign.id), user=owner)
+    await db_session.commit()
+
+    assert await counts(sessionmaker, campaign.id) == {"cancelled": 3}
+
+
+async def test_rejected_attempt_frees_the_limit_for_the_next_row(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Recusa comprovada não custa; a linha só volta a pesar quando for reivindicada de novo."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), budget="0.07")
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    answers = iter([rejected(130429, 429), None, None])
+    provider = CountingProvider(one_by_one, respond=lambda _req: next(answers))
+    clock = Clock()
+    sender = Sender(sessionmaker, provider, one_by_one, clock=clock, jitter=lambda: 0.0)
+
+    await drain(sender)
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 1}
+
+    clock.now = NOW + timedelta(hours=1)
+    await drain(sender)
+
+    assert sum(provider.calls.values()) == 2  # a retentativa passaria do limite
+    assert await pause_reason_codes(db_session, campaign.id) == ["budget_limit_reached"]
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 1}
+
+
+async def test_price_missing_for_a_billed_row_stops_the_send(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Sem como conferir o limite, não autoriza: a porta falha fechada, sem derrubar o laço."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), budget="10")
+    other = (await db_session.scalars(select(Template).where(Template.id != oferta.id))).first()
+    assert other is not None
+    other.category = TemplateCategory.AUTHENTICATION
+    sent = list((await recipients_by_phone(db_session, campaign.id)).values())[0]
+    sent.template_id, sent.status, sent.wamid = other.id, RecipientStatus.SENT, "w1"
+    await db_session.commit()
+    provider = CountingProvider(settings)
+
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+
+    assert not provider.calls
+    assert await pause_reason_codes(db_session, campaign.id) == ["budget_unverifiable"]
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 1}
+
+
+# ---------------- limite de custo com dois workers ----------------
+
+
+async def test_row_in_flight_in_another_worker_holds_the_budget(  # J
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """O POST do primeiro worker ainda não voltou: nada foi aceito, mas o limite já está ocupado."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3), budget="0.07")
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    in_post, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(_call: int) -> None:
+        in_post.set()
+        await release.wait()
+
+    provider = CountingProvider(one_by_one, during_post=hold)
+    first = Sender(sessionmaker, provider, one_by_one, clock=Clock())
+    second = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, one_by_one, clock=Clock())
+
+    posting = asyncio.create_task(first.run_once())
+    await asyncio.wait_for(in_post.wait(), timeout=5)
+    await asyncio.wait_for(second.run_once(), timeout=5)
+    assert sum(provider.calls.values()) == 1
+
+    release.set()
+    await asyncio.wait_for(posting, timeout=5)
+
+    assert sum(provider.calls.values()) == 1
+    await assert_blocked_intact(db_session, campaign.id, "budget_limit_reached", queued=2)
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 2}
+
+
+async def test_two_workers_at_the_gate_together_never_pass_the_limit(  # J
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """As duas linhas reivindicadas antes de qualquer porta: cada uma enxerga a outra."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), budget="0.07")
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    provider = CountingProvider(one_by_one)
+    first = Sender(sessionmaker, provider, one_by_one, clock=Clock())
+    second = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, one_by_one, clock=Clock())
+    (row_a,), (row_b,) = await first.claim(), await second.claim()
+
+    await asyncio.gather(first._process(row_a), second._process(row_b))
+
+    assert sum(provider.calls.values()) <= 1
+    await assert_blocked_intact(db_session, campaign.id, "budget_limit_reached", queued=2)
+
+
+@pytest.mark.parametrize("attempt", range(8))
+async def test_two_workers_never_authorize_more_than_the_limit(  # J, H
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    attempt: int,
+) -> None:
+    """Sessões separadas e POSTs lentos: o que saiu nunca passa do limite, e nenhuma linha se perde."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(14), budget="0.25")  # 4 × 0,0625
+    small = settings.model_copy(update={"worker_batch_size": 1 + attempt % 3})
+
+    async def slow(_call: int) -> None:
+        await asyncio.sleep(0.002)
+
+    provider = CountingProvider(small, during_post=slow)
+    first = Sender(sessionmaker, provider, small, clock=Clock())
+    second = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, small, clock=Clock())
+
+    await asyncio.gather(drain(first), drain(second))
+
+    sent = sum(provider.calls.values())
+    assert sent <= 4 and set(provider.calls.values()) <= {1}
+    states = await counts(sessionmaker, campaign.id)
+    assert (states.get("sent", 0), states["queued"], sum(states.values())) == (sent, 14 - sent, 14)
+    assert await pause_reason_codes(db_session, campaign.id) == ["budget_limit_reached"]
+
+
+# ---------------- unknown no limite de 24 horas ----------------
+
+
+async def test_unknown_counts_in_the_24h_limit_and_is_never_resent(  # I
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(8))
+    rows = list((await recipients_by_phone(db_session, campaign.id)).values())
+    for row in rows[:2]:
+        row.status = RecipientStatus.UNKNOWN
+    await db_session.commit()
+    unknown_ids = {f"r:{row.id}" for row in rows[:2]}
+    limited = settings.model_copy(update={"messaging_limit_24h": 5})
+    provider = CountingProvider(limited)
+
+    assert await drain(Sender(sessionmaker, provider, limited, clock=Clock())) == 3
+
+    assert not unknown_ids & set(provider.calls)
+    status = await status_value(db_session, MESSAGING_LIMIT)
+    assert status["blocked"] is True and status["used_last_24h"] == 5
+    assert await counts(sessionmaker, campaign.id) == {"unknown": 2, "sent": 3, "queued": 3}
+
+
+async def test_stale_row_turned_unknown_keeps_counting_in_the_limit(  # I
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    (row,) = (await recipients_by_phone(db_session, campaign.id)).values()
+    row.status, row.locked_at = RecipientStatus.SENDING, NOW - timedelta(hours=1)
+    row.updated_at = NOW - timedelta(days=3)
+    await db_session.commit()
+
+    await Scheduler(sessionmaker, settings, clock=Clock()).recover_stale(NOW)
+
+    await db_session.refresh(row)
+    assert row.status is RecipientStatus.UNKNOWN
+    assert await used_last_24h(db_session, NOW) == 1
+
+
+async def test_unknown_leaves_the_limit_after_24h(  # I
+    db_session: AsyncSession, settings: Settings, owner: User, oferta: Template
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    old, recent = list((await recipients_by_phone(db_session, campaign.id)).values())
+    old.status, old.updated_at = RecipientStatus.UNKNOWN, NOW - timedelta(hours=25)
+    recent.status, recent.updated_at = RecipientStatus.UNKNOWN, NOW - timedelta(hours=1)
+    await db_session.commit()
+
+    assert await used_last_24h(db_session, NOW) == 1
+    assert await next_slot_at(db_session, NOW) == NOW + timedelta(hours=23)
+
+
+async def test_contact_with_sent_and_unknown_counts_once(  # I
+    db_session: AsyncSession, settings: Settings, owner: User, oferta: Template
+) -> None:
+    first = await make_campaign(db_session, owner, oferta, ["5521987000001"])
+    (row,) = (await recipients_by_phone(db_session, first.id)).values()
+    row.status, row.sent_at = RecipientStatus.SENT, NOW - timedelta(hours=1)
+    second = Campaign(
+        name="Outra",
+        wa_provider=Provider.MOCK,
+        created_by=owner.id,
+        status=CampaignStatus.RUNNING,
+        template_fingerprints={},
+    )
+    db_session.add(second)
+    await db_session.flush()
+    db_session.add(
+        CampaignRecipient(
+            campaign_id=second.id,
+            contact_id=row.contact_id,
+            template_id=oferta.id,
+            status=RecipientStatus.UNKNOWN,
+        )
+    )
+    await db_session.commit()
+
+    assert await used_last_24h(db_session, NOW) == 1
+
+
+# ---------------- frequency cap: unknown e campanhas concorrentes ----------------
+
+
+async def rival_campaign(
+    session: AsyncSession, owner: User, template: Template, contact_ids: list[int | None]
+) -> Campaign:
+    """Campanha em andamento para contatos que já estão em outra (make_campaign cria contatos novos)."""
+    campaign = await make_campaign(session, owner, template, [])
+    session.add_all(
+        CampaignRecipient(
+            campaign_id=campaign.id,
+            contact_id=contact_id,
+            template_id=template.id,
+            params=OFERTA_PARAMS,
+            status=RecipientStatus.QUEUED,
+            next_attempt_at=NOW - timedelta(minutes=1),
+        )
+        for contact_id in contact_ids
+    )
+    await session.commit()
+    return campaign
+
+
+async def contact_ids(session: AsyncSession, campaign_id: int) -> list[int | None]:
+    return sorted(
+        await session.scalars(
+            select(CampaignRecipient.contact_id).where(CampaignRecipient.campaign_id == campaign_id)
+        )
+    )  # type: ignore[type-var]
+
+
+class HeldPost:
+    """Segura o primeiro POST até `release`: outro worker roda com o resultado ainda desconhecido."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, call: int) -> None:
+        if call == 1:
+            self.started.set()
+            await self.release.wait()
+
+
+def rival_workers(
+    sessionmaker: async_sessionmaker[AsyncSession], provider: CountingProvider, settings: Settings
+) -> tuple[Sender, Sender]:
+    other = create_sessionmaker(sessionmaker.kw["bind"])  # conexões independentes
+    return (
+        Sender(sessionmaker, provider, settings, clock=Clock()),
+        Sender(other, provider, settings, clock=Clock()),
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "sent_at", "updated_at", "blocked"),
+    [
+        pytest.param(RecipientStatus.SENT, timedelta(days=1), timedelta(days=1), True, id="sent-recente"),
+        pytest.param(RecipientStatus.UNKNOWN, None, timedelta(days=1), True, id="unknown-recente"),
+        pytest.param(RecipientStatus.FAILED, None, timedelta(days=1), False, id="failed-nao-aceito"),
+        pytest.param(RecipientStatus.FAILED, timedelta(days=1), timedelta(days=1), True, id="failed-aceito"),
+        pytest.param(RecipientStatus.UNKNOWN, None, timedelta(days=8), False, id="unknown-fora-da-janela"),
+        pytest.param(RecipientStatus.SENT, timedelta(days=8), timedelta(days=8), False, id="sent-fora"),
+    ],
+)
+async def test_frequency_cap_counts_what_may_have_been_sent(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    status: RecipientStatus,
+    sent_at: timedelta | None,
+    updated_at: timedelta,
+    blocked: bool,
+) -> None:
+    earlier = await make_campaign(db_session, owner, oferta, _phones(1), status=CampaignStatus.COMPLETED)
+    (before,) = (await recipients_by_phone(db_session, earlier.id)).values()
+    before.status, before.sent_at = status, NOW - sent_at if sent_at else None
+    before.updated_at = NOW - updated_at
+    await db_session.commit()
+    campaign = await rival_campaign(db_session, owner, oferta, [before.contact_id])
+
+    provider = CountingProvider(settings)
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+
+    assert sum(provider.calls.values()) == (0 if blocked else 1)
+    assert f"r:{before.id}" not in provider.calls  # a linha antiga nunca é reenviada
+    (row,) = (await recipients_by_phone(db_session, campaign.id)).values()
+    if blocked:
+        assert row.status is RecipientStatus.SKIPPED
+        assert [e["code"] for e in row.validation_errors] == ["FREQUENCY_CAP"]
+    else:
+        assert row.status is RecipientStatus.SENT
+    await db_session.refresh(before)
+    assert before.status is status
+
+
+@pytest.mark.parametrize(
+    ("first_result", "second_status", "posts"),
+    [
+        pytest.param(None, RecipientStatus.SKIPPED, 1, id="aceita"),
+        pytest.param(unknown_result(), RecipientStatus.SKIPPED, 1, id="desconhecida"),
+        pytest.param(rejected(131008), RecipientStatus.SENT, 2, id="recusada-com-prova"),
+    ],
+)
+async def test_rival_campaign_waits_for_the_post_in_flight(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    first_result: SendResult | None,
+    second_status: RecipientStatus,
+    posts: int,
+) -> None:
+    """O POST da campanha A está em andamento quando o worker da campanha B roda."""
+    first_campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    second_campaign = await rival_campaign(
+        db_session, owner, oferta, await contact_ids(db_session, first_campaign.id)
+    )
+    held = HeldPost()
+
+    def respond(_req: SendTemplateRequest) -> SendResult | None:
+        return first_result if len(provider.requests) == 1 else None
+
+    provider = CountingProvider(settings, respond=respond, during_post=held)
+    first, second = rival_workers(sessionmaker, provider, settings)
+
+    running = asyncio.create_task(first.run_once())
+    await asyncio.wait_for(held.started.wait(), timeout=5)
+    assert await asyncio.wait_for(second.run_once(), timeout=5) == 0
+    assert sum(provider.calls.values()) == 1
+    (waiting,) = (await recipients_by_phone(db_session, second_campaign.id)).values()
+    assert waiting.status is RecipientStatus.QUEUED and waiting.attempts == 0
+
+    held.release.set()
+    await running
+    await drain(second)
+
+    assert sum(provider.calls.values()) == posts
+    (row,) = (await recipients_by_phone(db_session, second_campaign.id)).values()
+    assert row.status is second_status
+
+
+async def test_same_batch_takes_one_marketing_row_per_contact(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    sender = Sender(sessionmaker, CountingProvider(settings), settings, clock=Clock())
+
+    assert [row.campaign_id for row in await sender.claim()] == [first.id]
+    assert await counts(sessionmaker, second.id) == {"queued": 1}
+
+
+async def test_held_contact_does_not_block_the_rest_of_the_queue(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """A linha retida não ocupa a vaga do lote: mesmo com lote 1, o outro contato segue."""
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    (held_contact,) = await contact_ids(db_session, first.id)
+    free = await make_campaign(db_session, owner, oferta, ["5521987000099"], status=CampaignStatus.DRAFT)
+    (free_contact,) = await contact_ids(db_session, free.id)
+    await rival_campaign(db_session, owner, oferta, [held_contact, free_contact])
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    first_worker = Sender(sessionmaker, CountingProvider(one_by_one), one_by_one, clock=Clock())
+    second_worker = Sender(sessionmaker, CountingProvider(one_by_one), one_by_one, clock=Clock())
+
+    (claimed,) = await first_worker.claim()
+    (next_row,) = await second_worker.claim()
+
+    assert claimed.campaign_id == first.id
+    async with sessionmaker() as session:
+        taken = await session.get(CampaignRecipient, next_row.id)
+    assert taken is not None and taken.contact_id == free_contact
+
+
+async def test_row_lost_in_sending_releases_the_rival_as_a_skip_never_a_post(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    sender = Sender(sessionmaker, provider, settings, clock=clock)
+    (lost,) = await sender.claim()  # a queda: a linha fica 'sending' e nenhum resultado volta
+
+    assert await sender.run_once() == 0
+    clock.now = NOW + timedelta(minutes=11)
+    assert await Scheduler(sessionmaker, settings, clock=clock).recover_stale(clock.now) == 1
+    await drain(sender)
+
+    assert not provider.calls
+    assert lost.campaign_id == first.id
+    assert await counts(sessionmaker, first.id) == {"unknown": 1}
+    assert await counts(sessionmaker, second.id) == {"skipped": 1}
+
+
+@pytest.mark.parametrize("attempt", range(8))
+async def test_two_workers_send_one_marketing_message_per_contact(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    attempt: int,
+) -> None:
+    """Sessões separadas, POSTs lentos e as duas campanhas disputando os mesmos 12 contatos."""
+    first = await make_campaign(db_session, owner, oferta, _phones(12))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    small = settings.model_copy(update={"worker_batch_size": 1 + attempt % 4})
+
+    async def slow(_call: int) -> None:
+        await asyncio.sleep(0.002)
+
+    provider = CountingProvider(small, during_post=slow)
+    await asyncio.gather(*(drain(worker) for worker in rival_workers(sessionmaker, provider, small)))
+    await drain(Sender(sessionmaker, provider, small, clock=Clock()))  # o que estava retido ao final
+
+    assert Counter(req.to for req in provider.requests) == dict.fromkeys(_phones(12), 1)
+    states = [await counts(sessionmaker, campaign.id) for campaign in (first, second)]
+    assert sum(state.get("sent", 0) for state in states) == 12
+    assert sum(state.get("skipped", 0) for state in states) == 12
+
+
+@pytest.mark.parametrize(
+    "utility_first", [True, False], ids=["utilidade-em-andamento", "marketing-em-andamento"]
+)
+async def test_frequency_hold_applies_only_between_marketing_rows(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    utility_first: bool,
+) -> None:
+    utility = (await db_session.scalars(select(Template).where(Template.name == "reativacao_cliente"))).one()
+    utility.category = TemplateCategory.UTILITY
+    first_template, second_template = (utility, oferta) if utility_first else (oferta, utility)
+    first = await make_campaign(db_session, owner, first_template, _phones(1))
+    second = await rival_campaign(db_session, owner, second_template, await contact_ids(db_session, first.id))
+    one_by_one = settings.model_copy(update={"worker_batch_size": 1})
+    sender = Sender(sessionmaker, CountingProvider(one_by_one), one_by_one, clock=Clock())
+
+    claimed = [*await sender.claim(), *await sender.claim()]  # a primeira já está em 'sending' na segunda
+
+    assert [row.campaign_id for row in claimed] == [first.id, second.id]
+
+
+async def test_frequency_hold_is_off_when_the_cap_is_off(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    no_cap = settings.model_copy(update={"marketing_frequency_cap_days": 0, "worker_batch_size": 1})
+    sender = Sender(sessionmaker, CountingProvider(no_cap), no_cap, clock=Clock())
+
+    claimed = [*await sender.claim(), *await sender.claim()]
+
+    assert [row.campaign_id for row in claimed] == [first.id, second.id]
+
+
+async def test_sending_is_not_counted_at_the_gate(
+    db_session: AsyncSession, owner: User, oferta: Template
+) -> None:
+    """Quem resolve 'sending' é a reivindicação: contar aqui faria duas linhas se bloquearem até o fim."""
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    (row,) = (await recipients_by_phone(db_session, first.id)).values()
+    row.status = RecipientStatus.SENDING
+    await db_session.commit()
+    second = await rival_campaign(db_session, owner, oferta, [row.contact_id])
+    contact = await db_session.get(Contact, row.contact_id)
+    assert contact is not None
+
+    assert await recently_marketed(db_session, second.id, [contact], NOW - timedelta(days=7)) == set()
+
+
+async def test_frequency_skip_does_not_change_the_24h_limit(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Contato em duas campanhas, resultado desconhecido na primeira: ocupa uma vaga, não duas."""
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    provider = CountingProvider(settings, respond=lambda _req: unknown_result())
+
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+
+    assert sum(provider.calls.values()) == 1
+    assert await counts(sessionmaker, second.id) == {"skipped": 1}
+    assert await used_last_24h(db_session, datetime.now(UTC)) == 1
