@@ -285,13 +285,29 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
   `campaigns.template_fingerprints` o fingerprint de cada template das linhas válidas. Se o template mudou desde
   um upload anterior e o novo arquivo não revalida TODAS as linhas válidas desse template, o upload inteiro é
   recusado (409 `template_changed`, nada gravado): reenvie o arquivo completo.
-- **Início** (`POST /campaigns/{id}/start {scheduled_at?}`): tudo ou nada, com a campanha e os templates travados
-  na transação. Exige ≥ 1 válido e, nesta ordem: categoria suportada (409 `template_category_unsupported`),
-  template ainda apto (409 `template_not_approved`), fingerprint igual ao do upload (409 `template_changed` — texto,
-  botões, categoria ou variáveis mudaram) e `budget_cap_usd ≥ cost_usd_max` (409 `budget_exceeded`). Válidos →
-  `queued` com `next_attempt_at = scheduled_at ou agora` (o banco garante: `ck_campaign_recipients_queue_has_next_attempt`);
-  campanha → `scheduled` (futuro) ou `running`. `/pause {reason}`, `/resume`, `/cancel` (queued/deferred →
-  cancelled; `sending` fica para o worker reconciliar).
+- **Versões da revisão:** `campaigns.recipients_version` sobe quando a lista efetiva muda (D27).
+  `campaigns.config_version` começa em 0 e sobe quando `rate_per_second`, `send_window_start`,
+  `send_window_end`, `budget_cap_usd` ou `button_outcomes` mudam de fato (D28), na mesma transação do `PATCH`.
+  A comparação é por valor: `PATCH` semanticamente idêntico não incrementa, e nome e descrição não contam. Nenhuma
+  das duas volta: A → B → A dá uma terceira versão. O `PATCH` usa a mesma trava do `start` antes de ler o status, então
+  não altera campanha que saiu de draft (409 `campaign_not_draft`). `config_version` protege os parâmetros
+  gravados na campanha, não as variáveis globais do `.env`.
+- **Início** (`POST /campaigns/{id}/start`), com corpo:
+
+  ```json
+  {"expected_recipients_version": 1, "expected_config_version": 0, "scheduled_at": "2026-11-01T09:00:00-03:00"}
+  ```
+
+  As duas versões são obrigatórias: inteiros não negativos, com os valores apresentados na revisão. Ausentes ou
+  inválidas → 422, sem efeito colateral. `scheduled_at` é opcional (vazio = começar agora) e precisa de fuso.
+  Tudo ou nada, com a campanha e os templates travados na transação. Nesta ordem: lista igual à revisada (409
+  `recipients_changed`), configuração igual à revisada (409 `campaign_config_changed`), horário no futuro (422
+  `scheduled_in_past`), ≥ 1 válido (422 `no_valid_recipients`), categoria suportada (409
+  `template_category_unsupported`), template ainda apto (409 `template_not_approved`), fingerprint igual ao do
+  upload (409 `template_changed` — texto, botões, categoria ou variáveis mudaram) e `budget_cap_usd ≥
+  cost_usd_max` (409 `budget_exceeded`). Válidos → `queued` com `next_attempt_at = scheduled_at ou agora` (o
+  banco garante: `ck_campaign_recipients_queue_has_next_attempt`); campanha → `scheduled` (futuro) ou `running`.
+  `/pause {reason}`, `/resume`, `/cancel` (queued/deferred → cancelled; `sending` fica para o worker reconciliar).
 - **Contrato com o B08 (worker, ainda não implementado):** imediatamente antes de cada envio, o worker deve
   repetir `campaigns.check_templates_for_send` (fingerprint + status + categoria). Se falhar, **pausa a campanha**
   (`pause_reason` com o motivo) e não envia; as linhas continuam `queued`.
