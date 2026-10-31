@@ -1215,7 +1215,8 @@ async def test_replace_with_suppressed_contact_is_blocked_and_idempotent(
     snapshot = await _snapshot(db_session, campaign_id)
     again = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
 
-    assert (first["valid"], first["skipped"]) == (0, 1) and again == first
+    assert (first["valid"], first["skipped"], first["removed"]) == (0, 1, 1)
+    assert again == {**first, "removed": 0}
     assert await _snapshot(db_session, campaign_id) == snapshot and len(snapshot) == 1
     assert await _consent(db_session) == before
     assert await _suppressions(db_session) == 1
@@ -1459,7 +1460,7 @@ async def test_upload_with_replace_removes_rows_missing_from_the_file(
 
     body = (await _upload(client, headers, campaign_id, [HUGO_ROW], replace=True)).json()
 
-    assert (body["total"], body["valid"], body["skipped"]) == (1, 1, 0)
+    assert (body["total"], body["valid"], body["skipped"], body["removed"]) == (1, 1, 0, 2)
     assert [r.id for r in await _recipients(db_session, campaign_id)] == [kept]
     estimate = (await client.get(f"/campaigns/{campaign_id}/estimate", headers=headers)).json()
     assert estimate["valid"] == 1
@@ -1584,7 +1585,8 @@ async def test_replace_with_refused_consent_is_idempotent(  # I
     snapshot = await _snapshot(db_session, campaign_id)
     again = (await _upload(client, headers, campaign_id, lines, replace=True)).json()
 
-    assert (first["valid"], first["skipped"]) == (0, 1) and again == first
+    assert (first["valid"], first["skipped"], first["removed"]) == (0, 1, 1)
+    assert again == {**first, "removed": 0}
     assert await _snapshot(db_session, campaign_id) == snapshot and len(snapshot) == 1
     contact = await _contact(db_session)
     assert contact is not None and contact.opt_in_status is OptInStatus.OPTED_IN

@@ -285,6 +285,7 @@ async def upload_recipients(
             "total": result.total,
             "valid": result.valid,
             "skipped": result.skipped,
+            "removed": result.removed,
             "by_reason": dict(result.by_reason),
             "sample_invalid": result.sample_invalid,
         }

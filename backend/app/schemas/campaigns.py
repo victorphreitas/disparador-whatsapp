@@ -189,6 +189,7 @@ class UploadOut(BaseModel):
     total: int
     valid: int
     skipped: int
+    removed: int  # linhas de uploads anteriores apagadas por replace
     by_reason: dict[str, int]
     sample_invalid: list[InvalidRow]
 
