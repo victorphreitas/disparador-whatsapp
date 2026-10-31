@@ -51,6 +51,11 @@ Detalhes do backend em [`backend/README.md`](backend/README.md).
 mão: antes de cada escrita, `scripts/e2e_db.py` confere a URL efetiva, pergunta ao servidor em qual banco a conexão
 caiu e exige o marcador gravado na criação. Na dúvida, interrompe sem escrever.
 
+Comando manual extra nesse ambiente (ex.: subir o worker) começa com `set -euo pipefail`, confere o banco com
+`python -m scripts.e2e_db check` e não usa verificação própria que dependa de `str(settings.database_url)`: o valor é
+`SecretStr` e aparece mascarado. `make e2e-up` já para na primeira verificação que falha
+(`backend/tests/unit/test_e2e_stack.py`).
+
 ## Documentação
 
 Em [`docs/`](docs/README.md): PRD (PDF), fluxograma, [modelo de dados](docs/modelo_dados.md) e o plano de construção com os prompts

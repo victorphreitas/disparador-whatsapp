@@ -340,17 +340,23 @@ make api   # Swagger: POST /templates/sync (mock) → POST /campaigns → POST /
 
 **Ciclo de envio** — transações curtas, nenhuma chamada HTTP com transação aberta:
 1. Campanhas `running` com a janela aberta (`APP_TIMEZONE`, `SEND_WINDOW_DAYS`, janela da campanha ou do .env).
-2. Limite de 24h: `MESSAGING_LIMIT_24H − contatos distintos (sent_at nas últimas 24h ou em 'sending')`. Esgotado →
+2. Limite de 24h: `MESSAGING_LIMIT_24H − contatos distintos (sent_at nas últimas 24h, 'unknown' atualizada nas
+   últimas 24h ou em 'sending')`. `unknown` conta porque o provedor pode ter aceitado. Esgotado →
    `system_status["messaging_limit"] = {blocked, limit, used_last_24h, next_available_at}`.
 3. Reivindica até `min(WORKER_BATCH_SIZE, disponível)` com `FOR UPDATE … SKIP LOCKED` sob um advisory lock
-   (vários workers não duplicam nem estouram o limite): `status='sending'`, `locked_at`, `attempts+1`.
+   (vários workers não duplicam nem estouram o limite): `status='sending'`, `locked_at`, `attempts+1`. Com
+   `MARKETING_FREQUENCY_CAP_DAYS > 0`, marketing de um contato que já tem marketing em `sending` em outra campanha
+   não é reivindicado, e cada lote leva só uma linha de marketing por contato: a linha espera na fila, sem gastar
+   tentativa nem vaga do lote, e passa pela porta quando o resultado da outra for conhecido.
 4. Espera o token bucket da campanha (`min(rate_per_second da campanha, SEND_RATE_PER_SECOND)`, sem rajada).
 5. **Porta final**, imediatamente antes de **cada** POST, numa transação curta (campanha `FOR SHARE`, linha
    `FOR UPDATE`): linha ainda `sending` (senão não envia — ex.: virou `unknown`); campanha `running` e janela
-   aberta (senão devolve à fila, ou `cancelled` se a campanha foi cancelada); supressão (variantes BR) e opt-in
-   (senão `suppressed`); frequency cap de marketing (senão `skipped` com `FREQUENCY_CAP`);
-   `check_templates_for_send` — categoria, status e fingerprint do B07.2 (divergência → pausa + alerta, sem
-   enviar). Passou: renova `locked_at`, faz commit e só então o POST, com `callback_data = "r:<id>"` e quick
+   aberta (senão devolve à fila, ou `cancelled` se a campanha foi cancelada); `campaign.wa_provider` igual ao
+   provedor do worker (senão pausa com `provider_mismatch`, sem POST); supressão (variantes BR) e opt-in
+   (senão `suppressed`); `check_templates_for_send` — categoria, status e fingerprint do B07.2 (divergência →
+   pausa + alerta, sem enviar); frequency cap de marketing, que conta `sent_at` e `unknown` (`updated_at`) de
+   outras campanhas dentro da janela, nunca `failed` sem aceite (senão `skipped` com `FREQUENCY_CAP`); custo
+   comprometido contra `budget_cap_usd` (senão pausa com `budget_limit_reached` ou `budget_unverifiable`). Passou: renova `locked_at`, faz commit e só então o POST, com `callback_data = "r:<id>"` e quick
    replies com payload `"r<id>|b<índice>"`.
 6. Resultado: aceito → `sent` + wamid/wa_id (também no contato) + `messages` (out, template, texto renderizado) +
    `last_marketing_sent_at`; desconhecido → `unknown` (nunca reenvia); RETRYABLE → backoff
@@ -380,6 +386,18 @@ Logs por envio: `send_result` com `campaign_id`, `recipient_id`, `to` mascarado 
 
 **Limites conhecidos:** um único worker no MVP (ver o aviso no topo desta seção). Supressão por erro de envio usa a origem `webhook_error` (o enum
 não tem uma origem específica para isso).
+
+**Limitações registradas na F03.4-B1:**
+- O orçamento usa estimativas da tabela do sistema (`.env`), não valores faturados pelo provedor.
+- O bloqueio é conservador: todas as linhas reivindicadas contam, então pode sobrar orçamento sem novos envios.
+- Campanha pausada por orçamento não pode ter o limite aumentado nesta versão (`PATCH` só em rascunho).
+- Linha que expira em `sending` antes do POST vira `unknown` sem ter sido enviada. A correção é obrigatória antes do
+  E2-VAL.
+- `scripts/send_test.py` chama o provedor direto, sem a porta final. Os scripts de envio manual e os controles
+  operacionais do provedor precisam de revisão antes do go-live.
+- O B10 precisa reconciliar os timestamps de `unknown` (`sent_at` e `last_marketing_sent_at`).
+- Frequency cap: quando a primeira mensagem fica `unknown`, a linha da outra campanha vira `skipped` mesmo que o
+  provedor não tenha aceitado. É a escolha segura: a linha não volta sozinha.
 
 **Aceite manual (Meta):** `WA_PROVIDER=meta`, template `hello_world` sincronizado, campanha com 2–5 números da
 lista de teste → `make worker` → cada destinatário fica `sent` com `wamid` e a mensagem chega no celular.
