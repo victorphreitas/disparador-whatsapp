@@ -1,4 +1,4 @@
-import type { WizardSnapshot, WizardState } from './wizardReducer'
+import { isUploadCurrent, STALE_UPLOAD, type WizardSnapshot, type WizardState } from './wizardReducer'
 
 const STORAGE_KEY = 'disparador.nova_campanha'
 const VERSION = 1
@@ -18,7 +18,8 @@ function toSnapshot(state: WizardState): WizardSnapshot {
     mapping,
     schedule,
     lastUpload: lastUpload && {
-      signature: null,
+      // Recarregar não pode transformar relatório vencido, ou com envio em andamento, em válido.
+      signature: isUploadCurrent(state) && !state.uploading ? null : STALE_UPLOAD,
       result: { ...lastUpload.result, sample_invalid: [] },
     },
   }

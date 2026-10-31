@@ -1228,6 +1228,8 @@ export interface components {
             valid: number;
             /** Skipped */
             skipped: number;
+            /** Removed */
+            removed: number;
             /** By Reason */
             by_reason: {
                 [key: string]: number;

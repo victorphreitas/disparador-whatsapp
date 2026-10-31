@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 
@@ -6,6 +6,7 @@ import { Providers } from '@/app/Providers'
 import { AppRoutes } from '@/app/routes'
 import { setToken } from '@/auth/tokenStore'
 
+import { RecipientPreview } from './review/RecipientPreview'
 import { initialWizardState } from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 
@@ -87,14 +88,74 @@ function renderPage() {
   )
 }
 
-function stubCampaignFlow(createResponse: () => Response = () => json(FILE_CAMPAIGN, 201)) {
+const UPLOAD = {
+  total: 4,
+  valid: 2,
+  skipped: 2,
+  removed: 3,
+  by_reason: { NO_OPT_IN: 2, SUPPRESSED: 1, PARAM_SANITIZED: 1 },
+  sample_invalid: [
+    {
+      row: 3,
+      phone: '5521997436706',
+      errors: [
+        { code: 'NO_OPT_IN', message: "opt-in inválido: '5521997436706'.", level: 'error' },
+        { code: 'SUPPRESSED', message: 'Número na lista de supressão.', level: 'error' },
+      ],
+    },
+    {
+      row: 4,
+      phone: '5521997436707',
+      errors: [{ code: 'NO_OPT_IN', message: 'Sem opt-in.', level: 'error' }],
+    },
+  ],
+}
+
+function recipientPreview(index: number) {
+  return {
+    recipient_id: index + 1,
+    status: 'draft',
+    template_id: 3,
+    template_name: 'oferta_produto',
+    language: 'pt_BR',
+    preview: { header: null, body: `Mensagem ${index}`, footer: null, buttons: ['Quero'] },
+    contact: { id: index, name: `Contato ${index}`, phone_e164: '5521997436706', attributes: {} },
+    validation_errors: [
+      { code: 'PARAM_SANITIZED', message: 'Parâmetro ajustado.', level: 'warning' },
+    ],
+  }
+}
+
+/** O RecipientPreview sozinho, para trocar o total como faz uma nova validação. */
+function Harness({ total }: { total: number }) {
+  setToken('valido')
+  return (
+    <Providers>
+      <RecipientPreview campaignId={7} total={total} />
+    </Providers>
+  )
+}
+
+function stubCampaignFlow(
+  createResponse: () => Response = () => json(FILE_CAMPAIGN, 201),
+  {
+    upload = (): Response | Promise<Response> => json(UPLOAD),
+    preview = (index: number) => json(recipientPreview(index)),
+    valid = 2,
+  } = {},
+) {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const { pathname } = new URL(String(input))
     if (pathname === '/auth/me') return json(USER)
     if (pathname === '/health') return json(HEALTH)
     if (pathname === '/campaigns' && init?.method === 'POST') return createResponse()
     if (pathname === '/campaigns/7/cancel') return json({ ...FILE_CAMPAIGN, status: 'cancelled' })
-    if (pathname === '/campaigns/7') return json(FILE_CAMPAIGN)
+    if (pathname === '/campaigns/7/recipients') return upload()
+    if (pathname === '/campaigns/7/recipients/export.csv') return new Response('linha;motivo\n')
+    if (pathname === '/campaigns/7/preview') {
+      return preview(Number(new URL(String(input)).searchParams.get('index')))
+    }
+    if (pathname === '/campaigns/7') return json({ ...FILE_CAMPAIGN, counts: { draft: valid } })
     if (pathname === '/templates') return json([TEMPLATE])
     if (pathname === '/templates/3') return json({ ...TEMPLATE, issues: [] })
     if (pathname === '/templates/3/preview') {
@@ -546,7 +607,28 @@ describe('NewCampaignPage', () => {
         expect(within(panel).getByText(limit)).toBeInTheDocument()
       }
       expect(within(panel).getByText('A decisão definitiva vem da validação da API.')).toBeInTheDocument()
-      expect(screen.getByText(/A validação dos destinatários ainda não está disponível/)).toBeInTheDocument()
+    })
+
+    it('mostra o arquivo carregado e oferece a troca, mantendo a prévia', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await fillFirstStep(user)
+
+      expect(screen.getByText('Arquivo carregado')).toBeInTheDocument()
+      expect(screen.getAllByText('Bodytech maio.csv')).not.toHaveLength(0)
+      expect(screen.queryByText('Escolha ou arraste um arquivo CSV')).not.toBeInTheDocument()
+      expect(screen.getByRole('table')).toBeInTheDocument()
+
+      const input = screen.getByLabelText('Arquivo CSV')
+      const open = vi.spyOn(input, 'click')
+      await user.click(screen.getByRole('button', { name: 'Trocar arquivo' }))
+      expect(open).toHaveBeenCalled()
+
+      await user.upload(input, new File(['telefone;nome\n5521997436706;Bia\n'], 'outro.csv'))
+
+      expect(await screen.findByText('outro.csv', { selector: 'p' })).toBeInTheDocument()
+      expect(await screen.findByText(/1 linha no total/)).toBeInTheDocument()
     })
 
     it('Voltar preserva nome e arquivo', async () => {
@@ -605,7 +687,7 @@ describe('NewCampaignPage', () => {
       expect(within(buttons).getByText('Descadastro')).toBeInTheDocument()
     })
 
-    it('não envia o arquivo: a validação é da etapa seguinte', async () => {
+    it('nada é enviado antes de confirmar a validação', async () => {
       const fetchMock = stubCampaignFlow()
       const user = userEvent.setup()
       await openMapping(user)
@@ -615,6 +697,543 @@ describe('NewCampaignPage', () => {
       const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)
       expect(paths).not.toContain('/campaigns/7/recipients')
       expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toEqual([])
+      expect(screen.getByRole('button', { name: 'Validar destinatários' })).toBeDisabled()
+    })
+  })
+
+  describe('validação', () => {
+    type User = ReturnType<typeof userEvent.setup>
+    const validateButton = () => screen.getByRole('button', { name: 'Validar destinatários' })
+    const confirmation = () => screen.getByRole('checkbox', { name: /Entendi e quero validar/ })
+    const continueButton = () => screen.getByRole('button', { name: 'Continuar para a revisão' })
+    const report = () => screen.findByRole('region', { name: 'Resultado da validação' })
+    const uploads = (fetchMock: ReturnType<typeof stubApi>) => posts(fetchMock, '/campaigns/7/recipients')
+
+    async function readyToValidate(user: User) {
+      renderPage()
+      await fillFirstStep(user)
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+      await screen.findByRole('region', { name: 'Botões' })
+    }
+
+    async function validate(user: User) {
+      await user.click(confirmation())
+      await user.click(validateButton())
+    }
+
+    it('avisa do cadastro global e exige a confirmação', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      expect(
+        screen.getByText(
+          'Validar atualiza o cadastro global de contatos, incluindo o consentimento, mesmo que a campanha nunca seja disparada.',
+        ),
+      ).toBeInTheDocument()
+      expect(validateButton()).toBeDisabled()
+
+      await user.click(confirmation())
+
+      expect(validateButton()).toBeEnabled()
+    })
+
+    it('salva os desfechos, envia com replace e mostra o resultado da API', async () => {
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      const panel = within(await report())
+      const stat = (label: string) => panel.getByText(label).closest('div')
+      expect(stat('Linhas')).toHaveTextContent('4')
+      expect(stat('Válidos')).toHaveTextContent('2')
+      expect(stat('Ignorados')).toHaveTextContent('2')
+      expect(stat('Removidos da lista anterior')).toHaveTextContent('3')
+      expect(panel.getByText(/3 linha\(s\) da validação anterior saíram/)).toBeInTheDocument()
+      expect(panel.getByText(/a soma passa do total de ignorados/)).toBeInTheDocument()
+      expect(panel.getByRole('heading', { name: /Avisos/ })).toBeInTheDocument()
+
+      const calls = fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')
+      const urls = calls.map(([input, init]) => `${init?.method} ${new URL(String(input)).pathname}`)
+      expect(urls.slice(-2)).toEqual(['PATCH /campaigns/7', 'POST /campaigns/7/recipients'])
+      const body = uploads(fetchMock)[0][1]?.body as FormData
+      expect(body.get('replace')).toBe('true')
+      expect(confirmation()).not.toBeChecked()
+    })
+
+    it('mostra todos os motivos por linha, com telefones mascarados', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      const panel = await report()
+      const row = within(panel).getByRole('cell', { name: '3' }).closest('tr') as HTMLElement
+      expect(within(row).getByText('Sem opt-in')).toBeInTheDocument()
+      expect(within(row).getByText('Número na lista de supressão.')).toBeInTheDocument()
+      expect(panel).not.toHaveTextContent('5521997436706')
+      expect(panel).toHaveTextContent('5521*****6706')
+    })
+
+    it('não guarda telefones nem o CSV na sessão', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+      await report()
+
+      const stored = JSON.stringify(loadWizard())
+      expect(stored).not.toContain('5521997436706')
+      expect(stored).not.toContain('Ana')
+    })
+
+    it('cliques repetidos enviam um único arquivo', async () => {
+      let finish: (response: Response) => void = () => undefined
+      const fetchMock = stubCampaignFlow(undefined, {
+        upload: () => new Promise<Response>((resolve) => (finish = resolve)),
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+      await user.click(confirmation())
+
+      // No mesmo ciclo do React: o botão ainda não foi desabilitado no segundo clique.
+      act(() => {
+        validateButton().click()
+        validateButton().click()
+      })
+      await waitFor(() => expect(validateButton()).toBeDisabled())
+      await waitFor(() => expect(uploads(fetchMock)).toHaveLength(1))
+
+      finish(json(UPLOAD))
+      await report()
+      expect(uploads(fetchMock)).toHaveLength(1)
+    })
+
+    it('erro recuperável preserva arquivo e mapeamento e permite repetir', async () => {
+      let attempts = 0
+      const fetchMock = stubCampaignFlow(undefined, {
+        upload: () => {
+          attempts += 1
+          return attempts === 1
+            ? json({ error: { code: 'invalid_csv', message: 'CSV ilegível.' } }, 422)
+            : json(UPLOAD)
+        },
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      expect(await screen.findByText('CSV ilegível.')).toBeInTheDocument()
+      expect(screen.getByText(/continuam aqui/)).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Resultado da validação' })).not.toBeInTheDocument()
+      expect(continueButton()).toBeDisabled()
+      expect(screen.getByRole('combobox', { name: 'Template da campanha' })).toHaveTextContent(
+        'oferta_produto',
+      )
+      expect(confirmation()).toBeChecked()
+
+      await user.click(validateButton())
+
+      await report()
+      expect(uploads(fetchMock)).toHaveLength(2)
+      expect(screen.queryByText('CSV ilegível.')).not.toBeInTheDocument()
+    })
+
+    it('queda de conexão no upload preserva os dados e explica', async () => {
+      let attempts = 0
+      const fetchMock = stubCampaignFlow(undefined, {
+        upload: () => {
+          attempts += 1
+          if (attempts === 1) throw new TypeError('Failed to fetch')
+          return json(UPLOAD)
+        },
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      expect(await screen.findByText('Não foi possível conectar à API.')).toBeInTheDocument()
+      await user.click(validateButton())
+      await report()
+      expect(uploads(fetchMock)).toHaveLength(2)
+    })
+
+    it('reenvio após correção troca o relatório e pede nova confirmação', async () => {
+      let attempts = 0
+      const fetchMock = stubCampaignFlow(undefined, {
+        upload: () => {
+          attempts += 1
+          return json(attempts === 1 ? UPLOAD : { ...UPLOAD, valid: 4, skipped: 0, by_reason: {} })
+        },
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+      await validate(user)
+      await report()
+
+      expect(validateButton()).toBeDisabled()
+      await validate(user)
+
+      await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+      const panel = within(await report())
+      await waitFor(() => expect(panel.getByText('Válidos').closest('div')).toHaveTextContent('4'))
+      expect(panel.queryByRole('button', { name: 'Baixar inválidos' })).not.toBeInTheDocument()
+      for (const call of uploads(fetchMock)) {
+        const body = call[1]?.body as FormData
+        expect(body.get('replace')).toBe('true')
+      }
+    })
+
+    it('Baixar inválidos usa o export da API, com todos os inválidos', async () => {
+      const fetchMock = stubCampaignFlow()
+      URL.createObjectURL = vi.fn(() => 'blob:x')
+      URL.revokeObjectURL = vi.fn()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+      await validate(user)
+
+      await user.click(within(await report()).getByRole('button', { name: 'Baixar inválidos' }))
+
+      await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled())
+      const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)
+      expect(paths).toContain('/campaigns/7/recipients/export.csv')
+    })
+
+    it('sem ignorados, não oferece download nem amostra', async () => {
+      stubCampaignFlow(undefined, {
+        upload: () =>
+          json({ ...UPLOAD, valid: 4, skipped: 0, by_reason: { PARAM_SANITIZED: 2 }, sample_invalid: [] }),
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      const panel = within(await report())
+      expect(panel.queryByRole('button', { name: 'Baixar inválidos' })).not.toBeInTheDocument()
+      expect(panel.queryByRole('heading', { name: 'Motivos de exclusão' })).not.toBeInTheDocument()
+      expect(panel.getByRole('heading', { name: /Avisos/ })).toBeInTheDocument()
+    })
+
+    it('campanha já iniciada recusa o upload e leva ao detalhe', async () => {
+      stubCampaignFlow(undefined, {
+        upload: () =>
+          json({ error: { code: 'campaign_not_draft', message: 'Campanha já iniciada.' } }, 409),
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      expect(await screen.findByText('Campanha já iniciada.')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Abrir a campanha' })).toHaveAttribute(
+        'href',
+        '/campanhas/7',
+      )
+      expect(continueButton()).toBeDisabled()
+    })
+
+    it('zero válidos trava o avanço e explica', async () => {
+      stubCampaignFlow(undefined, {
+        upload: () => json({ ...UPLOAD, valid: 0, skipped: 4 }),
+      })
+      const user = userEvent.setup()
+      await readyToValidate(user)
+
+      await validate(user)
+
+      await report()
+      expect(screen.getByText(/Nenhum destinatário válido/)).toBeInTheDocument()
+      expect(continueButton()).toBeDisabled()
+    })
+
+    it('mudar o mapeamento desatualiza o relatório', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+      await validate(user)
+      await report()
+      expect(continueButton()).toBeEnabled()
+
+      await chooseOption(user, 'Coluna de {{1}}', 'telefone')
+
+      expect(await screen.findByText('Relatório desatualizado')).toBeInTheDocument()
+      expect(continueButton()).toBeDisabled()
+    })
+
+    it('voltar à Tela 2 mantém o relatório', async () => {
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      await readyToValidate(user)
+      await validate(user)
+      await report()
+
+      await user.click(screen.getByRole('button', { name: 'Voltar' }))
+      await user.click(await screen.findByRole('button', { name: 'Continuar' }))
+
+      await report()
+      expect(continueButton()).toBeEnabled()
+    })
+
+    describe('concorrência', () => {
+      // Mesmo nome, tamanho e data; só o conteúdo muda.
+      const sameMetadata = (from: string, to: string) =>
+        new File([CSV.replace(from, to)], 'Bodytech maio.csv', { type: 'text/csv', lastModified: 1000 })
+      const FIRST = sameMetadata('Ana', 'Ana')
+      const SECOND = sameMetadata('Ana', 'Bia')
+
+      function deferredUploads() {
+        const pending: ((response: Response) => void)[] = []
+        const upload = () => new Promise<Response>((resolve) => pending.push(resolve))
+        return { pending, upload }
+      }
+
+      async function validateFirstFile(user: User, fetchMock: ReturnType<typeof stubApi>) {
+        renderPage()
+        await screen.findByRole('heading', { name: 'Nova campanha' })
+        await user.upload(screen.getByLabelText('Arquivo CSV'), FIRST)
+        await screen.findByText(/4 linhas no total/)
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+        await screen.findByRole('region', { name: 'Botões' })
+        await validate(user)
+        await waitFor(() => expect(uploads(fetchMock)).toHaveLength(1))
+      }
+
+      async function swapFile(user: User, file: File) {
+        await user.click(screen.getByRole('button', { name: 'Voltar' }))
+        await user.upload(await screen.findByLabelText('Arquivo CSV'), file)
+        await user.click(await screen.findByRole('button', { name: 'Continuar' }))
+        await screen.findByRole('region', { name: 'Colunas' })
+      }
+
+      it('resposta antiga não autoriza outro arquivo com os mesmos metadados', async () => {
+        const { pending, upload } = deferredUploads()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await validateFirstFile(user, fetchMock)
+
+        await swapFile(user, SECOND)
+        pending[0](json(UPLOAD))
+
+        expect(await screen.findByText('Relatório desatualizado')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+      })
+
+      it('não abre um segundo upload até a resposta antiga chegar', async () => {
+        const { pending, upload } = deferredUploads()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await validateFirstFile(user, fetchMock)
+
+        await swapFile(user, SECOND)
+        await user.click(confirmation())
+
+        expect(validateButton()).toBeDisabled()
+        expect(screen.getByText('Aguarde o fim da validação em andamento.')).toBeInTheDocument()
+        expect(uploads(fetchMock)).toHaveLength(1)
+        pending[0](json(UPLOAD))
+        await screen.findByText('Relatório desatualizado')
+      })
+
+      it('revalidar envia o arquivo atual e só essa resposta libera a Tela 3', async () => {
+        const { pending, upload } = deferredUploads()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await validateFirstFile(user, fetchMock)
+        await swapFile(user, SECOND)
+        pending[0](json(UPLOAD))
+        await screen.findByText('Relatório desatualizado')
+
+        await validate(user)
+        await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+        expect(continueButton()).toBeDisabled()
+        pending[1](json({ ...UPLOAD, valid: 4, skipped: 0 }))
+
+        await waitFor(() => expect(continueButton()).toBeEnabled())
+        expect(screen.queryByText('Relatório desatualizado')).not.toBeInTheDocument()
+        const sent = uploads(fetchMock).map((call) => {
+          const body = call[1]?.body as FormData
+          return body.get('file') as File
+        })
+        expect(sent[0]).toBe(FIRST)
+        expect(sent[1]).toBe(SECOND)
+      })
+
+      it('resposta antiga chega depois de mudar o mapeamento', async () => {
+        const { pending, upload } = deferredUploads()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await validateFirstFile(user, fetchMock)
+
+        await chooseOption(user, 'Coluna de {{1}}', 'telefone')
+        pending[0](json(UPLOAD))
+
+        expect(await screen.findByText('Relatório desatualizado')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+      })
+
+      it('upload antigo que falha depois da troca libera nova tentativa sem autorizar nada', async () => {
+        const { pending, upload } = deferredUploads()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await validateFirstFile(user, fetchMock)
+
+        await swapFile(user, SECOND)
+        pending[0](json({ error: { code: 'invalid_csv', message: 'CSV ilegível.' } }, 422))
+        await user.click(confirmation())
+
+        await waitFor(() => expect(validateButton()).toBeEnabled())
+        expect(continueButton()).toBeDisabled()
+      })
+
+      it('recarregar com relatório vencido não abre a Tela 3', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        const { unmount } = renderPage()
+        await fillFirstStep(user)
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+        await screen.findByRole('region', { name: 'Botões' })
+        await validate(user)
+        await report()
+        await chooseOption(user, 'Coluna de {{1}}', 'telefone')
+        await screen.findByText('Relatório desatualizado')
+
+        unmount()
+        renderPage()
+        await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+        expect(await screen.findByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: 'Preview por destinatário' })).not.toBeInTheDocument()
+      })
+    })
+
+    describe('Tela 3', () => {
+      async function openReview(user: User) {
+        await readyToValidate(user)
+        await validate(user)
+        await report()
+        await user.click(continueButton())
+        return screen.findByRole('region', { name: 'Preview por destinatário' })
+      }
+
+      it('navega entre destinatários e não dispara', async () => {
+        const fetchMock = stubCampaignFlow(undefined, { valid: 2 })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        expect(await region.findByText('Mensagem 0')).toBeInTheDocument()
+        expect(region.getByText('1 de 2')).toBeInTheDocument()
+        expect(region.getByText('5521*****6706')).toBeInTheDocument()
+        expect(region.getByText(/Parâmetro ajustado/)).toBeInTheDocument()
+        expect(region.getByRole('button', { name: 'Destinatário anterior' })).toBeDisabled()
+
+        await user.click(region.getByRole('button', { name: 'Próximo destinatário' }))
+
+        expect(await region.findByText('Mensagem 1')).toBeInTheDocument()
+        expect(region.getByRole('button', { name: 'Próximo destinatário' })).toBeDisabled()
+        const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)
+        expect(paths.some((path) => path.endsWith('/start'))).toBe(false)
+      })
+
+      it('mostra 5 aleatórios sem repetir', async () => {
+        stubCampaignFlow(undefined, { valid: 8 })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        await user.click(region.getByRole('button', { name: 'Ver 5 aleatórios' }))
+
+        await waitFor(() => expect(region.getAllByText(/^Mensagem \d$/)).toHaveLength(5))
+        const bodies = region.getAllByText(/^Mensagem \d$/).map((node) => node.textContent)
+        expect(new Set(bodies).size).toBe(5)
+      })
+
+      it('com poucos válidos, mostra todos', async () => {
+        stubCampaignFlow(undefined, { valid: 2 })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        await user.click(region.getByRole('button', { name: 'Ver 5 aleatórios' }))
+
+        await waitFor(() => expect(region.getAllByText(/^Mensagem \d$/)).toHaveLength(2))
+      })
+
+      it('prévia indisponível não derruba a tela', async () => {
+        stubCampaignFlow(undefined, {
+          preview: () =>
+            json({ error: { code: 'preview_unavailable', message: 'Prévia indisponível.' } }, 422),
+        })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        expect(await region.findByText('Prévia indisponível.')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Voltar' })).toBeEnabled()
+      })
+
+      it('destinatário que saiu da lista avisa em vez de quebrar', async () => {
+        stubCampaignFlow(undefined, {
+          preview: () =>
+            json({ error: { code: 'recipient_not_found', message: 'Não encontrado.' } }, 404),
+        })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        expect(await region.findByText(/não está mais na lista/)).toBeInTheDocument()
+      })
+
+      it('lista menor depois de revalidar não deixa o índice fora do intervalo', async () => {
+        stubCampaignFlow()
+        const { rerender } = render(<Harness total={3} />)
+        const user = userEvent.setup()
+        await user.click(await screen.findByRole('button', { name: 'Próximo destinatário' }))
+        await user.click(screen.getByRole('button', { name: 'Próximo destinatário' }))
+        expect(await screen.findByText('3 de 3')).toBeInTheDocument()
+
+        rerender(<Harness total={2} />)
+
+        expect(await screen.findByText('2 de 2')).toBeInTheDocument()
+        expect(await screen.findByText('Mensagem 1')).toBeInTheDocument()
+      })
+
+      it('preview fora do formato avisa em vez de quebrar', async () => {
+        stubCampaignFlow(undefined, {
+          preview: (index) => json({ ...recipientPreview(index), preview: { body: 1 } }),
+        })
+        const user = userEvent.setup()
+        const region = within(await openReview(user))
+
+        expect(await region.findByText(/Não foi possível exibir a prévia/)).toBeInTheDocument()
+      })
+
+      it('retomar depois de recarregar abre a revisão e, ao voltar, pede o arquivo', async () => {
+        saveWizard({
+          ...initialWizardState(),
+          campaignId: 7,
+          lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
+        })
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        renderPage()
+
+        await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+        expect(await screen.findByText('Mensagem 0')).toBeInTheDocument()
+
+        await user.click(screen.getByRole('button', { name: 'Voltar' }))
+
+        expect(await screen.findByText('Escolha o arquivo de novo')).toBeInTheDocument()
+        const panel = within(await report())
+        expect(panel.getByText(/não ficam salvos neste navegador/)).toBeInTheDocument()
+        expect(continueButton()).toBeEnabled()
+      })
     })
   })
 })

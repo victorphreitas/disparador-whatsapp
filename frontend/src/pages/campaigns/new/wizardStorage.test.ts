@@ -1,12 +1,13 @@
 import type { UploadResult } from '@/api/campaigns'
 
-import { initialWizardState, type WizardState } from './wizardReducer'
+import { initialWizardState, STALE_UPLOAD, type WizardState } from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 
 const RESULT: UploadResult = {
   total: 2,
   valid: 1,
   skipped: 1,
+  removed: 0,
   by_reason: { NO_OPT_IN: 1 },
   sample_invalid: [{ row: 2, phone: '21999998888', errors: [] }],
 }
@@ -44,10 +45,21 @@ describe('wizardStorage', () => {
     expect(raw).not.toContain('21988887777')
     expect(raw).not.toContain('21999998888')
     expect(raw).not.toContain('lista.csv')
-    expect(loadWizard()?.lastUpload).toEqual({
-      signature: null,
-      result: { ...RESULT, sample_invalid: [] },
-    })
+    expect(loadWizard()?.lastUpload?.result).toEqual({ ...RESULT, sample_invalid: [] })
+  })
+
+  it('relatório válido volta sem assinatura; vencido ou com envio em andamento volta vencido', () => {
+    const lastUpload = { signature: 'x', result: RESULT }
+    const current = { ...state({ lastUpload: { ...lastUpload, signature: null } }) }
+
+    saveWizard(current)
+    expect(loadWizard()?.lastUpload?.signature).toBeNull()
+
+    saveWizard({ ...current, uploading: true })
+    expect(loadWizard()?.lastUpload?.signature).toBe(STALE_UPLOAD)
+
+    saveWizard(state({ lastUpload }))
+    expect(loadWizard()?.lastUpload?.signature).toBe(STALE_UPLOAD)
   })
 
   it('ignora conteúdo corrompido ou de outra versão', () => {

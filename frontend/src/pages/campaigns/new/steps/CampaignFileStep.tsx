@@ -188,7 +188,7 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
                   </AlertDescription>
                 </Alert>
               )}
-              <CsvDropzone onFile={handleFile} />
+              <CsvDropzone onFile={handleFile} selectedName={csv?.file.name ?? null} />
               {fileMissing && (
                 <p role="alert" className="text-sm text-destructive">
                   Escolha o arquivo CSV para continuar.

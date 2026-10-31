@@ -1,4 +1,4 @@
-import { ArrowLeft, CircleAlert } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CircleAlert } from 'lucide-react'
 import { type Dispatch, useEffect, useMemo } from 'react'
 
 import { useCampaign } from '@/api/campaigns'
@@ -6,7 +6,6 @@ import { useApprovedTemplates, useTemplateDetails } from '@/api/templates'
 import { ListError, ListSkeleton } from '@/components/ListStates'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import type { CsvContents } from '@/lib/csv'
 
 import { ButtonsSection } from '../mapping/ButtonsSection'
 import { ColumnsSection } from '../mapping/ColumnsSection'
@@ -25,7 +24,15 @@ import {
   selectableTemplates,
   syncMapping,
 } from '../templateMapping'
-import type { WizardAction, WizardState } from '../wizardReducer'
+import { ValidationPanel } from '../validation/ValidationPanel'
+import { ValidationReport } from '../validation/ValidationReport'
+import {
+  canEnterStep,
+  isUploadCurrent,
+  type WizardAction,
+  type WizardCsv,
+  type WizardState,
+} from '../wizardReducer'
 
 interface StepProps {
   state: WizardState
@@ -34,10 +41,15 @@ interface StepProps {
 
 function MappingForm({
   csv,
+  campaignId,
   state,
   dispatch,
   templates,
-}: StepProps & { csv: CsvContents; templates: Parameters<typeof resolveFileTemplates>[2] }) {
+}: StepProps & {
+  csv: WizardCsv
+  campaignId: number
+  templates: Parameters<typeof resolveFileTemplates>[2]
+}) {
   const { mapping } = state
   const update = (changes: Partial<WizardState['mapping']>) =>
     dispatch({ type: 'UPDATE_MAPPING', mapping: changes })
@@ -92,15 +104,18 @@ function MappingForm({
             onChange={(outcomes) => update({ outcomes })}
           />
         )}
+        <ValidationPanel
+          campaignId={campaignId}
+          state={state}
+          csv={csv}
+          blocked={gaps.length > 0}
+          dispatch={dispatch}
+        />
       </div>
 
       <aside className="space-y-4 lg:sticky lg:top-4">
         <LivePreview input={firstRowPreview(csv, mapping, templates)} />
         <OptInSample csv={csv} column={mapping.optIn} />
-        <p className="text-sm text-muted-foreground">
-          A validação dos destinatários ainda não está disponível nesta tela. Nada foi enviado nem
-          gravado no cadastro de contatos.
-        </p>
         {gaps.length > 0 && (
           <Alert>
             <CircleAlert aria-hidden />
@@ -119,6 +134,18 @@ function MappingForm({
   )
 }
 
+/** Por que a Tela 3 ainda não abre. */
+function continueBlock(state: WizardState): string | null {
+  const { lastUpload, uploading } = state
+  if (uploading) return 'Aguarde o fim da validação em andamento.'
+  if (!lastUpload) return 'Valide os destinatários para continuar.'
+  if (!isUploadCurrent(state)) return 'Valide de novo para continuar.'
+  if (lastUpload.result.valid === 0) {
+    return 'Nenhum destinatário válido: corrija o arquivo ou o mapeamento e valide de novo.'
+  }
+  return null
+}
+
 export function MappingStep({ state, dispatch }: StepProps) {
   const campaign = useCampaign(state.campaignId)
   const approved = useApprovedTemplates(campaign.data?.wa_provider)
@@ -129,6 +156,8 @@ export function MappingStep({ state, dispatch }: StepProps) {
   )
   const failure = campaign.error ?? approved.error
   const loading = campaign.isPending || approved.isPending || details.isPending
+  const { campaignId, csv, lastUpload } = state
+  const blockReason = continueBlock(state)
 
   return (
     <section aria-label="Mapeamento e validação" className="space-y-4">
@@ -142,8 +171,38 @@ export function MappingStep({ state, dispatch }: StepProps) {
         />
       )}
       {!failure && loading && <ListSkeleton />}
-      {!failure && !loading && state.csv && (
-        <MappingForm csv={state.csv} state={state} dispatch={dispatch} templates={templates} />
+      {!csv && (
+        <Alert>
+          <CircleAlert aria-hidden />
+          <AlertTitle>Escolha o arquivo de novo</AlertTitle>
+          <AlertDescription>
+            <p>O arquivo não fica salvo. Para mudar o mapeamento, escolha-o na primeira etapa.</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => dispatch({ type: 'GO_TO', step: 1 })}
+            >
+              Escolher arquivo
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {!failure && !loading && csv && campaignId !== null && (
+        <MappingForm
+          csv={csv}
+          campaignId={campaignId}
+          state={state}
+          dispatch={dispatch}
+          templates={templates}
+        />
+      )}
+      {lastUpload && campaignId !== null && (
+        <ValidationReport
+          campaignId={campaignId}
+          result={lastUpload.result}
+          stale={!isUploadCurrent(state)}
+        />
       )}
       {details.isError && (
         <Alert variant="destructive">
@@ -153,10 +212,22 @@ export function MappingStep({ state, dispatch }: StepProps) {
           </AlertDescription>
         </Alert>
       )}
-      <Button variant="outline" onClick={() => dispatch({ type: 'GO_TO', step: 1 })}>
-        <ArrowLeft aria-hidden />
-        Voltar
-      </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button variant="outline" onClick={() => dispatch({ type: 'GO_TO', step: 1 })}>
+          <ArrowLeft aria-hidden />
+          Voltar
+        </Button>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {blockReason && <p className="text-sm text-muted-foreground">{blockReason}</p>}
+          <Button
+            disabled={!canEnterStep(state, 3)}
+            onClick={() => dispatch({ type: 'GO_TO', step: 3 })}
+          >
+            Continuar para a revisão
+            <ArrowRight aria-hidden />
+          </Button>
+        </div>
+      </div>
     </section>
   )
 }

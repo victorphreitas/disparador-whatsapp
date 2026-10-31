@@ -63,7 +63,7 @@ export function NewCampaignPage() {
               />
             )}
             {state.step === 2 && <MappingStep state={state} dispatch={dispatch} />}
-            {state.step === 3 && <ReviewStep />}
+            {state.step === 3 && <ReviewStep state={state} dispatch={dispatch} />}
           </div>
         )}
       </div>
