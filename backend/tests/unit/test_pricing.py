@@ -4,7 +4,14 @@ import pytest
 
 from app.models.enums import Provider, SendEndpoint, TemplateCategory
 from app.services.messaging_limit import days_needed
-from app.services.pricing import SERVICE, UnsupportedPricingCategory, expected_endpoint, price_for, to_brl
+from app.services.pricing import (
+    SERVICE,
+    UnsupportedPricingCategory,
+    expected_endpoint,
+    format_usd_ptbr,
+    price_for,
+    to_brl,
+)
 from tests.helpers import build_settings
 
 SETTINGS = build_settings(
@@ -88,3 +95,17 @@ def test_expected_endpoint_mirrors_providers() -> None:
 )
 def test_days_needed(valid: int, available: int, limit: int, days: int) -> None:
     assert days_needed(valid, available, limit) == days
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0.125000", "US$ 0,125"),
+        ("0.01", "US$ 0,01"),
+        ("50", "US$ 50,00"),
+        ("1234.5", "US$ 1.234,50"),
+        ("0.00005", "US$ 0,0001"),
+    ],
+)
+def test_format_usd_ptbr_matches_the_screen(value: str, expected: str) -> None:
+    assert format_usd_ptbr(Decimal(value)) == expected

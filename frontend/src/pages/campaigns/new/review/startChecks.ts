@@ -26,16 +26,30 @@ export interface ScheduleCheck {
   message?: string
 }
 
-/** O instante vem do offset explícito: comparar não depende do fuso do navegador. */
-export function checkSchedule(schedule: Schedule, now: Date = new Date()): ScheduleCheck {
+/**
+ * O instante vem do offset explícito: comparar não depende do fuso do navegador. `refused` é o que a API
+ * deu por vencido: se este relógio está atrasado, só um horário depois dele tem chance de ser aceito.
+ */
+export function checkSchedule(
+  schedule: Schedule,
+  now: Date = new Date(),
+  refused: string | null = null,
+): ScheduleCheck {
   if (schedule.mode === 'now') return {}
   if (!schedule.localDateTime) return { message: 'Escolha a data e a hora do início.' }
   const { iso, issue } = saoPauloLocalToIso(schedule.localDateTime)
   if (!iso) return { message: LOCAL_TIME_ISSUES[issue] }
-  if (Date.parse(iso) <= now.getTime()) {
+  const refusedIso = refused ? saoPauloLocalToIso(refused).iso : undefined
+  const earliest = Math.max(now.getTime(), refusedIso ? Date.parse(refusedIso) : 0)
+  if (Date.parse(iso) <= earliest) {
     return { message: 'Esse horário já passou. Escolha um horário futuro.' }
   }
   return { scheduledAt: iso }
+}
+
+/** O horário escolhido, conferido com o relógio local e com a última recusa da API. */
+export function currentSchedule({ schedule, refusedSchedule }: WizardState): ScheduleCheck {
+  return checkSchedule(schedule, new Date(), refusedSchedule)
 }
 
 /** Compara os relógios de São Paulo: início inclusivo e fim exclusivo, como o worker (D33). */

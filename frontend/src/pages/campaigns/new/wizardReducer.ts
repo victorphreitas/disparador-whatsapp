@@ -88,6 +88,8 @@ export interface WizardState {
   server: ServerCampaign | null
   notice: Recovery | null
   scheduleError: string | null
+  /** Último horário que a API deu por vencido: o relógio dela vale mais que o desta máquina. */
+  refusedSchedule: string | null
   startGuard: StartGuard
   /** A API recusou por a campanha não ser mais rascunho. */
   interrupted: boolean
@@ -104,6 +106,7 @@ export type WizardSnapshot = Pick<
   | 'mapping'
   | 'lastUpload'
   | 'schedule'
+  | 'refusedSchedule'
   | 'reviewedRecipientsVersion'
   | 'reviewedConfigVersion'
 >
@@ -162,6 +165,7 @@ export function initialWizardState(): WizardState {
     server: null,
     notice: null,
     scheduleError: null,
+    refusedSchedule: null,
     startGuard: 'ready',
     interrupted: false,
   }
@@ -296,7 +300,12 @@ function recover(state: WizardState, recovery: Recovery): WizardState {
     case 'budget':
       return { ...next, step: 1 }
     case 'schedule':
-      return { ...state, scheduleError: recovery.message }
+      return {
+        ...state,
+        scheduleError: recovery.message,
+        refusedSchedule:
+          state.schedule.mode === 'scheduled' ? state.schedule.localDateTime : state.refusedSchedule,
+      }
     case 'stop':
       return { ...next, interrupted: true }
     case 'verify_start':

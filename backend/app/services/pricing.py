@@ -3,7 +3,7 @@
 Esperado e máximo são cálculos pela tabela, não a fatura: o sistema não conhece a cobrança do provedor.
 """
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.core.config import Settings
 from app.models.enums import Provider, SendEndpoint, TemplateCategory
@@ -87,3 +87,9 @@ def to_brl(usd: Decimal, settings: Settings) -> Decimal:
 
 def round_usd(value: Decimal) -> Decimal:
     return value.quantize(USD_QUANT)
+
+
+def format_usd_ptbr(value: Decimal) -> str:
+    """Para textos ao usuário: mesmo formato do `formatUSD` da tela (2 a 4 casas, vírgula decimal)."""
+    integer, decimals = f"{value.quantize(Decimal('0.0001'), ROUND_HALF_UP):,f}".split(".")
+    return f"US$ {integer.replace(',', '.')},{decimals.rstrip('0').ljust(2, '0')}"

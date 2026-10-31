@@ -19,6 +19,7 @@ from app.services.messaging_limit import days_needed, used_last_24h
 from app.services.pricing import (
     UnsupportedPricingCategory,
     expected_endpoint,
+    format_usd_ptbr,
     price_for,
     round_usd,
     to_brl,
@@ -348,11 +349,12 @@ async def start(
     check_templates_for_send(campaign, templates)
 
     cost = await estimate(session, campaign, settings)
-    if not cost["budget_ok"]:
+    cap = campaign.budget_cap_usd
+    if not cost["budget_ok"] and cap is not None:
         raise AppError(
             "budget_exceeded",
-            f"O custo máximo estimado (US$ {cost['cost_usd_max']}) passa do teto da campanha "
-            f"(US$ {campaign.budget_cap_usd}).",
+            f"O custo máximo estimado ({format_usd_ptbr(cost['cost_usd_max'])}) passa do teto da campanha "
+            f"({format_usd_ptbr(cap)}).",
             status_code=409,
             details={
                 "cost_usd_max": str(cost["cost_usd_max"]),

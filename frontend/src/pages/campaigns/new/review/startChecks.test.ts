@@ -44,6 +44,17 @@ describe('checkSchedule', () => {
     },
   )
 
+  it('o que a API recusou continua vencido, mesmo com o relógio local atrasado', () => {
+    const refused = '2026-11-01T09:30'
+
+    expect(checkSchedule(scheduled(refused), NOW, refused).message).toMatch('já passou')
+    expect(checkSchedule(scheduled('2026-11-01T09:29'), NOW, refused).message).toMatch('já passou')
+    expect(checkSchedule(scheduled('2026-11-01T09:31'), NOW, refused).scheduledAt).toBe(
+      '2026-11-01T09:31:00-03:00',
+    )
+    expect(checkSchedule({ mode: 'now' }, NOW, refused)).toEqual({})
+  })
+
   it('sem data pede a data', () => {
     expect(checkSchedule(scheduled(''), NOW).message).toMatch('Escolha a data')
   })

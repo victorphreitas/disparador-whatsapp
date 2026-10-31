@@ -21,6 +21,7 @@ function toSnapshot(state: WizardState): WizardSnapshot {
     baseConfigVersion: state.baseConfigVersion,
     mapping,
     schedule,
+    refusedSchedule: state.refusedSchedule,
     // Sozinha não autoriza nada: quem libera é o relatório. Serve para explicar a divergência ao voltar.
     reviewedRecipientsVersion: state.reviewedRecipientsVersion,
     reviewedConfigVersion: state.reviewedConfigVersion,
@@ -47,6 +48,7 @@ function fromStorage(snapshot: WizardSnapshot): WizardSnapshot {
     reviewedConfigVersion: versionOrNull(snapshot.reviewedConfigVersion),
     baseConfigVersion: versionOrNull(snapshot.baseConfigVersion),
     savedOutcomes: isOutcomes(snapshot.savedOutcomes) ? snapshot.savedOutcomes : null,
+    refusedSchedule: typeof snapshot.refusedSchedule === 'string' ? snapshot.refusedSchedule : null,
     lastUpload:
       snapshot.lastUpload && reviewedRecipientsVersion === null
         ? { ...snapshot.lastUpload, signature: STALE_UPLOAD }

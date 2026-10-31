@@ -18,7 +18,7 @@ import { CostSummary } from '../review/CostSummary'
 import { RecipientPreview } from '../review/RecipientPreview'
 import { ScheduleField } from '../review/ScheduleField'
 import { StartDialog } from '../review/StartDialog'
-import { checkSchedule, startBlockReason, templateNames } from '../review/startChecks'
+import { currentSchedule, startBlockReason, templateNames } from '../review/startChecks'
 import { useStartFlow } from '../review/useStartFlow'
 import type { WizardAction, WizardState } from '../wizardReducer'
 
@@ -44,7 +44,7 @@ export function ReviewStep({
   const [discarding, setDiscarding] = useState(false)
   const reviewButton = useRef<HTMLButtonElement>(null)
 
-  const schedule = checkSchedule(state.schedule)
+  const schedule = currentSchedule(state)
   const reason = startBlockReason(state, estimate, schedule)
   const flow = useStartFlow({
     state,

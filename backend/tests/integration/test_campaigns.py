@@ -604,6 +604,10 @@ async def test_start_blocked_by_budget(
     await _upload(client, headers, campaign_id, [VALID_ROW])
     response = await _start(client, headers, campaign_id)
     assert response.status_code == 409 and response.json()["error"]["code"] == "budget_exceeded"
+    error = response.json()["error"]
+    assert error["message"] == ("O custo máximo estimado (US$ 0,0625) passa do teto da campanha (US$ 0,05).")
+    assert Decimal(error["details"]["cost_usd_max"]) == Decimal("0.0625")
+    assert Decimal(error["details"]["budget_cap_usd"]) == Decimal("0.05")
 
 
 async def test_start_now_queues_valid_rows_and_locks_the_draft(

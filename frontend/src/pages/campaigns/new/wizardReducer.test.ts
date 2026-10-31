@@ -318,6 +318,7 @@ describe('restaurar e recomeçar', () => {
     baseConfigVersion: 0,
     mapping: initialWizardState().mapping,
     schedule: { mode: 'now' },
+    refusedSchedule: null,
     reviewedRecipientsVersion: 1,
     reviewedConfigVersion: null,
   } as const
@@ -639,6 +640,7 @@ describe('restaurar compara com o servidor', () => {
     baseConfigVersion: 0,
     mapping: initialWizardState().mapping,
     schedule: { mode: 'now' },
+    refusedSchedule: null,
     lastUpload: { signature: null, result: RESULT },
     reviewedRecipientsVersion: 1,
     reviewedConfigVersion: 0,
@@ -742,6 +744,22 @@ describe('recusas do backend', () => {
 
     expect(state.step).toBe(1)
     expect(isUploadCurrent(state)).toBe(true)
+  })
+
+  it('schedule lembra o horário recusado mesmo depois de ele mudar', () => {
+    const at = { mode: 'scheduled', localDateTime: '2030-07-01T09:00' } as const
+    const refused = run(
+      [{ type: 'SET_SCHEDULE', schedule: at }, recovery('schedule')],
+      approvedState(),
+    )
+    expect(refused.refusedSchedule).toBe('2030-07-01T09:00')
+
+    const changed = run(
+      [{ type: 'SET_SCHEDULE', schedule: { ...at, localDateTime: '2030-07-01T09:05' } }],
+      refused,
+    )
+    expect(changed.scheduleError).toBeNull()
+    expect(changed.refusedSchedule).toBe('2030-07-01T09:00')
   })
 
   it('schedule guarda o erro até o horário mudar', () => {

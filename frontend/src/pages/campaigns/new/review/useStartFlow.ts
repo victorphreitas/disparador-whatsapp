@@ -6,7 +6,7 @@ import { type Campaign, fetchCampaignNow, useStartCampaign } from '@/api/campaig
 import { toServerCampaign } from '../campaignDetails'
 import { useStartRecovery } from '../useStartRecovery'
 import type { WizardAction, WizardState } from '../wizardReducer'
-import { checkSchedule } from './startChecks'
+import { currentSchedule } from './startChecks'
 
 type Check = 'checking' | 'done' | 'failed'
 
@@ -55,7 +55,7 @@ export function useStartFlow({
     if (campaignId === null || reviewedRecipientsVersion === null) return
     if (reviewedConfigVersion === null) return
     // O relógio andou desde que o diálogo abriu: a API recusaria, e a mensagem certa fica no campo.
-    const schedule = checkSchedule(state.schedule)
+    const schedule = currentSchedule(state)
     if (schedule.message) {
       setOpen(false)
       dispatch({

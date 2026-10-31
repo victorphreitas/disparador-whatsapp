@@ -34,7 +34,7 @@ export function ConfigValues({
     <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
       <div>
         <dt className="text-xs text-muted-foreground">Ritmo</dt>
-        <dd>{ratePerSecond ? `${ratePerSecond} msg/s` : SYSTEM_DEFAULT}</dd>
+        <dd>{ratePerSecond ? `${ratePerSecond.replace('.', ',')} msg/s` : SYSTEM_DEFAULT}</dd>
       </div>
       <div>
         <dt className="text-xs text-muted-foreground">Janela de envio</dt>

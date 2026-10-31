@@ -1,4 +1,4 @@
-import { type Dispatch, useId } from 'react'
+import { type Dispatch, useEffect, useId, useRef } from 'react'
 
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -6,7 +6,7 @@ import { formatDateTime } from '@/lib/format'
 import { nowInSaoPaulo } from '@/lib/timezone'
 
 import type { WizardAction, WizardState } from '../wizardReducer'
-import { checkSchedule, isOutsideWindow } from './startChecks'
+import { currentSchedule, isOutsideWindow } from './startChecks'
 
 export const NOT_INSTANT =
   'Iniciar não envia tudo de uma vez: as mensagens saem aos poucos, no ritmo configurado, respeitando a janela de envio e o limite de 24 horas.'
@@ -41,9 +41,15 @@ export function ScheduleField({
   const id = useId()
   const { schedule, scheduleError } = state
   const scheduled = schedule.mode === 'scheduled'
-  const check = checkSchedule(schedule)
+  const check = currentSchedule(state)
   const typedError = scheduled && schedule.localDateTime ? check.message : undefined
   const error = scheduleError ?? typedError ?? null
+
+  // O botão de revisar fica bloqueado: sem isto, o foco de quem usa teclado se perderia ao fechar o diálogo.
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (scheduleError) input.current?.focus()
+  }, [scheduleError])
 
   const setMode = (mode: 'now' | 'scheduled') =>
     dispatch({
@@ -81,6 +87,7 @@ export function ScheduleField({
         <div className="space-y-1 sm:max-w-xs">
           <Label htmlFor={`${id}-at`}>Data e hora em São Paulo</Label>
           <Input
+            ref={input}
             id={`${id}-at`}
             type="datetime-local"
             min={nowInSaoPaulo()}

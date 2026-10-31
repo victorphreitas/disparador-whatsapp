@@ -33,6 +33,18 @@ describe('wizardStorage', () => {
     })
   })
 
+  it('a recusa do horário sobrevive à recarga; valor inválido vale como nenhuma', () => {
+    saveWizard(state({ refusedSchedule: '2026-11-01T09:00' }))
+    expect(loadWizard()?.refusedSchedule).toBe('2026-11-01T09:00')
+
+    const { campaignId } = state()
+    sessionStorage.setItem(
+      'disparador.nova_campanha',
+      JSON.stringify({ version: 2, snapshot: { campaignId, refusedSchedule: 123 } }),
+    )
+    expect(loadWizard()?.refusedSchedule).toBeNull()
+  })
+
   it('nunca grava o CSV nem as linhas inválidas', () => {
     const csv = {
       file: new File(['21988887777;Ana'], 'lista.csv'),

@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { Providers } from '@/app/Providers'
 import { AppRoutes } from '@/app/routes'
 import { setToken } from '@/auth/tokenStore'
+import { formatUSD } from '@/lib/format'
 
 import { RecipientPreview } from './review/RecipientPreview'
 import { initialWizardState, STALE_UPLOAD } from './wizardReducer'
@@ -1424,7 +1425,7 @@ describe('NewCampaignPage', () => {
 
           expect(await screen.findByText('A configuração mudou depois da sua revisão')).toBeInTheDocument()
           const panel = within(screen.getByRole('region', { name: 'Configuração de envio' }))
-          expect(panel.getByText('7.5 msg/s')).toBeInTheDocument()
+          expect(panel.getByText('7,5 msg/s')).toBeInTheDocument()
           expect(panel.getByText('10:00 às 18:00')).toBeInTheDocument()
           expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
           expect(stored()?.reviewedConfigVersion).toBe(0)
@@ -2497,6 +2498,193 @@ describe('NewCampaignPage', () => {
 
             pick('2030-07-01T09:05')
             await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+          })
+
+          describe('horário recusado pela API', () => {
+            const MESSAGE = 'Recusa: scheduled_in_past.'
+            const schedulingButton = () => reviewButton('Revisar e agendar')
+
+            /** O relógio da máquina pode estar atrasado: para ele, 09:00 ainda é futuro. */
+            async function refused(user: User) {
+              const start = vi.fn(async () => refusal('scheduled_in_past', 422))
+              const stub = stubServer({ start })
+              await approved(user)
+              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              pick('2030-07-01T09:00')
+              await waitFor(async () => expect(await schedulingButton()).toBeEnabled())
+              await user.click(await schedulingButton())
+              const dialog = within(await screen.findByRole('dialog'))
+              await typeName(user, dialog)
+              const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+              await waitFor(() => expect(confirm).toBeEnabled())
+              await user.click(confirm)
+              expect(await screen.findByRole('alert')).toHaveTextContent(MESSAGE)
+              await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+              return { ...stub, start }
+            }
+
+            it('preserva os dados, exige corrigir e não repete o start', async () => {
+              const user = userEvent.setup()
+              const { fetchMock } = await refused(user)
+
+              expect(screen.getByRole('region', { name: 'Início da campanha' })).toBeInTheDocument()
+              expect(scheduleInput()).toHaveValue('2030-07-01T09:00')
+              expect(scheduleInput()).toHaveAttribute('aria-invalid', 'true')
+              expect(scheduleInput()).toHaveFocus()
+              expect(stored()?.reviewedConfigVersion).not.toBeNull()
+              expect(await schedulingButton()).toBeDisabled()
+              expect(starts(fetchMock)).toHaveLength(1)
+            })
+
+            it('horário igual ou anterior ao recusado continua bloqueado', async () => {
+              const user = userEvent.setup()
+              const { fetchMock } = await refused(user)
+
+              for (const value of ['2030-07-01T09:05', '2030-07-01T09:00', '2030-07-01T08:59']) {
+                pick(value)
+                if (value === '2030-07-01T09:05') {
+                  await waitFor(async () => expect(await schedulingButton()).toBeEnabled())
+                  continue
+                }
+                expect(await screen.findByRole('alert')).toHaveTextContent('já passou')
+                expect(await schedulingButton()).toBeDisabled()
+              }
+              expect(starts(fetchMock)).toHaveLength(1)
+            })
+
+            it('horário válido libera nova confirmação, com novo clique e nome digitado', async () => {
+              const user = userEvent.setup()
+              const { fetchMock, start, server } = await refused(user)
+              start.mockImplementation(async () => {
+                server.current = {
+                  ...server.current,
+                  status: 'scheduled',
+                  scheduled_at: '2030-07-01T12:05:00+00:00',
+                }
+                return json(server.current)
+              })
+
+              pick('2030-07-01T09:05')
+              await waitFor(async () => expect(await schedulingButton()).toBeEnabled())
+              expect(starts(fetchMock)).toHaveLength(1)
+
+              await user.click(await schedulingButton())
+              const dialog = within(await screen.findByRole('dialog'))
+              const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+              expect(confirm).toBeDisabled()
+              await typeName(user, dialog)
+              await waitFor(() => expect(confirm).toBeEnabled())
+              await user.click(confirm)
+
+              await waitFor(() => expect(starts(fetchMock)).toHaveLength(2))
+              expect(JSON.parse(String(starts(fetchMock)[1][1]?.body))).toMatchObject({
+                scheduled_at: '2030-07-01T09:05:00-03:00',
+              })
+            })
+
+            it('trocar para Enviar agora também é uma correção válida', async () => {
+              const user = userEvent.setup()
+              await refused(user)
+
+              await user.click(screen.getByRole('radio', { name: 'Enviar agora' }))
+
+              await waitFor(async () => expect(await reviewButton()).toBeEnabled())
+            })
+
+            it('recarregar não esquece a recusa', async () => {
+              const user = userEvent.setup()
+              const { fetchMock } = await refused(user)
+
+              await reload(user)
+
+              expect(scheduleInput()).toHaveValue('2030-07-01T09:00')
+              expect(await screen.findByRole('alert')).toHaveTextContent('já passou')
+              expect(await schedulingButton()).toBeDisabled()
+              expect(starts(fetchMock)).toHaveLength(1)
+            })
+          })
+
+          describe('aviso de sobretaxa', () => {
+            const NOTE = 'Texto da API: +7% de sobretaxa neste envio.'
+            const region = () => screen.findByRole('region', { name: 'Estimativa de custo' })
+
+            it('mostra o texto da API, sem acrescentar cálculo', async () => {
+              stubServer({ estimate: () => json({ ...ESTIMATE, surcharge_note: NOTE }) })
+              await ready(userEvent.setup())
+
+              expect(within(await region()).getByText(NOTE)).toBeInTheDocument()
+              // Os valores continuam os da API: a nota não entra em nenhuma conta da tela.
+              expect(within(await region()).getByText('Custo máximo').nextSibling?.textContent).toBe(
+                formatUSD(0.13),
+              )
+            })
+
+            it('sem nota da API, não há aviso', async () => {
+              stubServer()
+              await ready(userEvent.setup())
+
+              expect(await region()).toBeInTheDocument()
+              expect(screen.queryByText(/sobretaxa/i)).not.toBeInTheDocument()
+            })
+
+            it('mudança de versão tira o aviso antes de a nova estimativa chegar', async () => {
+              const answer = deferred<Response>()
+              const estimate = vi.fn(
+                async (): Promise<Response> => json({ ...ESTIMATE, surcharge_note: NOTE }),
+              )
+              const { server } = stubServer({ estimate })
+              const user = userEvent.setup()
+              await ready(user)
+              expect(await screen.findByText(NOTE)).toBeInTheDocument()
+
+              estimate.mockImplementation(() => answer.promise)
+              server.current = { ...server.current, config_version: 2 }
+              act(() => {
+                focusManager.setFocused(false)
+                focusManager.setFocused(true)
+              })
+
+              await waitFor(() => expect(screen.queryByText(NOTE)).not.toBeInTheDocument())
+              answer.resolve(json(ESTIMATE))
+              await waitFor(() => expect(estimate).toHaveBeenCalled())
+              expect(screen.queryByText(/sobretaxa/i)).not.toBeInTheDocument()
+            })
+
+            it('nova estimativa com outra nota substitui a anterior', async () => {
+              const estimate = vi.fn(async () => json({ ...ESTIMATE, surcharge_note: NOTE }))
+              const { server } = stubServer({ estimate })
+              const user = userEvent.setup()
+              await ready(user)
+              expect(await screen.findByText(NOTE)).toBeInTheDocument()
+
+              const updated = 'Texto novo da API: +9%.'
+              estimate.mockImplementation(async () => json({ ...ESTIMATE, surcharge_note: updated }))
+              server.current = { ...server.current, recipients_version: 2 }
+              act(() => {
+                focusManager.setFocused(false)
+                focusManager.setFocused(true)
+              })
+
+              expect(await screen.findByText(updated)).toBeInTheDocument()
+              expect(screen.queryByText(NOTE)).not.toBeInTheDocument()
+            })
+
+            it('estimativa com erro não mantém o aviso anterior', async () => {
+              const estimate = vi.fn(async () => json({ ...ESTIMATE, surcharge_note: NOTE }))
+              stubServer({ estimate })
+              const user = userEvent.setup()
+              const button = await ready(user)
+              expect(await screen.findByText(NOTE)).toBeInTheDocument()
+
+              estimate.mockImplementation(async () =>
+                json({ error: { code: 'internal_error', message: 'Falhou.' } }, 500),
+              )
+              await user.click(button)
+
+              await waitFor(() => expect(screen.queryByText(NOTE)).not.toBeInTheDocument(), {
+                timeout: 4000,
+              })
+            })
           })
 
           it('voltar e retornar não aprova nada nem chama o start', async () => {
