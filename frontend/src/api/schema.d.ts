@@ -1923,7 +1923,10 @@ export interface operations {
     create_campaign_campaigns_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description UUID gerado pelo cliente antes do primeiro envio; repetir a criação repete a chave */
+                "Idempotency-Key": string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1933,6 +1936,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Repetição: a campanha no estado atual */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignOut"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {

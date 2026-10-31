@@ -3,6 +3,8 @@ import type { UploadResult } from '@/api/campaigns'
 import { initialWizardState, STALE_UPLOAD, type WizardState } from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 
+const USER_ID = 1
+
 const RESULT: UploadResult = {
   total: 2,
   valid: 1,
@@ -21,28 +23,81 @@ afterEach(() => clearWizard())
 
 describe('wizardStorage', () => {
   it('não guarda nada antes de a campanha existir', () => {
-    saveWizard(initialWizardState())
-    expect(loadWizard()).toBeNull()
+    saveWizard(USER_ID, initialWizardState())
+    expect(loadWizard(USER_ID)).toBeNull()
+  })
+
+  describe('criação em aberto (D38)', () => {
+    const KEY = '3f2b8a6e-1c4d-4e7a-9b10-5d6e7f8a9b0c'
+    const opening = (overrides: Partial<WizardState> = {}) =>
+      state({ campaignId: null, creationKey: KEY, ...overrides })
+
+    it('guarda a chave antes de a campanha existir, com o que foi digitado', () => {
+      const details = { ...initialWizardState().details, name: 'Maio' }
+      saveWizard(USER_ID, opening({ details }))
+
+      expect(loadWizard(USER_ID)).toMatchObject({ campaignId: null, creationKey: KEY, details })
+    })
+
+    it('a chave não vale para outra conta, que apaga o que era da anterior', () => {
+      saveWizard(USER_ID, opening())
+
+      expect(loadWizard(USER_ID + 1)).toBeNull()
+      expect(sessionStorage.getItem('disparador.nova_campanha')).toBeNull()
+      expect(loadWizard(USER_ID)).toBeNull()
+    })
+
+    it('o dono é só o id: nem e-mail nem token entram no armazenamento', () => {
+      saveWizard(USER_ID, opening())
+
+      expect(JSON.parse(sessionStorage.getItem('disparador.nova_campanha') as string)).toMatchObject({
+        version: 3,
+        owner: USER_ID,
+      })
+    })
+
+    it.each([['vazia', ''], ['que não é UUID', 'abc'], ['número', 7], ['ausente', undefined]])(
+      'chave %s sem campanha não restaura nada',
+      (_, creationKey) => {
+        const { details, mapping, schedule } = state()
+        sessionStorage.setItem(
+          'disparador.nova_campanha',
+          JSON.stringify({
+            version: 3,
+            owner: USER_ID,
+            snapshot: { campaignId: null, creationKey, details, mapping, schedule, lastUpload: null },
+          }),
+        )
+
+        expect(loadWizard(USER_ID)).toBeNull()
+      },
+    )
+
+    it('adotada a campanha, a chave some do que fica guardado', () => {
+      saveWizard(USER_ID, opening({ campaignId: 7, creationKey: null }))
+
+      expect(loadWizard(USER_ID)).toMatchObject({ campaignId: 7, creationKey: null })
+    })
   })
 
   it('devolve o que foi salvo', () => {
-    saveWizard(state({ schedule: { mode: 'scheduled', localDateTime: '2026-11-01T09:00' } }))
-    expect(loadWizard()).toMatchObject({
+    saveWizard(USER_ID, state({ schedule: { mode: 'scheduled', localDateTime: '2026-11-01T09:00' } }))
+    expect(loadWizard(USER_ID)).toMatchObject({
       campaignId: 7,
       schedule: { mode: 'scheduled', localDateTime: '2026-11-01T09:00' },
     })
   })
 
   it('a recusa do horário sobrevive à recarga; valor inválido vale como nenhuma', () => {
-    saveWizard(state({ refusedSchedule: '2026-11-01T09:00' }))
-    expect(loadWizard()?.refusedSchedule).toBe('2026-11-01T09:00')
+    saveWizard(USER_ID, state({ refusedSchedule: '2026-11-01T09:00' }))
+    expect(loadWizard(USER_ID)?.refusedSchedule).toBe('2026-11-01T09:00')
 
     const { campaignId } = state()
     sessionStorage.setItem(
       'disparador.nova_campanha',
-      JSON.stringify({ version: 2, snapshot: { campaignId, refusedSchedule: 123 } }),
+      JSON.stringify({ version: 3, owner: USER_ID, snapshot: { campaignId, refusedSchedule: 123 } }),
     )
-    expect(loadWizard()?.refusedSchedule).toBeNull()
+    expect(loadWizard(USER_ID)?.refusedSchedule).toBeNull()
   })
 
   it('nunca grava o CSV nem as linhas inválidas', () => {
@@ -52,13 +107,13 @@ describe('wizardStorage', () => {
       rows: [['21988887777', 'Ana']],
       allRows: [['21988887777', 'Ana']],
     }
-    saveWizard(state({ csv, lastUpload: { signature: 'x', result: RESULT } }))
+    saveWizard(USER_ID, state({ csv, lastUpload: { signature: 'x', result: RESULT } }))
 
     const raw = sessionStorage.getItem('disparador.nova_campanha') ?? ''
     expect(raw).not.toContain('21988887777')
     expect(raw).not.toContain('21999998888')
     expect(raw).not.toContain('lista.csv')
-    expect(loadWizard()?.lastUpload?.result).toEqual({ ...RESULT, sample_invalid: [] })
+    expect(loadWizard(USER_ID)?.lastUpload?.result).toEqual({ ...RESULT, sample_invalid: [] })
   })
 
   it('relatório válido volta sem assinatura; vencido ou com envio em andamento volta vencido', () => {
@@ -68,26 +123,26 @@ describe('wizardStorage', () => {
       reviewedRecipientsVersion: 1,
     })
 
-    saveWizard(current)
-    expect(loadWizard()?.lastUpload?.signature).toBeNull()
+    saveWizard(USER_ID, current)
+    expect(loadWizard(USER_ID)?.lastUpload?.signature).toBeNull()
 
-    saveWizard({ ...current, uploading: true })
-    expect(loadWizard()?.lastUpload?.signature).toBe(STALE_UPLOAD)
+    saveWizard(USER_ID, { ...current, uploading: true })
+    expect(loadWizard(USER_ID)?.lastUpload?.signature).toBe(STALE_UPLOAD)
 
-    saveWizard(state({ lastUpload }))
-    expect(loadWizard()?.lastUpload?.signature).toBe(STALE_UPLOAD)
+    saveWizard(USER_ID, state({ lastUpload }))
+    expect(loadWizard(USER_ID)?.lastUpload?.signature).toBe(STALE_UPLOAD)
   })
 
   it('ignora conteúdo corrompido ou de outra versão', () => {
     sessionStorage.setItem('disparador.nova_campanha', '{quebrado')
-    expect(loadWizard()).toBeNull()
+    expect(loadWizard(USER_ID)).toBeNull()
 
     sessionStorage.setItem('disparador.nova_campanha', JSON.stringify({ version: 99, snapshot: {} }))
-    expect(loadWizard()).toBeNull()
+    expect(loadWizard(USER_ID)).toBeNull()
   })
 
   it('guarda as versões revisadas e nada do que veio do servidor', () => {
-    saveWizard(
+    saveWizard(USER_ID,
       state({
         lastUpload: { signature: null, result: RESULT },
         reviewedRecipientsVersion: 4,
@@ -103,25 +158,25 @@ describe('wizardStorage', () => {
       }),
     )
 
-    expect(loadWizard()).toMatchObject({ reviewedRecipientsVersion: 4, reviewedConfigVersion: 2 })
+    expect(loadWizard(USER_ID)).toMatchObject({ reviewedRecipientsVersion: 4, reviewedConfigVersion: 2 })
     expect(sessionStorage.getItem('disparador.nova_campanha')).not.toContain('recipientsVersion')
   })
 
   it('relatório vencido guarda a versão para explicar a divergência, sem autorizar', () => {
-    saveWizard(
+    saveWizard(USER_ID,
       state({ lastUpload: { signature: 'x', result: RESULT }, reviewedRecipientsVersion: 4 }),
     )
 
-    expect(loadWizard()).toMatchObject({
+    expect(loadWizard(USER_ID)).toMatchObject({
       reviewedRecipientsVersion: 4,
       lastUpload: { signature: STALE_UPLOAD },
     })
   })
 
   it('guarda a versão-base e os desfechos gravados', () => {
-    saveWizard(state({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } }))
+    saveWizard(USER_ID, state({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } }))
 
-    expect(loadWizard()).toMatchObject({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } })
+    expect(loadWizard(USER_ID)).toMatchObject({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } })
   })
 
   it.each([
@@ -134,54 +189,32 @@ describe('wizardStorage', () => {
     sessionStorage.setItem(
       'disparador.nova_campanha',
       JSON.stringify({
-        version: 2,
+        version: 3,
+        owner: USER_ID,
         snapshot: { campaignId, details, savedDetails, mapping, schedule, lastUpload: null, ...snapshot },
       }),
     )
 
-    expect(loadWizard()).toMatchObject({ baseConfigVersion: null, savedOutcomes: null })
+    expect(loadWizard(USER_ID)).toMatchObject({ baseConfigVersion: null, savedOutcomes: null })
   })
 
-  it('formato antigo é migrado: retoma os dados, sem nada revisado', () => {
+  it.each([1, 2])('formato %i, sem dono, não é restaurado e some do navegador', (version) => {
     const { campaignId, details, savedDetails, mapping, schedule } = state()
-    const lastUpload = { signature: null, result: { ...RESULT, sample_invalid: [] } }
     sessionStorage.setItem(
       'disparador.nova_campanha',
       JSON.stringify({
-        version: 1,
-        snapshot: { campaignId, details, savedDetails, mapping, schedule, lastUpload },
+        version,
+        snapshot: { campaignId, details, savedDetails, mapping, schedule, lastUpload: null },
       }),
     )
 
-    expect(loadWizard()).toMatchObject({
-      campaignId: 7,
-      reviewedRecipientsVersion: null,
-      reviewedConfigVersion: null,
-      baseConfigVersion: null,
-      savedOutcomes: null,
-      lastUpload: { signature: STALE_UPLOAD },
-    })
-  })
-
-  it.each([['texto'], [-1], [1.5], [null], [true]])('versão guardada inválida (%s) vale como nunca revisada', (value) => {
-    saveWizard(state({ lastUpload: { signature: null, result: RESULT }, reviewedRecipientsVersion: 1 }))
-    const stored = JSON.parse(sessionStorage.getItem('disparador.nova_campanha') as string) as {
-      snapshot: Record<string, unknown>
-    }
-    stored.snapshot.reviewedRecipientsVersion = value
-    stored.snapshot.reviewedConfigVersion = value
-    sessionStorage.setItem('disparador.nova_campanha', JSON.stringify(stored))
-
-    expect(loadWizard()).toMatchObject({
-      reviewedRecipientsVersion: null,
-      reviewedConfigVersion: null,
-      lastUpload: { signature: STALE_UPLOAD },
-    })
+    expect(loadWizard(USER_ID)).toBeNull()
+    expect(sessionStorage.getItem('disparador.nova_campanha')).toBeNull()
   })
 
   it('clearWizard remove o rascunho', () => {
-    saveWizard(state())
+    saveWizard(USER_ID, state())
     clearWizard()
-    expect(loadWizard()).toBeNull()
+    expect(loadWizard(USER_ID)).toBeNull()
   })
 })

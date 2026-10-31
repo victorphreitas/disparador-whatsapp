@@ -1,18 +1,24 @@
 """Campanhas: contadores, estimativa de custo/limite, início e cancelamento."""
 
+import hashlib
+import json
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.models import Campaign, CampaignRecipient, Template, User
 from app.models.enums import CampaignStatus, Provider, RecipientStatus, SendEndpoint, TemplateCategory
-from app.schemas.campaigns import SEND_CONFIG_FIELDS
+from app.schemas.campaigns import SEND_CONFIG_FIELDS, CampaignCreate
+from app.services.audit import log_action
 from app.services.campaign_recipients import CAMPAIGN_CATEGORIES, unsupported_category_message
 from app.services.campaign_state import can_transition, ensure_draft, transition
 from app.services.messaging_limit import days_needed, used_last_24h
@@ -37,6 +43,84 @@ COMMITTED_STATUSES = (
     RecipientStatus.READ,
     RecipientStatus.UNKNOWN,
 )
+
+
+class CreationOutcome(StrEnum):
+    CREATED = "created"
+    REPLAYED = "replayed"
+    CONFLICT = "conflict"
+
+
+def _canonical_value(value: object) -> str:
+    if isinstance(value, Decimal):
+        # + 0 elimina o -0; normalize() iguala 1.50 e 1.5; "f" evita a notação 1E+1.
+        return format((value + 0).normalize(), "f")
+    if isinstance(value, time):
+        return value.isoformat()
+    raise TypeError(f"Campo sem forma canônica: {type(value).__name__}")
+
+
+def creation_fingerprint(body: CampaignCreate) -> str:
+    """SHA-256 do que o POST pede, depois de validado: dois pedidos iguais têm a mesma impressão digital.
+
+    Vale o valor interpretado, não o texto recebido: 1.50, "1.5" e 1.5 coincidem, assim como "09:00" e
+    "09:00:00", e a ordem das chaves não importa. Campo ausente, null e o padrão coincidem porque o schema
+    já os igualou (description ausente = null; button_outcomes ausente = {}). Texto vale como veio: "" não é
+    null e "A " não é "A". Todo campo de CampaignCreate entra; um campo novo sem forma canônica levanta.
+
+    Mudar esta representação faz uma repetição em andamento durante o deploy cair em 409, nunca em duplicata.
+    """
+    canonical = json.dumps(
+        body.model_dump(),
+        default=_canonical_value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def create_idempotent(
+    session: AsyncSession, body: CampaignCreate, *, user: User, settings: Settings, key: UUID
+) -> tuple[Campaign, CreationOutcome]:
+    """Cria a campanha ou encontra a que esta chave já criou. Não faz commit; quem chama decide (D38).
+
+    Com o vencedor sem commit, o ON CONFLICT espera: se ele confirmar, nada é inserido e o SELECT seguinte
+    já o enxerga (READ COMMITTED); se desfizer, esta inserção vence. O alvo é só o índice da chave: qualquer
+    outra constraint continua levantando.
+    """
+    fingerprint = creation_fingerprint(body)
+    created_id = await session.scalar(
+        insert(Campaign)
+        .values(
+            **body.model_dump(),
+            status=CampaignStatus.DRAFT,
+            wa_provider=Provider(settings.wa_provider),
+            created_by=user.id,
+            creation_key=key,
+            creation_fingerprint=fingerprint,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[Campaign.created_by, Campaign.creation_key],
+            index_where=Campaign.creation_key.is_not(None),
+        )
+        .returning(Campaign.id)
+    )
+    if created_id is not None:
+        data = {**body.model_dump(mode="json"), "creation_key": str(key)}
+        await log_action(session, user, "campaign.create", "campaign", created_id, data)
+        return await session.get_one(Campaign, created_id), CreationOutcome.CREATED
+
+    campaign = (
+        await session.scalars(
+            select(Campaign).where(Campaign.created_by == user.id, Campaign.creation_key == key)
+        )
+    ).one()
+    same_payload = campaign.creation_fingerprint == fingerprint
+    outcome = CreationOutcome.REPLAYED if same_payload else CreationOutcome.CONFLICT
+    action = "campaign.create_replayed" if same_payload else "campaign.create_conflict"
+    await log_action(session, user, action, "campaign", campaign.id, {"creation_key": str(key)})
+    return campaign, outcome
 
 
 async def recipient_counts(session: AsyncSession, campaign_ids: Iterable[int]) -> dict[int, dict[str, int]]:

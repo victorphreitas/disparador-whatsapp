@@ -117,6 +117,26 @@ export function configDiffers(a: CampaignDetails, b: CampaignDetails): boolean {
   )
 }
 
+/** Compara o valor, não a escrita: 1,50 e 1.5 são a mesma campanha. */
+const DETAIL_LABELS: [string, (a: CampaignDetails, b: CampaignDetails) => boolean][] = [
+  ['nome', (a, b) => a.name.trim() !== b.name.trim()],
+  ['descrição', (a, b) => a.description.trim() !== b.description.trim()],
+  [
+    'ritmo',
+    (a, b) => !sameDecimal(toCampaignBody(a).rate_per_second, toCampaignBody(b).rate_per_second),
+  ],
+  ['janela de envio', (a, b) => a.windowStart !== b.windowStart || a.windowEnd !== b.windowEnd],
+  [
+    'teto de orçamento',
+    (a, b) => !sameDecimal(toCampaignBody(a).budget_cap_usd, toCampaignBody(b).budget_cap_usd),
+  ],
+]
+
+/** Campos da Tela 1 em que os dois lados discordam, para mostrar ao usuário. */
+export function differingDetails(a: CampaignDetails, b: CampaignDetails): string[] {
+  return DETAIL_LABELS.filter(([, differs]) => differs(a, b)).map(([label]) => label)
+}
+
 type Outcomes = Record<string, OutcomeType>
 
 /** As chaves são índices: o objeto as mantém em ordem numérica, seja qual for a ordem da gravação. */

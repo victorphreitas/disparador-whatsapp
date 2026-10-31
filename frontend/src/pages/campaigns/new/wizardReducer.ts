@@ -9,6 +9,7 @@ import type { CsvContents } from '@/lib/csv'
 import {
   configDiffers,
   configPatch,
+  differingDetails,
   outcomesDiffer,
   rebaseDetails,
 } from './campaignDetails'
@@ -18,7 +19,13 @@ import {
   type RecipientMappingDraft,
   uploadSignature,
 } from './recipientMapping'
-import { NOT_STARTED, type Recovery, START_UNVERIFIED } from './wizardRecovery'
+import {
+  NOT_STARTED,
+  type Recovery,
+  recoveredCampaign,
+  recoveredOutsideDraft,
+  START_UNVERIFIED,
+} from './wizardRecovery'
 
 export type WizardStep = 1 | 2 | 3
 
@@ -63,6 +70,8 @@ export type StartGuard = 'ready' | 'verifying' | 'unverified'
 export interface WizardState {
   step: WizardStep
   campaignId: number | null
+  /** Idempotency-Key da criação em aberto. Nasce antes do primeiro POST e só sai ao adotar a campanha (D38). */
+  creationKey: string | null
   details: CampaignDetails
   /** O que a API já tem; a diferença para `details` é o que vai no PATCH. */
   savedDetails: CampaignDetails | null
@@ -99,6 +108,7 @@ export interface WizardState {
 export type WizardSnapshot = Pick<
   WizardState,
   | 'campaignId'
+  | 'creationKey'
   | 'details'
   | 'savedDetails'
   | 'savedOutcomes'
@@ -119,6 +129,14 @@ export type WizardAction =
       details: CampaignDetails
       /** Só quando a configuração foi gravada: PATCH de nome não diz nada sobre ela. */
       config?: Pick<ServerCampaign, 'configVersion' | 'outcomes'>
+    }
+  | { type: 'CREATION_STARTED'; key: string }
+  | {
+      type: 'CAMPAIGN_ADOPTED'
+      campaign: ServerCampaign
+      details: CampaignDetails
+      /** O POST foi recusado por trazer outro payload: o usuário precisa saber que a campanha é a original. */
+      conflict: boolean
     }
   | { type: 'OUTCOMES_SAVED'; campaign: Pick<ServerCampaign, 'configVersion' | 'outcomes'> }
   | { type: 'SET_CSV'; csv: WizardCsv }
@@ -150,6 +168,7 @@ export function initialWizardState(): WizardState {
   return {
     step: 1,
     campaignId: null,
+    creationKey: null,
     details: EMPTY_DETAILS,
     savedDetails: null,
     savedOutcomes: null,
@@ -169,6 +188,11 @@ export function initialWizardState(): WizardState {
     startGuard: 'ready',
     interrupted: false,
   }
+}
+
+/** Depois do F5, sem campanha conhecida: o formulário volta e nada é chamado até o próximo clique. */
+export function restoreCreation(snapshot: WizardSnapshot): WizardState {
+  return { ...initialWizardState(), ...snapshot }
 }
 
 function compareReview(reviewed: number | null, server: number | undefined): ReviewStatus {
@@ -285,6 +309,36 @@ function withServerBase(state: WizardState, campaign: ServerCampaign): WizardSta
     : next
 }
 
+/**
+ * A criação deixa de ser uma intenção: passa a existir uma campanha, e tudo que a base guarda vem dela. Quando
+ * o que está na tela coincide com o servidor, é a confirmação de sempre. Quando não, a tela continua com o que
+ * o usuário digitou, sem gravar: quem aplica é o próximo Continuar, pelo PATCH protegido pela versão.
+ */
+function adoptCampaign(
+  state: WizardState,
+  campaign: ServerCampaign,
+  details: CampaignDetails,
+  conflict: boolean,
+): WizardState {
+  const differing = differingDetails(campaign.details, details)
+  const adopted: WizardState = {
+    ...state,
+    campaignId: campaign.id,
+    creationKey: null,
+    details,
+    savedDetails: differing.length > 0 ? campaign.details : details,
+    savedOutcomes: campaign.outcomes,
+    baseConfigVersion: campaign.configVersion,
+    mapping: { ...state.mapping, outcomes: campaign.outcomes },
+    server: campaign,
+    notice: null,
+  }
+  if (campaign.status !== 'draft') return recover(adopted, recoveredOutsideDraft(campaign.id))
+  return conflict || differing.length > 0
+    ? { ...adopted, notice: recoveredCampaign(campaign, differing) }
+    : adopted
+}
+
 function recover(state: WizardState, recovery: Recovery): WizardState {
   const next = { ...state, notice: recovery }
   switch (recovery.action) {
@@ -332,6 +386,10 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
           savedOutcomes: action.config.outcomes,
         }),
       })
+    case 'CREATION_STARTED':
+      return { ...state, creationKey: action.key }
+    case 'CAMPAIGN_ADOPTED':
+      return adoptCampaign(state, action.campaign, action.details, action.conflict)
     case 'OUTCOMES_SAVED':
       return {
         ...state,

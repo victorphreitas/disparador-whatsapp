@@ -3,15 +3,16 @@
 import json
 from datetime import datetime
 from typing import Annotated, Any
+from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
-from pydantic import ValidationError
+from fastapi import APIRouter, File, Form, Header, Query, Response, UploadFile, status
+from pydantic import AfterValidator, ValidationError
 from sqlalchemy import ColumnElement, func, or_, select
 
 from app.api.deps import AnalystUser, CurrentUser, SessionDep, SettingsDep
 from app.core.errors import AppError
 from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
-from app.models.enums import CampaignStatus, Provider, RecipientStatus
+from app.models.enums import CampaignStatus, RecipientStatus
 from app.schemas.campaigns import (
     CampaignCreate,
     CampaignOut,
@@ -37,6 +38,7 @@ from app.services.campaign_recipients import (
     unsupported_category_message,
 )
 from app.services.campaign_state import transition
+from app.services.campaigns import CreationOutcome
 from app.services.csv_export import render_csv
 from app.services.csv_import import MAX_BYTES, CsvError, read_csv
 from app.services.error_texts import error_text
@@ -47,6 +49,23 @@ router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 PageQuery = Annotated[int, Query(ge=1)]
 PageSizeQuery = Annotated[int, Query(ge=1, le=100)]
+
+
+def _not_nil_uuid(key: UUID) -> UUID:
+    # Todos os clientes sem gerador colidiriam na mesma chave: zero não identifica uma intenção.
+    if key.int == 0:
+        raise ValueError("a chave de idempotência não pode ser o UUID nulo")
+    return key
+
+
+IdempotencyKey = Annotated[
+    UUID,
+    AfterValidator(_not_nil_uuid),
+    Header(
+        alias="Idempotency-Key",
+        description="UUID gerado pelo cliente antes do primeiro envio; repetir a criação repete a chave",
+    ),
+]
 
 _RECIPIENT_STATUS_PT: dict[RecipientStatus, str] = {
     RecipientStatus.DRAFT: "válido",
@@ -121,20 +140,36 @@ def _jsonable(data: dict[str, Any]) -> dict[str, Any]:
 # ---------------- campanha ----------------
 
 
-@router.post("", response_model=CampaignOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=CampaignOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_200_OK: {"model": CampaignOut, "description": "Repetição: a campanha no estado atual"}
+    },
+)
 async def create_campaign(
-    body: CampaignCreate, user: AnalystUser, session: SessionDep, settings: SettingsDep
+    body: CampaignCreate,
+    idempotency_key: IdempotencyKey,
+    user: AnalystUser,
+    session: SessionDep,
+    settings: SettingsDep,
+    response: Response,
 ) -> CampaignOut:
-    campaign = Campaign(
-        **body.model_dump(),
-        status=CampaignStatus.DRAFT,
-        wa_provider=Provider(settings.wa_provider),
-        created_by=user.id,
+    campaign, outcome = await campaign_service.create_idempotent(
+        session, body, user=user, settings=settings, key=idempotency_key
     )
-    session.add(campaign)
-    await session.flush()
-    await log_action(session, user, "campaign.create", "campaign", campaign.id, _jsonable(body.model_dump()))
+    # O conflito também é registrado: a recusa vem depois do commit para a auditoria sobreviver.
     await session.commit()
+    if outcome is CreationOutcome.CONFLICT:
+        raise AppError(
+            "idempotency_key_conflict",
+            "Esta criação já foi registrada com outros dados. Nenhuma campanha nova foi criada.",
+            status_code=409,
+            details={"campaign_id": campaign.id},
+        )
+    if outcome is CreationOutcome.REPLAYED:
+        response.status_code = status.HTTP_200_OK
     await session.refresh(campaign)
     return await _campaign_out(session, campaign)
 

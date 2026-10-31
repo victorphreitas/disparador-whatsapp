@@ -1,12 +1,15 @@
+import { WIZARD_STORAGE_KEY as STORAGE_KEY } from '@/auth/sessionData'
+
 import { isUploadCurrent, STALE_UPLOAD, type WizardSnapshot, type WizardState } from './wizardReducer'
 
-const STORAGE_KEY = 'disparador.nova_campanha'
-const VERSION = 2
-/** Sem as versões: retoma os dados, sem nada validado e sem base para gravar a configuração. */
-const LEGACY_VERSION = 1
+/** Antes da 3 não havia dono: sem ele não dá para saber de quem é, e nada é restaurado. */
+const VERSION = 3
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 interface StoredWizard {
   version: number
+  /** Id do usuário autenticado: a retomada e a chave de criação só valem para ele (D38). */
+  owner: number
   snapshot: WizardSnapshot
 }
 
@@ -15,6 +18,7 @@ function toSnapshot(state: WizardState): WizardSnapshot {
   const { campaignId, details, savedDetails, savedOutcomes, mapping, lastUpload, schedule } = state
   return {
     campaignId,
+    creationKey: state.creationKey,
     details,
     savedDetails,
     savedOutcomes,
@@ -36,6 +40,9 @@ function toSnapshot(state: WizardState): WizardSnapshot {
 const versionOrNull = (value: unknown) =>
   Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null
 
+const creationKeyOrNull = (value: unknown) =>
+  typeof value === 'string' && UUID.test(value) ? value : null
+
 const isOutcomes = (value: unknown): value is WizardSnapshot['savedOutcomes'] =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -44,6 +51,7 @@ function fromStorage(snapshot: WizardSnapshot): WizardSnapshot {
   const reviewedRecipientsVersion = versionOrNull(snapshot.reviewedRecipientsVersion)
   return {
     ...snapshot,
+    creationKey: creationKeyOrNull(snapshot.creationKey),
     reviewedRecipientsVersion,
     reviewedConfigVersion: versionOrNull(snapshot.reviewedConfigVersion),
     baseConfigVersion: versionOrNull(snapshot.baseConfigVersion),
@@ -56,20 +64,26 @@ function fromStorage(snapshot: WizardSnapshot): WizardSnapshot {
   }
 }
 
-export function saveWizard(state: WizardState): void {
-  // Sem campanha criada não há o que retomar.
-  if (state.campaignId === null) return
-  const stored: StoredWizard = { version: VERSION, snapshot: toSnapshot(state) }
+export function saveWizard(owner: number, state: WizardState): void {
+  // Sem campanha e sem criação em aberto não há o que retomar.
+  if (state.campaignId === null && state.creationKey === null) return
+  const stored: StoredWizard = { version: VERSION, owner, snapshot: toSnapshot(state) }
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
 }
 
-export function loadWizard(): WizardSnapshot | null {
+const isRestorable = ({ campaignId, creationKey }: WizardSnapshot) =>
+  typeof campaignId === 'number' || (campaignId === null && creationKeyOrNull(creationKey) !== null)
+
+export function loadWizard(owner: number): WizardSnapshot | null {
   try {
     const stored = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null') as StoredWizard | null
-    const known = stored?.version === VERSION || stored?.version === LEGACY_VERSION
-    if (stored && known && typeof stored.snapshot?.campaignId === 'number') {
-      return fromStorage(stored.snapshot)
+    if (stored === null) return null
+    // De outra conta, ou sem dono conhecido: some aqui, para a chave nunca ser reaproveitada.
+    if (stored.owner !== owner || stored.version !== VERSION) {
+      clearWizard()
+      return null
     }
+    if (stored.snapshot && isRestorable(stored.snapshot)) return fromStorage(stored.snapshot)
   } catch {
     // Conteúdo corrompido é o mesmo que nada salvo.
   }

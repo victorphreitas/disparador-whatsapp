@@ -11,6 +11,7 @@ import {
   isReadyToStart,
   isUploadCurrent,
   recipientsReview,
+  restoreCreation,
   type ServerCampaign,
   STALE_UPLOAD,
   type WizardAction,
@@ -312,6 +313,7 @@ describe('troca de arquivo', () => {
 describe('restaurar e recomeçar', () => {
   const snapshot = {
     campaignId: 7,
+    creationKey: null,
     details: DETAILS,
     savedDetails: DETAILS,
     savedOutcomes: {},
@@ -341,6 +343,90 @@ describe('restaurar e recomeçar', () => {
 
   it('RESET limpa tudo, inclusive o campaignId', () => {
     expect(wizardReducer(reviewState(), { type: 'RESET' })).toEqual(initialWizardState())
+  })
+})
+
+describe('adoção da campanha criada (D38)', () => {
+  const KEY = '3f2b8a6e-1c4d-4e7a-9b10-5d6e7f8a9b0c'
+  const opening: Step[] = [
+    { type: 'SET_DETAILS', details: DETAILS },
+    { type: 'SET_CSV', csv: csv() },
+    { type: 'CREATION_STARTED', key: KEY },
+  ]
+  const adopted = (campaign: ServerCampaign, details = DETAILS, conflict = false): WizardAction => ({
+    type: 'CAMPAIGN_ADOPTED',
+    campaign,
+    details,
+    conflict,
+  })
+
+  it('confirmação pura: a chave sai, a base vem do servidor e nada fica pendente', () => {
+    const state = run([...opening, adopted(server({ configVersion: 0 }))])
+
+    expect(state).toMatchObject({ campaignId: 7, creationKey: null, notice: null })
+    expect(state.savedDetails).toEqual(DETAILS)
+    expect(canEnterStep(state, 2)).toBe(true)
+  })
+
+  it('valores iguais escritos de outro jeito não contam como diferença', () => {
+    const typed = { ...DETAILS, ratePerSecond: '1,50', budgetCapUsd: '10,00' }
+    const stored = { ...DETAILS, ratePerSecond: '1.5', budgetCapUsd: '10' }
+
+    const state = run([...opening, adopted(server({ details: stored }), typed)])
+
+    expect(state.notice).toBeNull()
+    expect(state.details).toEqual(typed)
+    expect(canEnterStep(state, 2)).toBe(true)
+  })
+
+  it('servidor diferente: a tela não muda, nada é confirmado e o aviso diz o que difere', () => {
+    const stored = { ...DETAILS, name: 'Original', budgetCapUsd: '5' }
+
+    const state = run([...opening, adopted(server({ details: stored, configVersion: 3 }))])
+
+    expect(state.details).toEqual(DETAILS)
+    expect(state.savedDetails).toEqual(stored)
+    expect(state.baseConfigVersion).toBe(3)
+    expect(state.notice).toMatchObject({ action: 'none', title: 'Campanha original recuperada' })
+    expect(state.notice?.hint).toContain('nome, teto de orçamento')
+    expect(canEnterStep(state, 2)).toBe(false)
+  })
+
+  it('409 sempre avisa, mesmo sem nada a aplicar', () => {
+    const state = run([...opening, adopted(server(), DETAILS, true)])
+
+    expect(state.notice?.title).toBe('Campanha original recuperada')
+  })
+
+  it('desfechos do servidor não viram exclusão pendente', () => {
+    const outcomes = { '0': 'interest' } as const
+
+    const state = run([...opening, adopted(server({ outcomes }))])
+
+    expect(state.mapping.outcomes).toEqual(outcomes)
+    expect(pendingConfigChanges(state)).toEqual({})
+  })
+
+  it('fora de rascunho interrompe, sem deixar a chave para trás', () => {
+    const state = run([...opening, adopted(server({ status: 'cancelled' }))])
+
+    expect(isInterrupted(state)).toBe(true)
+    expect(state.creationKey).toBeNull()
+    expect(state.notice).toMatchObject({ action: 'stop', title: 'Campanha original recuperada' })
+  })
+
+  it('restoreCreation devolve o formulário sem campanha e sem arquivo', () => {
+    const { campaignId, creationKey, details, savedDetails, savedOutcomes } = run(opening)
+    const state = restoreCreation({
+      ...initialWizardState(),
+      campaignId,
+      creationKey,
+      details,
+      savedDetails,
+      savedOutcomes,
+    })
+
+    expect(state).toMatchObject({ step: 1, campaignId: null, creationKey: KEY, csv: null, details: DETAILS })
   })
 })
 
@@ -637,6 +723,7 @@ describe('restaurar compara com o servidor', () => {
     details: DETAILS,
     savedDetails: DETAILS,
     savedOutcomes: {},
+    creationKey: null,
     baseConfigVersion: 0,
     mapping: initialWizardState().mapping,
     schedule: { mode: 'now' },

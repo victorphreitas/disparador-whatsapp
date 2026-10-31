@@ -27,6 +27,19 @@ describe('api', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer abc')
   })
 
+  it('envia os cabeçalhos da operação', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{}', { status: 201 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.post('/campaigns', {
+      body: { name: 'x' },
+      header: { 'Idempotency-Key': 'chave' },
+    })
+
+    const [, init] = fetchMock.mock.calls[0] ?? []
+    expect(new Headers(init?.headers).get('Idempotency-Key')).toBe('chave')
+  })
+
   it('não envia Bearer com auth: false', async () => {
     setToken('abc')
     fetchMock.mockResolvedValue(jsonResponse(200, {}))

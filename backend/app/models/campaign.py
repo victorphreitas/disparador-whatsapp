@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Any
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Text,
     Time,
     UniqueConstraint,
+    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -45,6 +47,14 @@ class Campaign(IdMixin, TimestampMixin, Base):
         CheckConstraint("budget_cap_usd IS NULL OR budget_cap_usd >= 0", name="budget_cap_non_negative"),
         CheckConstraint("recipients_version >= 0", name="recipients_version_non_negative"),
         CheckConstraint("config_version >= 0", name="config_version_non_negative"),
+        # Idempotência da criação (D38): por usuário. Campanhas anteriores ficam com NULL, fora do índice.
+        Index(
+            "uq_campaigns_created_by_creation_key",
+            "created_by",
+            "creation_key",
+            unique=True,
+            postgresql_where=text("creation_key IS NOT NULL"),
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(200))
@@ -80,6 +90,10 @@ class Campaign(IdMixin, TimestampMixin, Base):
     config_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
     approved_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    # Idempotency-Key do POST que criou a campanha e o SHA-256 do payload daquele POST. Gravados uma vez:
+    # o PATCH muda a campanha, não a intenção que a criou.
+    creation_key: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    creation_fingerprint: Mapped[str | None] = mapped_column(String(64))
     pause_reason: Mapped[str | None] = mapped_column(Text)
 
     recipients: Mapped[list["CampaignRecipient"]] = relationship(

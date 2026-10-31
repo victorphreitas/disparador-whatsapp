@@ -148,7 +148,8 @@ export function useResumeCampaign() {
 export function useCreateCampaign() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (body: CampaignCreateBody) => api.post('/campaigns', { body }),
+    mutationFn: ({ body, key }: { body: CampaignCreateBody; key: string }) =>
+      api.post('/campaigns', { body, header: { 'Idempotency-Key': key } }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
     meta: { silent: true },
   })

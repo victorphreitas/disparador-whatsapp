@@ -1,9 +1,17 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Download, FileCheck, LoaderCircle } from 'lucide-react'
 import { type Dispatch, useEffect, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 
-import { type OutcomeType, useCreateCampaign, usePatchCampaign } from '@/api/campaigns'
+import {
+  type Campaign,
+  fetchCampaignNow,
+  type OutcomeType,
+  useCreateCampaign,
+  usePatchCampaign,
+} from '@/api/campaigns'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { CsvDropzone } from '@/components/csv/CsvDropzone'
 import { CsvPreviewTable } from '@/components/csv/CsvPreviewTable'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -19,11 +27,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { readCsvContents } from '@/lib/csv'
+import { newUuid } from '@/lib/uuid'
 
 import {
   campaignDetailsSchema,
   campaignPatch,
   configPatch,
+  differingDetails,
   nameFromFile,
   rebaseDetails,
   toCampaignBody,
@@ -38,13 +48,16 @@ import {
   type WizardAction,
   type WizardState,
 } from '../wizardReducer'
-import { isConfigConflict } from '../wizardRecovery'
+import { conflictingCampaignId, isConfigConflict } from '../wizardRecovery'
+import { saveWizard } from '../wizardStorage'
 
 const SYSTEM_DEFAULT = 'Padrão do sistema'
 
 interface StepProps {
   state: WizardState
   dispatch: Dispatch<WizardAction>
+  userId: number
+  onDiscardCreation: () => void
 }
 
 function TextField({
@@ -77,21 +90,25 @@ function TextField({
   )
 }
 
-export function CampaignFileStep({ state, dispatch }: StepProps) {
-  const { campaignId, csv, savedDetails, server, baseConfigVersion } = state
+export function CampaignFileStep({ state, dispatch, userId, onDiscardCreation }: StepProps) {
+  const { campaignId, creationKey, csv, savedDetails, server, baseConfigVersion } = state
   const form = useForm<CampaignDetails>({
     resolver: zodResolver(campaignDetailsSchema),
     defaultValues: state.details,
   })
   const values = useWatch({ control: form.control })
+  const queryClient = useQueryClient()
   const create = useCreateCampaign()
   const patch = usePatchCampaign()
   const resolution = useConfigResolution(state, dispatch)
   const submitting = useRef(false)
   const [fileMissing, setFileMissing] = useState(false)
   const [lostColumns, setLostColumns] = useState<string[]>([])
-  const error = create.error ?? patch.error
-  const pending = create.isPending || patch.isPending
+  const [recovering, setRecovering] = useState(false)
+  const [creationIssue, setCreationIssue] = useState<string | null>(null)
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  const error = creationIssue ? null : (create.error ?? patch.error)
+  const pending = create.isPending || patch.isPending || recovering
   const noWindow = !values.windowStart && !values.windowEnd
   // O PATCH em andamento também muda o servidor antes de `savedDetails`: isso não é conflito.
   const conflict = hasConfigConflict(state) && !pending
@@ -123,6 +140,38 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
     dispatch({ type: 'GO_TO', step: 2 })
   }
 
+  const adopt = (campaign: Campaign, details: CampaignDetails, conflict: boolean) => {
+    const adopted = toServerCampaign(campaign)
+    dispatch({ type: 'CAMPAIGN_ADOPTED', campaign: adopted, details, conflict })
+    const confirmed = differingDetails(adopted.details, details).length === 0
+    if (!conflict && confirmed && adopted.status === 'draft') dispatch({ type: 'GO_TO', step: 2 })
+  }
+
+  /** O 409 só informa o id: a decisão é tomada sobre o estado lido agora, nunca sobre uma suposição. */
+  const recoverOriginal = async (id: number, details: CampaignDetails) => {
+    setRecovering(true)
+    try {
+      adopt(await fetchCampaignNow(queryClient, id), details, true)
+    } catch {
+      setCreationIssue(
+        `A campanha #${id} já existe, mas não foi possível lê-la agora. Clique em Continuar para tentar de novo.`,
+      )
+    } finally {
+      setRecovering(false)
+    }
+  }
+
+  const createCampaign = async (details: CampaignDetails, key: string) => {
+    try {
+      adopt(await create.mutateAsync({ body: toCampaignBody(details), key }), details, false)
+    } catch (cause) {
+      const original = conflictingCampaignId(cause)
+      if (original !== null) await recoverOriginal(original, details)
+    } finally {
+      submitting.current = false
+    }
+  }
+
   const useServerValues = () => {
     if (!server) return
     resolution.discard()
@@ -151,13 +200,20 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
     }
 
     if (campaignId === null) {
-      create.mutate(toCampaignBody(details), {
-        onSuccess: (campaign) => {
-          const { configVersion, outcomes } = toServerCampaign(campaign)
-          advance(campaign.id, details, { configVersion, outcomes })
-        },
-        onSettled: release,
-      })
+      setCreationIssue(null)
+      const key = creationKey ?? newUuid()
+      // Antes do POST e sem esperar um render: se a resposta se perder, o F5 precisa achar esta chave.
+      try {
+        saveWizard(userId, { ...state, details, creationKey: key })
+      } catch {
+        setCreationIssue(
+          'Não foi possível guardar os dados neste navegador, então a campanha não foi criada. Libere espaço ou saia do modo restrito e tente de novo.',
+        )
+        release()
+        return
+      }
+      dispatch({ type: 'CREATION_STARTED', key })
+      void createCampaign(details, key)
       return
     }
     const changes = savedDetails ? campaignPatch(savedDetails, details) : toCampaignBody(details)
@@ -247,6 +303,15 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
                   </AlertDescription>
                 </Alert>
               )}
+              {campaignId === null && creationKey !== null && !csv && (
+                <Alert>
+                  <FileCheck aria-hidden />
+                  <AlertDescription>
+                    Seus dados voltaram, mas o arquivo não fica salvo: escolha-o de novo. Se esta
+                    campanha já tiver sido criada, Continuar recupera a mesma, sem duplicar.
+                  </AlertDescription>
+                </Alert>
+              )}
               <CsvDropzone onFile={handleFile} selectedName={csv?.file.name ?? null} />
               {fileMissing && (
                 <p role="alert" className="text-sm text-destructive">
@@ -287,6 +352,13 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
             />
           )}
 
+          {creationIssue && (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden />
+              <AlertDescription>{creationIssue}</AlertDescription>
+            </Alert>
+          )}
+
           {error && !isConfigConflict(error) && (
             <Alert variant="destructive">
               <CircleAlert aria-hidden />
@@ -294,7 +366,17 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
             </Alert>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            {campaignId === null && creationKey !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() => setConfirmingDiscard(true)}
+              >
+                Descartar tentativa
+              </Button>
+            )}
             <Button type="submit" disabled={pending || conflict}>
               {pending && <LoaderCircle className="animate-spin" aria-hidden />}
               Continuar
@@ -302,6 +384,15 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
           </div>
         </form>
       </Form>
+      <ConfirmDialog
+        open={confirmingDiscard}
+        onOpenChange={setConfirmingDiscard}
+        title="Descartar esta tentativa de criação?"
+        description="Os dados preenchidos são apagados deste navegador e a próxima campanha será uma criação nova. A resposta do servidor não foi confirmada, então um rascunho pode já existir: ele não é cancelado aqui e continua em Campanhas, onde você pode conferi-lo ou cancelá-lo. Rascunho não envia mensagens."
+        cancelLabel="Manter tentativa"
+        confirmLabel="Descartar tentativa"
+        onConfirm={onDiscardCreation}
+      />
     </section>
   )
 }

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -132,8 +133,13 @@ MAPPING: dict[str, Any] = {
 }
 
 
+def _with_key(headers: dict[str, str]) -> dict[str, str]:
+    """Cada criação é uma intenção nova; as repetições estão em test_campaign_idempotency.py."""
+    return {**headers, "Idempotency-Key": str(uuid4())}
+
+
 async def _create(client: AsyncClient, headers: dict[str, str], **body: Any) -> int:
-    response = await client.post("/campaigns", headers=headers, json={"name": "Teste", **body})
+    response = await client.post("/campaigns", headers=_with_key(headers), json={"name": "Teste", **body})
     assert response.status_code == 201, response.text
     return int(response.json()["id"])
 
@@ -197,7 +203,7 @@ async def test_create_list_get_patch_and_permissions(
 ) -> None:
     created = await client.post(
         "/campaigns",
-        headers=headers,
+        headers=_with_key(headers),
         json={
             "name": "Fotos Bodytech",
             "rate_per_second": "1.5",
@@ -245,7 +251,9 @@ async def test_create_list_get_patch_and_permissions(
     ],
 )
 async def test_create_validation(client: AsyncClient, headers: dict[str, str], body: dict[str, Any]) -> None:
-    assert (await client.post("/campaigns", headers=headers, json=body)).status_code == 422
+    response = await client.post("/campaigns", headers=_with_key(headers), json=body)
+    assert response.status_code == 422
+    assert all(error["loc"][0] == "body" for error in response.json()["error"]["details"])
 
 
 # ---------------- validação de destinatários ----------------
@@ -2428,7 +2436,7 @@ async def test_new_campaign_starts_at_config_version_zero(  # A
 ) -> None:
     created = await client.post(
         "/campaigns",
-        headers=headers,
+        headers=_with_key(headers),
         json={"name": "Com configuração", "rate_per_second": "2", "budget_cap_usd": "5"},
     )
 
@@ -2917,7 +2925,7 @@ async def test_window_accepts_local_time(  # A, B
 ) -> None:
     created = await client.post(
         "/campaigns",
-        headers=headers,
+        headers=_with_key(headers),
         json={"name": "Janela", "send_window_start": start, "send_window_end": end},
     )
     assert created.status_code == 201, created.text
@@ -2947,7 +2955,7 @@ async def test_create_rejects_a_window_that_is_not_local_time(  # C, D, E
 ) -> None:
     body = {"name": "Janela", "send_window_start": "09:00", "send_window_end": "18:00", field: value}
 
-    errors = _window_errors(await client.post("/campaigns", headers=headers, json=body))
+    errors = _window_errors(await client.post("/campaigns", headers=_with_key(headers), json=body))
 
     assert any(error["loc"][-1] == field for error in errors)
     assert await db_session.scalar(select(func.count()).select_from(Campaign)) == 0

@@ -76,6 +76,32 @@ export const START_UNVERIFIED: Recovery = {
   message: `${START_FAILED} Verifique o estado antes de tentar de novo.`,
 }
 
+const RECOVERED_TITLE = 'Campanha original recuperada'
+
+/** Nada foi gravado: o que está na tela só vale depois do próximo Continuar. */
+export function recoveredCampaign(
+  campaign: { id: number; details: { name: string } },
+  differing: string[],
+): Recovery {
+  return {
+    action: 'none',
+    title: RECOVERED_TITLE,
+    message: `A campanha "${campaign.details.name}" (#${campaign.id}) já tinha sido criada por este pedido. Nenhuma outra foi criada.`,
+    hint:
+      differing.length > 0
+        ? `Seus valores continuam nesta tela e ainda não foram gravados (${differing.join(', ')}). Confira e clique em Continuar para aplicá-los à campanha.`
+        : 'Os valores desta tela já são os da campanha. Clique em Continuar para seguir.',
+  }
+}
+
+export function recoveredOutsideDraft(campaignId: number): Recovery {
+  return {
+    action: 'stop',
+    title: RECOVERED_TITLE,
+    message: `A campanha #${campaignId} criada por este pedido foi recuperada, mas já saiu de rascunho. Nada foi criado nem alterado.`,
+  }
+}
+
 /** Só uma recusa explícita da API prova que o start não aconteceu: o resto precisa ser conferido. */
 export function recoveryFor(error: unknown): Recovery {
   const ambiguous = !(error instanceof ApiError) || error.status === 0 || error.status >= 500
@@ -94,4 +120,11 @@ export function isCampaignNotDraft(error: unknown): boolean {
 
 export function isConfigConflict(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'campaign_config_changed'
+}
+
+/** A campanha que esta chave já criou com outros dados. O 409 só chega a quem pode criar e é dono da chave. */
+export function conflictingCampaignId(error: unknown): number | null {
+  if (!(error instanceof ApiError) || error.code !== 'idempotency_key_conflict') return null
+  const id = (error.details as { campaign_id?: unknown } | null)?.campaign_id
+  return typeof id === 'number' ? id : null
 }

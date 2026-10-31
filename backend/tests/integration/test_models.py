@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import inspect, select, text
+from sqlalchemy import Connection, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -14,8 +15,11 @@ from app.models.enums import (
     RecipientStatus,
     TemplateCategory,
     TemplateStatus,
+    UserRole,
 )
 from tests.conftest import run_alembic
+
+INDEX = "uq_campaigns_created_by_creation_key"
 
 
 async def _seed(session: AsyncSession) -> tuple[Campaign, Contact, Template]:
@@ -165,6 +169,54 @@ async def test_upgrade_downgrade_upgrade(engine: AsyncEngine, alembic_config: Co
 
     await run_alembic(alembic_config, "upgrade", "head")
     assert expected <= await table_names()
+
+
+async def test_creation_key_migration_keeps_existing_campaigns(
+    db_session: AsyncSession, engine: AsyncEngine, alembic_config: Config
+) -> None:
+    """Sobe sem backfill, desce sem perder a campanha, e o índice só existe enquanto a chave existir."""
+    user = User(email="ana@exemplo.com", name="Ana", password_hash="x", role=UserRole.ANALYST)
+    db_session.add(user)
+    await db_session.commit()
+    user_id = user.id
+
+    async def inspect_campaigns() -> tuple[set[str], dict[str, Any]]:
+        async with engine.connect() as conn:
+
+            def read(sync_conn: Connection) -> tuple[set[str], dict[str, Any]]:
+                inspector = inspect(sync_conn)
+                columns = {column["name"] for column in inspector.get_columns("campaigns")}
+                indexes = {str(index["name"]): index for index in inspector.get_indexes("campaigns")}
+                return columns, indexes
+
+            return await conn.run_sync(read)
+
+    await run_alembic(alembic_config, "downgrade", "e8f3a1b94c72")
+    try:
+        columns, indexes = await inspect_campaigns()
+        assert not {"creation_key", "creation_fingerprint"} & columns
+        assert INDEX not in indexes
+        async with engine.begin() as conn:
+            for name in ("Antiga 1", "Antiga 2"):
+                await conn.execute(
+                    text(
+                        "INSERT INTO campaigns (name, wa_provider, created_by) VALUES (:name, 'mock', :user)"
+                    ),
+                    {"name": name, "user": user_id},
+                )
+    finally:
+        await run_alembic(alembic_config, "upgrade", "head")
+
+    columns, indexes = await inspect_campaigns()
+    assert {"creation_key", "creation_fingerprint"} <= columns
+    assert indexes[INDEX]["unique"] and indexes[INDEX]["column_names"] == ["created_by", "creation_key"]
+    async with engine.connect() as conn:
+        definition = await conn.scalar(
+            text("SELECT pg_get_indexdef(CAST(:name AS regclass))"), {"name": INDEX}
+        )
+        rows = (await conn.execute(text("SELECT creation_key, creation_fingerprint FROM campaigns"))).all()
+    assert "WHERE (creation_key IS NOT NULL)" in str(definition)
+    assert rows == [(None, None), (None, None)]  # sem backfill, e NULL repetido não colide
 
 
 # ---------------- B07.2: fila sempre com next_attempt_at ----------------

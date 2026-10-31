@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 
 import { api, setUnauthorizedHandler } from '@/api/client'
 
+import { clearSessionData } from './sessionData'
 import { getToken, setToken } from './tokenStore'
 import { AuthContext, type AuthContextValue, type AuthStatus, type Credentials } from './useAuth'
 
@@ -32,18 +33,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyToken],
   )
 
-  const logout = useCallback(() => {
+  const endSession = useCallback(() => {
     applyToken(null)
     queryClient.clear()
   }, [applyToken, queryClient])
 
+  const logout = useCallback(() => {
+    clearSessionData()
+    endSession()
+  }, [endSession])
+
+  // Expirar não é sair: a tentativa em aberto fica para a mesma pessoa, ao entrar de novo.
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      logout()
+      endSession()
       toast.info('Sua sessão expirou. Entre novamente.')
     })
     return () => setUnauthorizedHandler(null)
-  }, [logout])
+  }, [endSession])
 
   const { data: user, isError, refetch } = me
 

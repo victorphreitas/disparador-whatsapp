@@ -295,6 +295,14 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
   das duas volta: A → B → A dá uma terceira versão. O `PATCH` usa a mesma trava do `start` antes de ler o status, então
   não altera campanha que saiu de draft (409 `campaign_not_draft`). `config_version` protege os parâmetros
   gravados na campanha, não as variáveis globais do `.env`.
+- **Criação idempotente (`POST /campaigns`, D38):** exige o cabeçalho `Idempotency-Key` com um UUID gerado pelo
+  cliente antes do primeiro envio; ausente, inválido ou o UUID nulo → 422, e quem não pode criar recebe 403 antes de a chave ser
+  olhada. A chave vale por usuário (`created_by`). Primeira vez → 201. Mesma chave e mesmo payload → 200 com a
+  campanha no **estado atual**, em qualquer status, sem recriar nem alterar. Mesma chave e outro payload → 409
+  `idempotency_key_conflict`, com `campaign_id` em `details`, sem alterar nada. O payload é comparado pelo SHA-256 do
+  corpo validado, gravado na criação: `1.50` e `1.5`, `09:00` e `09:00:00`, ausente, `null` e o padrão coincidem; texto
+  vale como veio (`""` não é `null`). `campaign.create` só sai para quem criou, na mesma transação;
+  `campaign.create_replayed` e `campaign.create_conflict` registram as demais tentativas. A chave não expira.
 - **Concorrência no `PATCH`:** enviar qualquer campo de configuração, mesmo com `null`, exige
   `expected_config_version`, inteiro não negativo com a versão lida. Ausente ou inválido → 422. Diferente da atual →
   409 `campaign_config_changed`, sem gravar, com `expected_config_version` e `config_version` em `details`: a

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { type Campaign, useCampaign } from '@/api/campaigns'
+import { useAuth } from '@/auth/useAuth'
 import { PageHeader } from '@/components/PageHeader'
 import { formatDateTime } from '@/lib/format'
 
@@ -13,13 +14,34 @@ import { CampaignFileStep } from './steps/CampaignFileStep'
 import { MappingStep } from './steps/MappingStep'
 import { ReviewStep } from './steps/ReviewStep'
 import { useStartRecovery } from './useStartRecovery'
-import { canEnterStep, initialWizardState, isInterrupted, wizardReducer } from './wizardReducer'
+import {
+  canEnterStep,
+  initialWizardState,
+  isInterrupted,
+  restoreCreation,
+  type WizardSnapshot,
+  wizardReducer,
+} from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 import { WizardStepper } from './WizardStepper'
 
+/** Criação em aberto volta direto ao formulário: sem campanha conhecida, não há o que escolher. */
+const isOpenCreation = (snapshot: WizardSnapshot | null) => snapshot?.campaignId === null
+
+/** A conta faz parte da identidade do assistente: outra conta nunca herda este estado. */
 export function NewCampaignPage() {
-  const [state, dispatch] = useReducer(wizardReducer, undefined, initialWizardState)
-  const [pending, setPending] = useState(loadWizard)
+  const { user } = useAuth()
+  return user && <CampaignWizard key={user.id} userId={user.id} />
+}
+
+function CampaignWizard({ userId }: { userId: number }) {
+  const [stored] = useState(() => loadWizard(userId))
+  const [state, dispatch] = useReducer(wizardReducer, undefined, () =>
+    stored && isOpenCreation(stored) ? restoreCreation(stored) : initialWizardState(),
+  )
+  const [pending, setPending] = useState(isOpenCreation(stored) ? null : stored)
+  /** Sobe ao descartar uma tentativa: a Tela 1 volta do zero, inclusive o erro e o arquivo. */
+  const [attempt, setAttempt] = useState(0)
 
   const interrupted = isInterrupted(state)
   const { verify } = useStartRecovery(state.campaignId, dispatch)
@@ -29,6 +51,14 @@ export function NewCampaignPage() {
   const leave = (path: string) => {
     clearWizard()
     navigate(path, { replace: true })
+  }
+
+  /** Só esquece neste navegador: sem id confirmado, não há campanha que se possa cancelar. */
+  const discardCreation = () => {
+    clearWizard()
+    dispatch({ type: 'RESET' })
+    setAttempt((current) => current + 1)
+    toast.info('Tentativa descartada. Confira em Campanhas se um rascunho chegou a ser criado.')
   }
 
   const handleStarted = (started: Campaign) => {
@@ -43,8 +73,8 @@ export function NewCampaignPage() {
   useEffect(() => {
     if (pending) return
     if (interrupted) clearWizard()
-    else saveWizard(state)
-  }, [pending, interrupted, state])
+    else saveWizard(userId, state)
+  }, [pending, interrupted, state, userId])
 
   // Foco, reabertura e invalidação trazem o servidor: isso compara, nunca aprova.
   const campaign = useCampaign(state.campaignId).data
@@ -59,9 +89,16 @@ export function NewCampaignPage() {
     if (!pending && chose.current) wizard.current?.focus()
   }, [pending])
 
-  // A tela que originou a ação pode ter sumido: o foco acompanha o aviso, no topo do assistente.
   useEffect(() => {
-    if (state.notice || interrupted) wizard.current?.focus()
+    if (attempt > 0) wizard.current?.focus()
+  }, [attempt])
+
+  // A tela que originou a ação pode ter sumido: o foco acompanha o aviso, no topo do assistente. O clique
+  // costuma vir do fim da página, e o foco sozinho deixa o aviso atrás do cabeçalho fixo.
+  useEffect(() => {
+    if (!state.notice && !interrupted) return
+    wizard.current?.focus({ preventScroll: true })
+    wizard.current?.scrollIntoView({ block: 'start' })
   }, [state.notice, interrupted])
 
   const canEnter = useMemo(
@@ -92,11 +129,11 @@ export function NewCampaignPage() {
             }}
           />
         ) : interrupted ? (
-          <div ref={wizard} tabIndex={-1} className="outline-none">
+          <div ref={wizard} tabIndex={-1} className="scroll-mt-20 outline-none">
             <InterruptedNotice state={state} />
           </div>
         ) : (
-          <div ref={wizard} tabIndex={-1} className="space-y-5 outline-none">
+          <div ref={wizard} tabIndex={-1} className="scroll-mt-20 space-y-5 outline-none">
             <WizardStepper
               current={state.step}
               canEnter={canEnter}
@@ -105,9 +142,11 @@ export function NewCampaignPage() {
             <ReviewNotices state={state} onVerify={() => void verify()} />
             {state.step === 1 && (
               <CampaignFileStep
-                key={state.campaignId ?? 'nova'}
+                key={`${state.campaignId ?? 'nova'}:${attempt}`}
                 state={state}
                 dispatch={dispatch}
+                userId={userId}
+                onDiscardCreation={discardCreation}
               />
             )}
             {state.step === 2 && <MappingStep state={state} dispatch={dispatch} />}

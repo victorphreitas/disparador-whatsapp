@@ -236,7 +236,12 @@ function stubCampaignFlow(
     const { pathname } = new URL(String(input))
     if (pathname === '/auth/me') return json(USER)
     if (pathname === '/health') return json(HEALTH)
-    if (pathname === '/campaigns' && init?.method === 'POST') return createResponse()
+    if (pathname === '/campaigns' && init?.method === 'POST') {
+      // Como a API: a campanha criada traz o que foi pedido.
+      const created = createResponse()
+      if (created.status !== 201) return created
+      return json({ ...(await created.json()), ...JSON.parse(String(init.body)) }, 201)
+    }
     if (pathname === '/campaigns/7/cancel') return json({ ...FILE_CAMPAIGN, status: 'cancelled' })
     if (pathname === '/campaigns/7/recipients') {
       return init?.method === 'POST' ? upload() : json({ items: [], total: 0, page: 1, page_size: 50 })
@@ -338,7 +343,7 @@ describe('NewCampaignPage', () => {
     }
 
     function saveDraft() {
-      saveWizard({
+      saveWizard(USER.id, {
         ...initialWizardState(),
         campaignId: 7,
         details: DETAILS,
@@ -443,7 +448,7 @@ describe('NewCampaignPage', () => {
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(resume()).toBeInTheDocument()
-      expect(loadWizard()?.campaignId).toBe(7)
+      expect(loadWizard(USER.id)?.campaignId).toBe(7)
       expect(writes(fetchMock)).toEqual([])
     })
 
@@ -458,7 +463,7 @@ describe('NewCampaignPage', () => {
       await user.click(await confirmNew())
 
       expect(await screen.findByLabelText('Nome')).toHaveValue('')
-      expect(loadWizard()).toBeNull()
+      expect(loadWizard(USER.id)).toBeNull()
       expect(posts(fetchMock, '/campaigns/7/cancel')).toHaveLength(1)
       expect(posts(fetchMock, '/campaigns')).toEqual([])
 
@@ -490,7 +495,7 @@ describe('NewCampaignPage', () => {
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(resume()).toBeInTheDocument()
-      expect(loadWizard()?.campaignId).toBe(7)
+      expect(loadWizard(USER.id)?.campaignId).toBe(7)
     })
 
     it('atualizar a página volta à escolha, com tudo guardado', async () => {
@@ -502,15 +507,15 @@ describe('NewCampaignPage', () => {
       await user.click(resume())
       await user.clear(await screen.findByLabelText('Nome'))
       await user.type(screen.getByLabelText('Nome'), 'Editada')
-      await waitFor(() => expect(loadWizard()?.details.name).toBe('Editada'))
+      await waitFor(() => expect(loadWizard(USER.id)?.details.name).toBe('Editada'))
 
       unmount()
       renderPage()
 
       await screen.findByRole('button', { name: 'Retomar campanha' })
       expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
-      expect(loadWizard()?.details.name).toBe('Editada')
-      expect(loadWizard()?.mapping.phone).toBe('telefone')
+      expect(loadWizard(USER.id)?.details.name).toBe('Editada')
+      expect(loadWizard(USER.id)?.mapping.phone).toBe('telefone')
     })
 
     it('sem conseguir ler a campanha, oferece tentar de novo e explica o descarte', async () => {
@@ -527,24 +532,24 @@ describe('NewCampaignPage', () => {
 
       expect(await screen.findByText('Campanha não encontrada.')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Tentar de novo' })).toBeInTheDocument()
-      expect(loadWizard()?.campaignId).toBe(7)
+      expect(loadWizard(USER.id)?.campaignId).toBe(7)
       expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
 
       await user.click(screen.getByRole('button', { name: 'Descartar e criar nova campanha' }))
 
       expect(await screen.findByLabelText('Nome')).toHaveValue('')
-      expect(loadWizard()).toBeNull()
+      expect(loadWizard(USER.id)).toBeNull()
       expect(writes(fetchMock)).toEqual([])
     })
   })
 
   it('campanha que saiu de rascunho vai para o detalhe e não pode ser retomada', async () => {
-    saveWizard({ ...initialWizardState(), campaignId: 7 })
+    saveWizard(USER.id, { ...initialWizardState(), campaignId: 7 })
     const fetchMock = stubApi({ campaign: { ...CAMPAIGN, status: 'running' } })
     renderPage()
 
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/campanhas/7'))
-    expect(loadWizard()).toBeNull()
+    expect(loadWizard(USER.id)).toBeNull()
     expect(writes(fetchMock)).toEqual([])
   })
 
@@ -893,7 +898,7 @@ describe('NewCampaignPage', () => {
       await validate(user)
       await report()
 
-      const stored = JSON.stringify(loadWizard())
+      const stored = JSON.stringify(loadWizard(USER.id))
       expect(stored).not.toContain('5521997436706')
       expect(stored).not.toContain('Ana')
     })
@@ -1044,7 +1049,7 @@ describe('NewCampaignPage', () => {
         '/campanhas/7',
       )
       expect(screen.queryByRole('region', { name: 'Mapeamento e validação' })).not.toBeInTheDocument()
-      expect(loadWizard()).toBeNull()
+      expect(loadWizard(USER.id)).toBeNull()
     })
 
     it('zero válidos trava o avanço e explica', async () => {
@@ -1321,7 +1326,7 @@ describe('NewCampaignPage', () => {
       })
 
       it('retomar depois de recarregar abre a revisão e, ao voltar, pede o arquivo', async () => {
-        saveWizard({
+        saveWizard(USER.id, {
           ...initialWizardState(),
           campaignId: 7,
           lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
@@ -1346,7 +1351,7 @@ describe('NewCampaignPage', () => {
       describe('versões revisadas', () => {
         const WINDOW = { send_window_start: '10:00:00', send_window_end: '18:00:00' }
         const configButton = () => screen.findByRole('button', { name: 'Confirmar configuração' })
-        const stored = () => loadWizard()
+        const stored = () => loadWizard(USER.id)
         const OUTCOMES = { button_outcomes: { '0': 'interest', '1': 'opt_out' } }
         const keepButton = () => screen.findByRole('button', { name: 'Manter minha alteração' })
         const patches = (fetchMock: ReturnType<typeof stubApi>) =>
@@ -1620,7 +1625,7 @@ describe('NewCampaignPage', () => {
 
         it('rascunho sem base na Tela 3 pede confirmação, mesmo com revisão guardada', async () => {
           stubServer()
-          saveWizard({
+          saveWizard(USER.id, {
             ...initialWizardState(),
             campaignId: 7,
             details: { ...initialWizardState().details, name: 'Bodytech' },
@@ -1998,7 +2003,7 @@ describe('NewCampaignPage', () => {
               expected_config_version: 0,
             })
             expect(server.current.status).toBe('running')
-            expect(loadWizard()).toBeNull()
+            expect(loadWizard(USER.id)).toBeNull()
             expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
           })
 
@@ -2777,7 +2782,7 @@ describe('NewCampaignPage', () => {
             await user.click(await screen.findByRole('button', { name: 'Descartar campanha' }))
 
             await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent(/^\/campanhas$/))
-            expect(loadWizard()).toBeNull()
+            expect(loadWizard(USER.id)).toBeNull()
           })
 
           it('descartar cancela só depois de confirmar', async () => {
@@ -2791,7 +2796,7 @@ describe('NewCampaignPage', () => {
 
             await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent(/^\/campanhas$/))
             expect(posts(fetchMock, '/campaigns/7/cancel')).toHaveLength(1)
-            expect(loadWizard()).toBeNull()
+            expect(loadWizard(USER.id)).toBeNull()
           })
         })
 
@@ -2853,30 +2858,27 @@ describe('NewCampaignPage', () => {
           expect(screen.getByRole('button', { name: /Revisão e disparo/ })).toBeDisabled()
         })
 
-        it('sessionStorage antigo retoma os dados sem autorizar a revisão', async () => {
+        it('sessionStorage antigo, sem dono, não é restaurado nem oferece retomada', async () => {
           sessionStorage.setItem(
             'disparador.nova_campanha',
             JSON.stringify({
-              version: 1,
+              version: 2,
               snapshot: {
                 campaignId: 7,
-                details: { ...initialWizardState().details, name: 'Bodytech' },
-                savedDetails: { ...initialWizardState().details, name: 'Bodytech' },
+                details: { ...initialWizardState().details, name: 'De quem?' },
+                savedDetails: { ...initialWizardState().details, name: 'De quem?' },
                 mapping: initialWizardState().mapping,
                 schedule: { mode: 'now' },
-                lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
+                lastUpload: null,
               },
             }),
           )
           stubServer()
-          const user = userEvent.setup()
           renderPage()
 
-          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
-
-          expect(await screen.findByLabelText('Nome')).toHaveValue('Bodytech')
-          expect(screen.getByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
-          expect(screen.getByRole('button', { name: /Revisão e disparo/ })).toBeDisabled()
+          expect(await screen.findByLabelText('Nome')).toHaveValue('')
+          expect(screen.queryByRole('button', { name: 'Retomar campanha' })).not.toBeInTheDocument()
+          expect(sessionStorage.getItem('disparador.nova_campanha')).toBeNull()
         })
 
         it('campanha iniciada em outra aba interrompe a edição e oferece o detalhe', async () => {

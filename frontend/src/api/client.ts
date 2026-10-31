@@ -15,7 +15,7 @@ type Operation<P extends keyof paths, M extends HttpMethod> = paths[P] extends R
   : never
 
 // `?` no padrão: o gerador marca `query?` quando nenhum parâmetro é obrigatório.
-type ParamsOf<Op, K extends 'query' | 'path'> = Op extends {
+type ParamsOf<Op, K extends 'query' | 'path' | 'header'> = Op extends {
   parameters: { [P in K]?: infer T }
 }
   ? T
@@ -38,6 +38,7 @@ type ResponseOf<Op> = Op extends { responses: infer R }
 export interface RequestOptions<Op> {
   path?: ParamsOf<Op, 'path'>
   query?: ParamsOf<Op, 'query'>
+  header?: ParamsOf<Op, 'header'>
   body?: JsonBodyOf<Op>
   /** Corpo que não é JSON: upload de arquivo ou formulário. */
   form?: FormData | URLSearchParams
@@ -111,12 +112,13 @@ async function send<Op>(
   template: string,
   options: RequestOptions<Op> = {},
 ): Promise<Response> {
-  const { path, query, body, form, auth = true, signal } = options
+  const { path, query, header, body, form, auth = true, signal } = options
   const token = auth ? getToken() : null
 
   const headers = new Headers({ Accept: 'application/json' })
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
+  for (const [name, value] of Object.entries(header ?? {})) headers.set(name, String(value))
 
   let response: Response
   try {
