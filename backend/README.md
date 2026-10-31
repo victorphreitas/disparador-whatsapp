@@ -249,6 +249,9 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
 - **Estados** (`campaign_state.TRANSITIONS`): `draft → scheduled | running | cancelled`; `scheduled → running |
   paused | cancelled`; `running → paused | completed | cancelled`; `paused → running | cancelled`. Qualquer outra →
   409 `invalid_transition`. Toda transição grava `campaign.transition` no audit_log.
+- **Janela** (`send_window_start`, `send_window_end`, `SEND_WINDOW_*`): hora do dia recorrente em `APP_TIMEZONE`,
+  `HH:MM` ou `HH:MM:SS`. Início inclusivo, fim exclusivo, sem cruzar a meia-noite. Offset, `Z`, fração de segundo ou
+  número → 422 na API e erro no boot pelo `.env`, nunca descartados.
 - **Destinatários** (`POST /campaigns/{id}/recipients`, só em draft): CSV do Apêndice 13.3 + `mapping` JSON:
 
   ```json
@@ -299,7 +302,10 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
   ```
 
   As duas versões são obrigatórias: inteiros não negativos, com os valores apresentados na revisão. Ausentes ou
-  inválidas → 422, sem efeito colateral. `scheduled_at` é opcional (vazio = começar agora) e precisa de fuso.
+  inválidas → 422, sem efeito colateral. `scheduled_at` é opcional (vazio = começar agora) e é um **instante**:
+  ISO 8601 com data, hora e fuso (`2030-07-01T09:00:00-03:00` e `2030-07-01T12:00:00Z` são o mesmo momento). Sem
+  fuso, só data ou timestamp numérico → 422; instante passado → 422 `scheduled_in_past`. Pode cair fora da janela:
+  a campanha entra em `running` na hora marcada e o envio espera a janela abrir.
   Tudo ou nada, com a campanha e os templates travados na transação. Nesta ordem: lista igual à revisada (409
   `recipients_changed`), configuração igual à revisada (409 `campaign_config_changed`), horário no futuro (422
   `scheduled_in_past`), ≥ 1 válido (422 `no_valid_recipients`), categoria suportada (409
