@@ -17,6 +17,7 @@ dist/
 .env
 .env.*
 !.env.example
+.e2e/
 
 # ---------- Diversos ----------
 .DS_Store

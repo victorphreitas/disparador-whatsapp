@@ -44,6 +44,13 @@ Outros alvos: `make help`, `make db-psql`, `make db-logs`, `make db-down`, `make
 `make fmt`, `make lock`, `make migration m="descricao"`, `make ngrok`.
 Detalhes do backend em [`backend/README.md`](backend/README.md).
 
+## Validação E2E manual
+
+`make e2e-up` sobe API (8001) e Vite (5174) num banco descartável, com o provedor mock e sem worker, e
+`make e2e-down` derruba tudo e apaga o banco. Nunca aponte a API de validação para o banco de desenvolvimento à
+mão: antes de cada escrita, `scripts/e2e_db.py` confere a URL efetiva, pergunta ao servidor em qual banco a conexão
+caiu e exige o marcador gravado na criação. Na dúvida, interrompe sem escrever.
+
 ## Documentação
 
 Em [`docs/`](docs/README.md): PRD (PDF), fluxograma, [modelo de dados](docs/modelo_dados.md) e o plano de construção com os prompts
