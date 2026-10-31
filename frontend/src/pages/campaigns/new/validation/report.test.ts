@@ -50,6 +50,7 @@ describe('motivos', () => {
       valid: 1,
       skipped: 1,
       removed: 0,
+      recipients_version: 1,
       by_reason: { NO_OPT_IN: 1, PARAM_SANITIZED: 4 },
       sample_invalid: [],
     }

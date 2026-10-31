@@ -273,6 +273,7 @@ async def upload_recipients(
                 "valid": result.valid,
                 "skipped": result.skipped,
                 "removed": result.removed,
+                "recipients_version": result.recipients_version,
                 "by_reason": dict(result.by_reason),
             },
         )
@@ -286,6 +287,7 @@ async def upload_recipients(
             "valid": result.valid,
             "skipped": result.skipped,
             "removed": result.removed,
+            "recipients_version": result.recipients_version,
             "by_reason": dict(result.by_reason),
             "sample_invalid": result.sample_invalid,
         }
@@ -523,11 +525,16 @@ async def start_campaign(
     user: AnalystUser,
     session: SessionDep,
     settings: SettingsDep,
-    body: StartIn | None = None,
+    body: StartIn,
 ) -> CampaignOut:
     campaign = await _get_campaign(session, campaign_id)
     await campaign_service.start(
-        session, campaign, user=user, settings=settings, scheduled_at=body.scheduled_at if body else None
+        session,
+        campaign,
+        user=user,
+        settings=settings,
+        expected_recipients_version=body.expected_recipients_version,
+        scheduled_at=body.scheduled_at,
     )
     await session.commit()
     await session.refresh(campaign)

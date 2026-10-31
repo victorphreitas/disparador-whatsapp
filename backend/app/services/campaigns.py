@@ -166,6 +166,7 @@ async def start(
     *,
     user: User,
     settings: Settings,
+    expected_recipients_version: int,
     scheduled_at: datetime | None,
 ) -> int:
     """draft → scheduled|running; destinatários draft → queued. Devolve quantos entraram na fila.
@@ -175,6 +176,17 @@ async def start(
     # Trava a campanha: dois starts simultâneos não enfileiram nem auditam duas vezes.
     await session.refresh(campaign, with_for_update=True)
     ensure_draft(campaign)
+    # Sob a trava que o upload também usa: a lista não muda entre esta comparação e a fila (D27).
+    if campaign.recipients_version != expected_recipients_version:
+        raise AppError(
+            "recipients_changed",
+            "A lista de destinatários mudou depois da revisão. Revise a lista antes de disparar.",
+            status_code=409,
+            details={
+                "expected_recipients_version": expected_recipients_version,
+                "recipients_version": campaign.recipients_version,
+            },
+        )
     now = datetime.now(UTC)
     if scheduled_at is not None and scheduled_at <= now:
         raise AppError("scheduled_in_past", "O horário agendado já passou.", status_code=422)
@@ -236,6 +248,7 @@ async def start(
         user=user,
         data={
             "queued": count,
+            "recipients_version": campaign.recipients_version,
             "scheduled_at": scheduled_at.isoformat() if scheduled_at else None,
             "cost_usd_max": str(cost["cost_usd_max"]),
         },

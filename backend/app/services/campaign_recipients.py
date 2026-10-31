@@ -4,6 +4,7 @@ Só entra na fila o que é válido: cada linha vira 'draft' (válida) ou 'skippe
 [{code, message, level}]. Os códigos são estáveis (frontend e export dependem deles).
 """
 
+import json
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -77,6 +78,7 @@ class UploadResult:
     valid: int = 0
     skipped: int = 0
     removed: int = 0  # linhas de uploads anteriores apagadas por replace
+    recipients_version: int = 0
     by_reason: Counter[str] = field(default_factory=Counter)
     sample_invalid: list[dict[str, Any]] = field(default_factory=list)
 
@@ -425,6 +427,7 @@ async def import_recipients(
     existing = list(
         await session.scalars(select(CampaignRecipient).where(CampaignRecipient.campaign_id == campaign.id))
     )
+    previous_list = _effective_list(existing, campaign.template_fingerprints)
     by_contact = {r.contact_id: r for r in existing if r.contact_id is not None}
     by_raw = {r.raw_phone: r for r in existing if r.contact_id is None and r.raw_phone is not None}
 
@@ -488,8 +491,35 @@ async def import_recipients(
         existing = [r for r in existing if id(r) in touched]
 
     campaign.template_fingerprints = _merge_fingerprints(campaign, existing, touched, ctx.templates_by_id)
+    final = {id(r): r for r in [*existing, *touched.values()]}.values()
+    # Na mesma transação e sob a trava do início da função: lista e versão só mudam juntas.
+    if _effective_list(final, campaign.template_fingerprints) != previous_list:
+        campaign.recipients_version += 1
+    result.recipients_version = campaign.recipients_version
     await session.flush()
     return result
+
+
+def _effective_list(recipients: Iterable[CampaignRecipient], fingerprints: dict[str, str]) -> list[str]:
+    """O que seria enviado, sem depender da ordem: quem recebe, qual template e com quais valores.
+
+    Linhas ignoradas ficam de fora porque não saem. O fingerprint entra porque o mesmo template, com outro
+    conteúdo, é outra mensagem.
+    """
+    return sorted(
+        json.dumps(
+            [
+                r.contact_id or r.raw_phone,
+                r.template_id,
+                fingerprints.get(str(r.template_id)),
+                r.params,
+                r.header_media_url,
+            ],
+            sort_keys=True,
+        )
+        for r in recipients
+        if r.status is RecipientStatus.DRAFT
+    )
 
 
 def _merge_fingerprints(

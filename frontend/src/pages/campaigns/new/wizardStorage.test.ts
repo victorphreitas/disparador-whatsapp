@@ -8,6 +8,7 @@ const RESULT: UploadResult = {
   valid: 1,
   skipped: 1,
   removed: 0,
+  recipients_version: 1,
   by_reason: { NO_OPT_IN: 1 },
   sample_invalid: [{ row: 2, phone: '21999998888', errors: [] }],
 }

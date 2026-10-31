@@ -17,6 +17,7 @@ const RESULT: UploadResult = {
   valid: 8,
   skipped: 2,
   removed: 0,
+  recipients_version: 1,
   by_reason: {},
   sample_invalid: [],
 }

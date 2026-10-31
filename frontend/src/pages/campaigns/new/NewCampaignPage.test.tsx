@@ -93,6 +93,7 @@ const UPLOAD = {
   valid: 2,
   skipped: 2,
   removed: 3,
+  recipients_version: 2,
   by_reason: { NO_OPT_IN: 2, SUPPRESSED: 1, PARAM_SANITIZED: 1 },
   sample_invalid: [
     {

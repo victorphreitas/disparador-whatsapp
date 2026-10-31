@@ -82,6 +82,7 @@ class CampaignOut(BaseModel):
     button_outcomes: dict[str, str]
     budget_cap_usd: Decimal | None
     estimated_cost_usd: Decimal | None
+    recipients_version: int
     created_by: int
     approved_by: int | None
     approved_by_name: str | None = None
@@ -100,6 +101,9 @@ class CampaignPage(BaseModel):
 
 
 class StartIn(BaseModel):
+    expected_recipients_version: int = Field(
+        strict=True, ge=0, description="recipients_version da lista apresentada na revisão"
+    )
     scheduled_at: datetime | None = Field(default=None, description="Vazio = começar agora")
 
     @field_validator("scheduled_at")
@@ -190,6 +194,7 @@ class UploadOut(BaseModel):
     valid: int
     skipped: int
     removed: int  # linhas de uploads anteriores apagadas por replace
+    recipients_version: int
     by_reason: dict[str, int]
     sample_invalid: list[InvalidRow]
 

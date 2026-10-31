@@ -596,6 +596,8 @@ export interface components {
             budget_cap_usd: string | null;
             /** Estimated Cost Usd */
             estimated_cost_usd: string | null;
+            /** Recipients Version */
+            recipients_version: number;
             /** Created By */
             created_by: number;
             /** Approved By */
@@ -1050,6 +1052,11 @@ export interface components {
         /** StartIn */
         StartIn: {
             /**
+             * Expected Recipients Version
+             * @description recipients_version da lista apresentada na revisão
+             */
+            expected_recipients_version: number;
+            /**
              * Scheduled At
              * @description Vazio = começar agora
              */
@@ -1230,6 +1237,8 @@ export interface components {
             skipped: number;
             /** Removed */
             removed: number;
+            /** Recipients Version */
+            recipients_version: number;
             /** By Reason */
             by_reason: {
                 [key: string]: number;
@@ -2240,9 +2249,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["StartIn"] | null;
+                "application/json": components["schemas"]["StartIn"];
             };
         };
         responses: {
