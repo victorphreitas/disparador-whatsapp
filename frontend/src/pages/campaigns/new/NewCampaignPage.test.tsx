@@ -93,6 +93,7 @@ function stubCampaignFlow(createResponse: () => Response = () => json(FILE_CAMPA
     if (pathname === '/auth/me') return json(USER)
     if (pathname === '/health') return json(HEALTH)
     if (pathname === '/campaigns' && init?.method === 'POST') return createResponse()
+    if (pathname === '/campaigns/7/cancel') return json({ ...FILE_CAMPAIGN, status: 'cancelled' })
     if (pathname === '/campaigns/7') return json(FILE_CAMPAIGN)
     if (pathname === '/templates') return json([TEMPLATE])
     if (pathname === '/templates/3') return json({ ...TEMPLATE, issues: [] })
@@ -163,41 +164,211 @@ describe('NewCampaignPage', () => {
     expect(await screen.findByRole('heading', { name: 'Nova campanha' })).toBeInTheDocument()
   })
 
-  it('oferece retomar o rascunho sem escrever nada ao abrir', async () => {
-    saveWizard({ ...initialWizardState(), campaignId: 7 })
-    const fetchMock = stubApi()
-    renderPage()
+  describe('retomada de rascunho', () => {
+    const DETAILS = { ...initialWizardState().details, name: 'Bodytech', ratePerSecond: '5' }
+    const MAPPING = {
+      ...initialWizardState().mapping,
+      phone: 'telefone',
+      name: 'nome',
+      optIn: 'opt_in',
+      template: { mode: 'fixed' as const, templateId: 3 },
+    }
 
-    expect(await screen.findByText(/campanha em andamento: Bodytech/)).toBeInTheDocument()
-    expect(writes(fetchMock)).toEqual([])
-  })
+    function saveDraft() {
+      saveWizard({
+        ...initialWizardState(),
+        campaignId: 7,
+        details: DETAILS,
+        savedDetails: DETAILS,
+        mapping: MAPPING,
+      })
+    }
 
-  it('retomar pede o arquivo de novo, sem criar outra campanha', async () => {
-    saveWizard({ ...initialWizardState(), campaignId: 7 })
-    const fetchMock = stubApi()
-    const user = userEvent.setup()
-    renderPage()
+    const choice = () => screen.findByRole('heading', { name: /campanha em rascunho: "Bodytech" \(#7\)/ })
+    const resume = () => screen.getByRole('button', { name: 'Retomar campanha' })
+    const startNew = () => screen.getByRole('button', { name: 'Criar nova campanha' })
+    const confirmNew = () => screen.findByRole('button', { name: 'Cancelar rascunho e criar nova' })
 
-    const banner = (await screen.findByText(/campanha em andamento/)).closest('[role="alert"]')
-    await user.click(within(banner as HTMLElement).getByRole('button', { name: 'Continuar' }))
+    it('mostra só a escolha: sem formulário, sem etapas e sem ação concorrente', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      renderPage()
 
-    expect(await screen.findByText(/O arquivo não fica salvo/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Mapeamento e validação/ })).toBeDisabled()
-    expect(writes(fetchMock)).toEqual([])
-  })
+      await choice()
 
-  it('descartar cancela o rascunho e limpa o que estava guardado', async () => {
-    saveWizard({ ...initialWizardState(), campaignId: 7 })
-    const fetchMock = stubApi()
-    const user = userEvent.setup()
-    renderPage()
+      expect(resume()).toBeInTheDocument()
+      expect(startNew()).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Arquivo CSV')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Campanha e arquivo/ })).not.toBeInTheDocument()
+      expect(screen.getByText(/O arquivo CSV não fica salvo/)).toBeInTheDocument()
+      expect(screen.getByText(/O rascunho atual é cancelado/)).toBeInTheDocument()
+      expect(writes(fetchMock)).toEqual([])
+    })
 
-    await user.click(await screen.findByRole('button', { name: 'Descartar' }))
+    it('enquanto carrega, também não abre o formulário', async () => {
+      saveDraft()
+      stubCampaignFlow()
+      renderPage()
 
-    await waitFor(() => expect(loadWizard()).toBeNull())
-    expect(writes(fetchMock)).toHaveLength(1)
-    expect(String(writes(fetchMock)[0][0])).toMatch(/\/campaigns\/7\/cancel$/)
-    expect(screen.queryByText(/campanha em andamento/)).not.toBeInTheDocument()
+      await screen.findByRole('heading', { name: 'Nova campanha' })
+
+      expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+      await choice()
+    })
+
+    it('retomar preserva dados e mapeamento, pede o CSV e nunca faz POST', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await choice()
+
+      await user.click(resume())
+
+      expect(await screen.findByText(/O arquivo não fica salvo/)).toBeInTheDocument()
+      expect(screen.getByLabelText('Nome')).toHaveValue('Bodytech')
+      expect(screen.getByLabelText('Ritmo (mensagens por segundo)')).toHaveValue('5')
+      expect(screen.getByRole('button', { name: /Mapeamento e validação/ })).toBeDisabled()
+      expect(screen.getAllByRole('button', { name: 'Continuar' })).toHaveLength(1)
+
+      await user.upload(
+        screen.getByLabelText('Arquivo CSV'),
+        new File([CSV], 'lista.csv', { type: 'text/csv' }),
+      )
+      await user.click(await screen.findByRole('button', { name: 'Continuar' }))
+
+      const template = await screen.findByRole('combobox', { name: 'Template da campanha' })
+      expect(template).toHaveTextContent('oferta_produto (pt_BR)')
+      expect(screen.getByRole('combobox', { name: /^Telefone/ })).toHaveTextContent('telefone')
+      expect(posts(fetchMock, '/campaigns')).toEqual([])
+    })
+
+    it('funciona só com teclado e leva o foco ao assistente', async () => {
+      saveDraft()
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      const { container } = renderPage()
+      await choice()
+
+      resume().focus()
+      await user.keyboard('{Enter}')
+
+      await screen.findByLabelText('Nome')
+      expect(document.activeElement).toBe(container.querySelector('[tabindex="-1"]'))
+    })
+
+    it('criar nova campanha exige confirmação; desistir mantém o rascunho', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await choice()
+
+      await user.click(startNew())
+
+      expect(await confirmNew()).toBeInTheDocument()
+      expect(screen.getByRole('dialog')).toHaveTextContent('não poderá ser retomado')
+      expect(writes(fetchMock)).toEqual([])
+
+      await user.click(screen.getByRole('button', { name: 'Manter rascunho' }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(resume()).toBeInTheDocument()
+      expect(loadWizard()?.campaignId).toBe(7)
+      expect(writes(fetchMock)).toEqual([])
+    })
+
+    it('confirmar cancela o rascunho, limpa o guardado e a nova campanha faz um POST só', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      const user = userEvent.setup()
+      renderPage()
+      await choice()
+
+      await user.click(startNew())
+      await user.click(await confirmNew())
+
+      expect(await screen.findByLabelText('Nome')).toHaveValue('')
+      expect(loadWizard()).toBeNull()
+      expect(posts(fetchMock, '/campaigns/7/cancel')).toHaveLength(1)
+      expect(posts(fetchMock, '/campaigns')).toEqual([])
+
+      await user.upload(
+        screen.getByLabelText('Arquivo CSV'),
+        new File([CSV], 'Nova.csv', { type: 'text/csv' }),
+      )
+      await user.dblClick(await screen.findByRole('button', { name: 'Continuar' }))
+
+      await screen.findByRole('region', { name: 'Mapeamento e validação' })
+      expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+    })
+
+    it('se o cancelamento falha, o rascunho continua guardado', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      const implementation = fetchMock.getMockImplementation() as typeof fetch
+      fetchMock.mockImplementation(async (input, init) =>
+        String(input).endsWith('/cancel')
+          ? json({ error: { code: 'x', message: 'Falhou.' } }, 500)
+          : implementation(input, init),
+      )
+      const user = userEvent.setup()
+      renderPage()
+      await choice()
+
+      await user.click(startNew())
+      await user.click(await confirmNew())
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(resume()).toBeInTheDocument()
+      expect(loadWizard()?.campaignId).toBe(7)
+    })
+
+    it('atualizar a página volta à escolha, com tudo guardado', async () => {
+      saveDraft()
+      stubCampaignFlow()
+      const user = userEvent.setup()
+      const { unmount } = renderPage()
+      await choice()
+      await user.click(resume())
+      await user.clear(await screen.findByLabelText('Nome'))
+      await user.type(screen.getByLabelText('Nome'), 'Editada')
+      await waitFor(() => expect(loadWizard()?.details.name).toBe('Editada'))
+
+      unmount()
+      renderPage()
+
+      await screen.findByRole('button', { name: 'Retomar campanha' })
+      expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+      expect(loadWizard()?.details.name).toBe('Editada')
+      expect(loadWizard()?.mapping.phone).toBe('telefone')
+    })
+
+    it('sem conseguir ler a campanha, oferece tentar de novo e explica o descarte', async () => {
+      saveDraft()
+      const fetchMock = stubCampaignFlow()
+      const implementation = fetchMock.getMockImplementation() as typeof fetch
+      fetchMock.mockImplementation(async (input, init) =>
+        new URL(String(input)).pathname === '/campaigns/7'
+          ? json({ error: { code: 'not_found', message: 'Campanha não encontrada.' } }, 404)
+          : implementation(input, init),
+      )
+      const user = userEvent.setup()
+      renderPage()
+
+      expect(await screen.findByText('Campanha não encontrada.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Tentar de novo' })).toBeInTheDocument()
+      expect(loadWizard()?.campaignId).toBe(7)
+      expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Descartar e criar nova campanha' }))
+
+      expect(await screen.findByLabelText('Nome')).toHaveValue('')
+      expect(loadWizard()).toBeNull()
+      expect(writes(fetchMock)).toEqual([])
+    })
   })
 
   it('campanha que saiu de rascunho vai para o detalhe e não pode ser retomada', async () => {
