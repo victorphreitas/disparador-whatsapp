@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { focusManager } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -35,6 +35,26 @@ const CAMPAIGN = {
   button_outcomes: {},
 }
 const FILE_CAMPAIGN = { ...CAMPAIGN, wa_provider: 'mock' }
+const ESTIMATE = {
+  valid: 2,
+  by_category: {
+    MARKETING: {
+      count: 2,
+      endpoint: 'messages',
+      unit_price_usd: '0.0625',
+      cost_usd_expected: '0.11',
+      cost_usd_max: '0.13',
+    },
+  },
+  expected_delivered: 2,
+  cost_usd_expected: '0.11',
+  cost_usd_max: '0.13',
+  cost_brl_expected: '0.61',
+  surcharge_note: null,
+  messaging_limit: { limit: 250, used_last_24h: 10, available_now: 240, days_needed: 1 },
+  budget_cap_usd: null,
+  budget_ok: true,
+}
 const HEALTH = { status: 'ok', env: 'development', provider: 'mock', sandbox: true, db: 'ok' }
 
 const CSV = [
@@ -62,6 +82,14 @@ const TEMPLATE = {
     { index: 0, type: 'QUICK_REPLY', text: 'Tenho interesse' },
     { index: 1, type: 'QUICK_REPLY', text: 'Parar promoções' },
   ],
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined
+  const promise = new Promise<T>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
 }
 
 function json(body: unknown, status = 200) {
@@ -178,6 +206,19 @@ function patchCampaign(store: { current: Record<string, unknown> }, body: Record
   return json(store.current)
 }
 
+const refusal = (code: string, status = 409) => json({ error: { code, message: `Recusa: ${code}.` } }, status)
+
+/** As mesmas verificações do start real, na mesma ordem. */
+function startCampaign(store: { current: Record<string, unknown> }, body: Record<string, unknown>) {
+  const { current } = store
+  if (current.status !== 'draft') return refusal('campaign_not_draft')
+  if (body.expected_recipients_version !== current.recipients_version) return refusal('recipients_changed')
+  if (body.expected_config_version !== current.config_version) return refusal('campaign_config_changed')
+  const scheduledAt = (body.scheduled_at as string | undefined) ?? null
+  store.current = { ...current, status: scheduledAt ? 'scheduled' : 'running', scheduled_at: scheduledAt }
+  return json(store.current)
+}
+
 function stubCampaignFlow(
   createResponse: () => Response = () => json(FILE_CAMPAIGN, 201),
   {
@@ -185,6 +226,9 @@ function stubCampaignFlow(
     preview = (index: number) => json(recipientPreview(index)),
     valid = 2,
     store = { current: { ...FILE_CAMPAIGN } as Record<string, unknown> },
+    estimate = (): Response | Promise<Response> => json(ESTIMATE),
+    start = (body: Record<string, unknown>): Response | Promise<Response> =>
+      startCampaign(store, body),
   } = {},
 ) {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
@@ -193,10 +237,17 @@ function stubCampaignFlow(
     if (pathname === '/health') return json(HEALTH)
     if (pathname === '/campaigns' && init?.method === 'POST') return createResponse()
     if (pathname === '/campaigns/7/cancel') return json({ ...FILE_CAMPAIGN, status: 'cancelled' })
-    if (pathname === '/campaigns/7/recipients') return upload()
+    if (pathname === '/campaigns/7/recipients') {
+      return init?.method === 'POST' ? upload() : json({ items: [], total: 0, page: 1, page_size: 50 })
+    }
+    if (pathname === '/campaigns/7/failures') return json([])
     if (pathname === '/campaigns/7/recipients/export.csv') return new Response('linha;motivo\n')
     if (pathname === '/campaigns/7/preview') {
       return preview(Number(new URL(String(input)).searchParams.get('index')))
+    }
+    if (pathname === '/campaigns/7/estimate') return estimate()
+    if (pathname === '/campaigns/7/start') {
+      return start(JSON.parse(String(init?.body)) as Record<string, unknown>)
     }
     if (pathname === '/campaigns/7' && init?.method === 'PATCH') {
       return patchCampaign(store, JSON.parse(String(init.body)) as Record<string, unknown>)
@@ -1309,12 +1360,14 @@ describe('NewCampaignPage', () => {
 
         afterEach(() => focusManager.setFocused(undefined))
 
-        function stubServer() {
+        function stubServer(options: Parameters<typeof stubCampaignFlow>[1] = {}) {
           // Já com a sugestão da Tela 2: gravá-la não muda nada e a versão continua em 0.
           const server = { current: { ...FILE_CAMPAIGN, ...OUTCOMES } as Record<string, unknown> }
           const fetchMock = stubCampaignFlow(undefined, {
             store: server,
             upload: () => json({ ...UPLOAD, recipients_version: server.current.recipients_version }),
+            start: (body) => startCampaign(server, body),
+            ...options,
           })
           return { server, fetchMock }
         }
@@ -1459,7 +1512,7 @@ describe('NewCampaignPage', () => {
           const mine = within(screen.getByRole('group', { name: 'Sua alteração' }))
           expect(current.getByText('9 msg/s')).toBeInTheDocument()
           expect(current.getByText('Sem teto')).toBeInTheDocument()
-          expect(mine.getByText('US$ 30')).toBeInTheDocument()
+          expect(mine.getByText('US$ 30,00')).toBeInTheDocument()
 
           const before = patches(fetchMock).length
           await user.click(screen.getByRole('button', { name: 'Usar os valores atuais' }))
@@ -1487,7 +1540,7 @@ describe('NewCampaignPage', () => {
 
           await keepButton()
           const mine = within(screen.getByRole('group', { name: 'Sua alteração' }))
-          expect(mine.getByText('US$ 30')).toBeInTheDocument()
+          expect(mine.getByText('US$ 30,00')).toBeInTheDocument()
           expect(mine.getByText('9 msg/s')).toBeInTheDocument()
 
           await user.click(await keepButton())
@@ -1796,6 +1849,764 @@ describe('NewCampaignPage', () => {
           })
         })
 
+        describe('início da campanha', () => {
+          const originalTz = process.env.TZ
+          const NAME = 'Bodytech'
+          const reviewButton = (name: string | RegExp = 'Revisar e disparar') =>
+            screen.findByRole('button', { name })
+          const scheduleInput = () => screen.getByLabelText('Data e hora em São Paulo')
+          const starts = (fetchMock: ReturnType<typeof stubApi>) => posts(fetchMock, '/campaigns/7/start')
+          const startBody = (fetchMock: ReturnType<typeof stubApi>) =>
+            JSON.parse(String(starts(fetchMock)[0][1]?.body)) as unknown
+          const pick = (value: string) => fireEvent.change(scheduleInput(), { target: { value } })
+
+          afterEach(() => {
+            process.env.TZ = originalTz
+          })
+
+          async function ready(user: User, name?: string | RegExp) {
+            await approved(user)
+            const button = await reviewButton(name)
+            await waitFor(() => expect(button).toBeEnabled())
+            return button
+          }
+
+          async function openDialog(user: User, name?: string | RegExp) {
+            await user.click(await ready(user, name))
+            return within(await screen.findByRole('dialog'))
+          }
+
+          async function typeName(user: User, dialog: ReturnType<typeof within>) {
+            await user.type(dialog.getByLabelText(/Digite o nome da campanha/), NAME)
+          }
+
+          async function confirmStart(user: User) {
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+            await user.click(confirm)
+          }
+
+          it('nada chama o start sem o clique na confirmação', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+
+            expect(dialog.getByRole('button', { name: 'Disparar 2 mensagens' })).toBeDisabled()
+            await user.click(dialog.getByRole('button', { name: 'Cancelar' }))
+
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+            expect(starts(fetchMock)).toEqual([])
+            expect(stored()?.campaignId).toBe(7)
+          })
+
+          it('enquanto a conferência não termina, o nome digitado não libera a confirmação', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            const review = await ready(user)
+            const implementation = fetchMock.getMockImplementation() as typeof fetch
+            const held = deferred<Response>()
+            fetchMock.mockImplementation(async (input, init) => {
+              const read = new URL(String(input)).pathname === '/campaigns/7' && init?.method !== 'POST'
+              return read ? (await held.promise).clone() : implementation(input, init)
+            })
+
+            await user.click(review)
+            const dialog = within(await screen.findByRole('dialog'))
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+
+            expect(confirm).toBeDisabled()
+            await user.click(confirm)
+            expect(starts(fetchMock)).toEqual([])
+
+            held.resolve(json({ ...server.current, counts: { draft: 2 } }))
+            await waitFor(() => expect(confirm).toBeEnabled())
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('abrir foca o diálogo, sem rolar até o campo do nome', async () => {
+            stubServer()
+            const user = userEvent.setup()
+            await openDialog(user)
+
+            await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus())
+            await user.tab()
+            expect(screen.getByLabelText(/Digite o nome da campanha/)).toHaveFocus()
+          })
+
+          it('Esc fecha e devolve o foco ao botão de revisão', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await openDialog(user)
+
+            await user.keyboard('{Escape}')
+
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+            await waitFor(() => expect(reviewButton()).resolves.toHaveFocus())
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('recusa do start leva o foco ao aviso, não ao corpo da página', async () => {
+            stubServer({ start: async () => refusal('campaign_config_changed', 409) })
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            const notice = (await screen.findByText('A configuração de envio mudou')).closest('[tabindex="-1"]')
+            await waitFor(() => expect(notice).toHaveFocus())
+            await new Promise((done) => setTimeout(done, 10))
+            expect(notice).toHaveFocus()
+          })
+
+          it('mostra o resumo completo antes de confirmar', async () => {
+            const { server } = stubServer()
+            const user = userEvent.setup()
+            server.current = { ...server.current, name: NAME }
+            const dialog = await openDialog(user)
+
+            expect(dialog.getByText('SIMULAÇÃO — Nenhuma mensagem real será enviada.')).toBeInTheDocument()
+            expect(dialog.getByText('oferta_produto (pt_BR)')).toBeInTheDocument()
+            expect(dialog.getByText('Agora, ao confirmar')).toBeInTheDocument()
+            expect(dialog.getByText(/US\$ 0,11, no máximo US\$ 0,13/)).toBeInTheDocument()
+            expect(dialog.getByText(/Botão 2: Opt-out/)).toBeInTheDocument()
+            expect(dialog.getAllByText('Padrão do sistema')).toHaveLength(2)
+            expect(dialog.getByText('Sem teto')).toBeInTheDocument()
+            expect(dialog.getByText(/não envia tudo de uma vez/)).toBeInTheDocument()
+          })
+
+          it('provedor real não mostra o aviso de simulação', async () => {
+            const { server } = stubServer()
+            server.current = { ...server.current, wa_provider: 'd360' }
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+
+            expect(dialog.queryByText(/SIMULAÇÃO/)).not.toBeInTheDocument()
+          })
+
+          it('enviar agora: manda as versões revisadas, sem horário, limpa a sessão e abre a campanha', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/campanhas/7'))
+            expect(startBody(fetchMock)).toEqual({
+              expected_recipients_version: UPLOAD.recipients_version,
+              expected_config_version: 0,
+            })
+            expect(server.current.status).toBe('running')
+            expect(loadWizard()).toBeNull()
+            expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+          })
+
+          it('agendar: manda ISO com offset explícito e mostra o horário de São Paulo', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+
+            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            pick('2030-07-01T09:00')
+            await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
+            expect(screen.getByText(/Início em 01\/07\/2030, 09:00/)).toBeInTheDocument()
+            await user.click(await reviewButton('Revisar e agendar'))
+            const dialog = within(await screen.findByRole('dialog'))
+            expect(dialog.getByRole('heading', { name: 'Agendar a campanha' })).toBeInTheDocument()
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+            await user.click(confirm)
+
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/campanhas/7'))
+            expect(startBody(fetchMock)).toMatchObject({ scheduled_at: '2030-07-01T09:00:00-03:00' })
+            expect(server.current.status).toBe('scheduled')
+          })
+
+          it.each(['Asia/Tokyo', 'America/New_York', 'UTC'])(
+            'navegador em %s manda o mesmo horário de São Paulo',
+            async (tz) => {
+              process.env.TZ = tz
+              const { fetchMock } = stubServer()
+              const user = userEvent.setup()
+              await approved(user)
+
+              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              pick('2030-07-01T23:30')
+              await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
+              await user.click(await reviewButton('Revisar e agendar'))
+              const dialog = within(await screen.findByRole('dialog'))
+              await typeName(user, dialog)
+              const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+              await waitFor(() => expect(confirm).toBeEnabled())
+              await user.click(confirm)
+
+              await waitFor(() => expect(starts(fetchMock)).toHaveLength(1))
+              expect(startBody(fetchMock)).toMatchObject({ scheduled_at: '2030-07-01T23:30:00-03:00' })
+            },
+          )
+
+          it.each([
+            ['no passado', '2020-01-01T10:00', 'já passou'],
+            ['inexistente', '2018-11-04T00:30', 'não existe'],
+            ['repetido', '2019-02-16T23:30', 'duas vezes'],
+          ])('horário %s: explica no campo e não deixa seguir', async (_, value, message) => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+
+            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            pick(value)
+
+            expect(await screen.findByRole('alert')).toHaveTextContent(message)
+            expect(scheduleInput()).toHaveAttribute('aria-invalid', 'true')
+            expect(await reviewButton('Revisar e agendar')).toBeDisabled()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('avisa quando o horário cai fora da janela, sem bloquear', async () => {
+            const { server } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            server.current = { ...server.current, ...WINDOW, config_version: 1 }
+            focusWindow()
+            await user.click(await configButton())
+
+            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            pick('2030-07-01T20:00')
+
+            expect(await screen.findByText(/fora da janela de envio \(10:00 às 18:00\)/)).toBeInTheDocument()
+            await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
+          })
+
+          it('configuração mudada com o diálogo aberto trava a confirmação', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+
+            server.current = { ...server.current, config_version: 3 }
+            focusWindow()
+
+            expect(await dialog.findByText('Confirme a configuração de envio para continuar.')).toBeInTheDocument()
+            expect(dialog.getByRole('button', { name: /mensage/ })).toBeDisabled()
+            await user.keyboard('{Enter}')
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('configuração mudada antes de abrir: a conferência ao abrir também trava', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            const button = await ready(user)
+            server.current = { ...server.current, config_version: 3 }
+
+            await user.click(button)
+
+            const dialog = within(await screen.findByRole('dialog'))
+            expect(await dialog.findByText('Confirme a configuração de envio para continuar.')).toBeInTheDocument()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('lista mudada com o diálogo aberto volta a exigir validação', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await openDialog(user)
+
+            server.current = { ...server.current, recipients_version: 9 }
+            focusWindow()
+
+            expect(await screen.findByText('A lista de destinatários mudou')).toBeInTheDocument()
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+            expect(screen.getByRole('region', { name: 'Mapeamento e validação' })).toBeInTheDocument()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('refetch não troca as versões enviadas: start com versão revisada antiga é impossível', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await ready(user)
+
+            server.current = { ...server.current, config_version: 1 }
+            focusWindow()
+
+            await configButton()
+            expect(stored()?.reviewedConfigVersion).toBe(0)
+            expect(await reviewButton()).toBeDisabled()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('estimativa de outra versão some da tela e não libera o início', async () => {
+            const answer = deferred<Response>()
+            const estimate = vi.fn(async () => json(ESTIMATE))
+            const { server } = stubServer({ estimate })
+            const user = userEvent.setup()
+            await approved(user)
+            expect(await screen.findByText(/US\$ 0,11/)).toBeInTheDocument()
+
+            estimate.mockImplementation(async () => (await answer.promise).clone())
+            server.current = { ...server.current, config_version: 1 }
+            focusWindow()
+            await configButton()
+            await user.click(await configButton())
+
+            await waitFor(() => expect(screen.queryByText(/US\$ 0,11/)).not.toBeInTheDocument())
+            expect(await screen.findByText('Calculando a estimativa…')).toBeInTheDocument()
+            expect(await reviewButton()).toBeDisabled()
+
+            answer.resolve(json({ ...ESTIMATE, cost_usd_expected: '0.22' }))
+            expect(await screen.findByText(/US\$ 0,22/)).toBeInTheDocument()
+          })
+
+          it('resposta antiga da estimativa não ocupa o lugar da nova', async () => {
+            const old = deferred<Response>()
+            const estimate = vi.fn((): Promise<Response> => old.promise)
+            const { server } = stubServer({ estimate })
+            const user = userEvent.setup()
+            await approved(user)
+
+            estimate.mockImplementation(async () => json({ ...ESTIMATE, cost_usd_expected: '0.22' }))
+            server.current = { ...server.current, config_version: 1 }
+            focusWindow()
+            await user.click(await configButton())
+            expect(await screen.findByText(/US\$ 0,22/)).toBeInTheDocument()
+
+            await act(async () => {
+              old.resolve(json({ ...ESTIMATE, cost_usd_expected: '9.99' }))
+              await old.promise
+            })
+
+            expect(screen.getByText(/US\$ 0,22/)).toBeInTheDocument()
+            expect(screen.queryByText(/US\$ 9,99/)).not.toBeInTheDocument()
+          })
+
+          it('abrir o diálogo refaz a estimativa, e N vem da mais recente', async () => {
+            const estimate = vi.fn(async () => json(ESTIMATE))
+            stubServer({ estimate })
+            const user = userEvent.setup()
+            const button = await ready(user)
+            const before = estimate.mock.calls.length
+            estimate.mockImplementation(async () => json({ ...ESTIMATE, cost_usd_max: '0.77' }))
+
+            await user.click(button)
+
+            const dialog = within(await screen.findByRole('dialog'))
+            expect(await dialog.findByText(/no máximo US\$ 0,77/)).toBeInTheDocument()
+            expect(estimate.mock.calls.length).toBeGreaterThan(before)
+          })
+
+          it('estimativa indisponível não libera o início e deixa tentar de novo', async () => {
+            const estimate = vi.fn(async () => json({ error: { code: 'internal_error', message: 'Falhou.' } }, 500))
+            const { fetchMock } = stubServer({ estimate })
+            const user = userEvent.setup()
+            await approved(user)
+
+            expect(await screen.findByText('A estimativa não está disponível.', {}, { timeout: 4000 })).toBeInTheDocument()
+            expect(await reviewButton()).toBeDisabled()
+            estimate.mockImplementation(async () => json(ESTIMATE))
+            await user.click(within(screen.getByRole('region', { name: 'Estimativa de custo' })).getByRole('button', { name: /Tentar/ }))
+
+            await waitFor(async () => expect(await reviewButton()).toBeEnabled())
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('estimativa que falha ao abrir o diálogo não deixa confirmar', async () => {
+            const estimate = vi.fn(async () => json(ESTIMATE))
+            const { fetchMock } = stubServer({ estimate })
+            const user = userEvent.setup()
+            const button = await ready(user)
+            estimate.mockImplementation(async () => json({ error: { code: 'internal_error', message: 'Falhou.' } }, 500))
+
+            await user.click(button)
+
+            const dialog = within(await screen.findByRole('dialog'))
+            await typeName(user, dialog)
+            expect(await dialog.findByText('Não é possível confirmar agora', {}, { timeout: 4000 })).toBeInTheDocument()
+            expect(dialog.getByRole('button', { name: /mensage/ })).toBeDisabled()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('orçamento insuficiente mostra a relação com o teto e bloqueia', async () => {
+            const { fetchMock } = stubServer({
+              estimate: () => json({ ...ESTIMATE, budget_cap_usd: '0.05', budget_ok: false }),
+            })
+            const user = userEvent.setup()
+            await approved(user)
+
+            expect(await screen.findByText('O custo passa do teto de orçamento')).toBeInTheDocument()
+            expect(screen.getByText(/O custo máximo estimado é US\$ 0,13 e o teto é US\$ 0,05/)).toBeInTheDocument()
+            expect(await reviewButton()).toBeDisabled()
+            await user.click(screen.getByRole('button', { name: 'Ajustar o teto' }))
+
+            expect(await screen.findByLabelText('Teto de orçamento (US$)')).toBeInTheDocument()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('com teto, mostra que o custo cabe', async () => {
+            stubServer({ estimate: () => json({ ...ESTIMATE, budget_cap_usd: '5.00' }) })
+            const user = userEvent.setup()
+            await approved(user)
+
+            expect(await screen.findByText(/custo máximo estimado de US\$ 0,13 cabe no teto de US\$ 5,00/)).toBeInTheDocument()
+          })
+
+          it('avisa o estimado que não é o cobrado e os dias necessários', async () => {
+            const messagingLimit = { ...ESTIMATE.messaging_limit, available_now: 0, days_needed: 3 }
+            stubServer({ estimate: () => json({ ...ESTIMATE, messaging_limit: messagingLimit }) })
+            const user = userEvent.setup()
+            await approved(user)
+
+            expect(await screen.findByText(/cerca de 3 dias/)).toBeInTheDocument()
+            expect(screen.getByText(/não é o valor cobrado/)).toBeInTheDocument()
+          })
+
+          it('contagem divergente entre estimativa e validação bloqueia', async () => {
+            stubServer({ estimate: () => json({ ...ESTIMATE, valid: 5 }) })
+            const user = userEvent.setup()
+            await approved(user)
+
+            expect(await screen.findByText(/não confere com a validação/)).toBeInTheDocument()
+            expect(await reviewButton()).toBeDisabled()
+          })
+
+          it('dois envios no mesmo instante, antes de a tela reagir, geram um único start', async () => {
+            const answer = deferred<Response>()
+            const start = vi.fn(() => answer.promise)
+            stubServer({ start })
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+            const form = confirm.closest('form') as HTMLFormElement
+
+            act(() => {
+              fireEvent.submit(form)
+              fireEvent.submit(form)
+            })
+
+            await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+            answer.resolve(json({ ...FILE_CAMPAIGN, status: 'running' }))
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/campanhas/7'))
+            expect(start).toHaveBeenCalledTimes(1)
+          })
+
+          it('o horário vence com o diálogo aberto: não chama o start e explica no campo', async () => {
+            const start = vi.fn(async () => json(FILE_CAMPAIGN))
+            stubServer({ start })
+            vi.useFakeTimers({ toFake: ['Date'], now: new Date('2030-07-01T11:50:00Z') })
+            try {
+              const user = userEvent.setup()
+              await approved(user)
+              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              pick('2030-07-01T09:00')
+              await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
+              await user.click(await reviewButton('Revisar e agendar'))
+              const dialog = within(await screen.findByRole('dialog'))
+              await typeName(user, dialog)
+              const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+              await waitFor(() => expect(confirm).toBeEnabled())
+
+              vi.setSystemTime(new Date('2030-07-01T12:01:00Z'))
+              await user.click(confirm)
+
+              expect(await screen.findByRole('alert')).toHaveTextContent('já passou')
+              expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+              expect(start).not.toHaveBeenCalled()
+            } finally {
+              vi.useRealTimers()
+            }
+          })
+
+          it('duplo clique e Enter durante o envio geram um único start', async () => {
+            const answer = deferred<Response>()
+            const start = vi.fn(() => answer.promise)
+            const { server } = stubServer({ start })
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+
+            await user.dblClick(confirm)
+            await user.keyboard('{Enter}')
+            await user.keyboard('{Escape}')
+
+            expect(start).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('dialog')).toBeInTheDocument()
+            answer.resolve(json({ ...server.current, status: 'running' }))
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/campanhas/7'))
+            expect(start).toHaveBeenCalledTimes(1)
+          })
+
+          it.each([
+            ['rede', () => Promise.reject(new TypeError('Failed to fetch'))],
+            ['500', async () => json({ error: { code: 'internal_error', message: 'Falhou.' } }, 500)],
+          ])('falha ambígua (%s) com campanha em rascunho: não repete e só permite novo clique', async (_, fail) => {
+            const start = vi.fn(fail)
+            const { fetchMock } = stubServer({ start })
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            expect(await screen.findByText('A campanha não foi iniciada')).toBeInTheDocument()
+            expect(start).toHaveBeenCalledTimes(1)
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+            await waitFor(async () => expect(await reviewButton()).toBeEnabled())
+            expect(start).toHaveBeenCalledTimes(1)
+            expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+            expect(stored()).toMatchObject({ campaignId: 7, reviewedConfigVersion: 0 })
+          })
+
+          it('falha ambígua com a campanha já iniciada: não repete e leva a ela', async () => {
+            const { server, fetchMock } = stubServer({
+              start: () => {
+                server.current = { ...server.current, status: 'running' }
+                return Promise.reject(new TypeError('Failed to fetch'))
+              },
+            })
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            expect(await screen.findByRole('link', { name: 'Abrir a campanha' })).toHaveAttribute('href', '/campanhas/7')
+            expect(screen.getByText(/já saiu de rascunho. Nada foi repetido/)).toBeInTheDocument()
+            expect(starts(fetchMock)).toHaveLength(1)
+            expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+          })
+
+          it('a conferência não aceita um GET que saiu antes do start', async () => {
+            const { server, fetchMock } = stubServer({
+              start: () => {
+                server.current = { ...server.current, status: 'running' }
+                return Promise.reject(new TypeError('Failed to fetch'))
+              },
+            })
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+            const implementation = fetchMock.getMockImplementation() as typeof fetch
+            const before = deferred<Response>()
+            let reads = 0
+            fetchMock.mockImplementation(async (input, init) => {
+              const read = new URL(String(input)).pathname === '/campaigns/7' && init?.method !== 'POST'
+              if (read && (reads += 1) === 1) return (await before.promise).clone()
+              return implementation(input, init)
+            })
+            const draft = json({ ...server.current, counts: { draft: 2 } })
+            focusWindow()
+            await waitFor(() => expect(reads).toBe(1))
+
+            await user.click(confirm)
+
+            expect(await screen.findByRole('link', { name: 'Abrir a campanha' })).toBeInTheDocument()
+            before.resolve(draft)
+            expect(screen.queryByText('A campanha não foi iniciada')).not.toBeInTheDocument()
+          })
+
+          it('falha ambígua sem conseguir conferir: trava até verificar', async () => {
+            const { fetchMock } = stubServer({ start: () => Promise.reject(new TypeError('Failed to fetch')) })
+            const implementation = fetchMock.getMockImplementation() as typeof fetch
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+            fetchMock.mockImplementation(async (input, init) =>
+              new URL(String(input)).pathname === '/campaigns/7'
+                ? Promise.reject(new TypeError('Failed to fetch'))
+                : implementation(input, init),
+            )
+
+            await user.click(confirm)
+
+            expect(await screen.findByText('Não foi possível conferir a campanha')).toBeInTheDocument()
+            expect(await reviewButton()).toBeDisabled()
+            expect(screen.getByRole('button', { name: 'Verificar de novo' })).toBeInTheDocument()
+            expect(starts(fetchMock)).toHaveLength(1)
+          })
+
+          it('campaign_not_draft recupera o estado e oferece a campanha', async () => {
+            const { fetchMock, server } = stubServer()
+            const user = userEvent.setup()
+            const dialog = await openDialog(user)
+            await typeName(user, dialog)
+            server.current = { ...server.current, status: 'running' }
+            const confirm = dialog.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+
+            await user.click(confirm)
+
+            expect(await screen.findByText('Recusa: campaign_not_draft.')).toBeInTheDocument()
+            expect(screen.getByRole('link', { name: 'Abrir a campanha' })).toBeInTheDocument()
+            expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+            expect(starts(fetchMock)).toHaveLength(1)
+          })
+
+          it.each([
+            ['recipients_changed', 409, 'A lista de destinatários mudou', 'Mapeamento e validação'],
+            ['template_changed', 409, 'Um template mudou depois da validação', 'Mapeamento e validação'],
+            ['template_not_approved', 409, 'Um template não está mais aprovado', 'Mapeamento e validação'],
+            ['template_category_unsupported', 409, 'A categoria de um template não pode ser enviada', 'Mapeamento e validação'],
+            ['no_valid_recipients', 422, 'Nenhum destinatário válido', 'Mapeamento e validação'],
+            ['budget_exceeded', 409, 'O custo passa do teto de orçamento', 'Campanha e arquivo'],
+            ['campaign_config_changed', 409, 'A configuração de envio mudou', 'Revisão e disparo'],
+            ['validation_error', 422, 'Não foi possível continuar', 'Revisão e disparo'],
+          ])('%s leva à saída certa, sem repetir', async (code, status, title, region) => {
+            const start = vi.fn(async () => refusal(code, status))
+            stubServer({ start })
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            expect(await screen.findByText(title)).toBeInTheDocument()
+            expect(await screen.findByRole('region', { name: region })).toBeInTheDocument()
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+            expect(start).toHaveBeenCalledTimes(1)
+          })
+
+          it('campaign_config_changed exige confirmar de novo', async () => {
+            stubServer({ start: async () => refusal('campaign_config_changed') })
+            const user = userEvent.setup()
+
+            await confirmStart(user)
+
+            expect(await configButton()).toBeInTheDocument()
+            expect(stored()?.reviewedConfigVersion).toBeNull()
+            expect(await reviewButton()).toBeDisabled()
+          })
+
+          it('scheduled_in_past da API aparece no campo', async () => {
+            const { fetchMock } = stubServer({ start: async () => refusal('scheduled_in_past', 422) })
+            const user = userEvent.setup()
+            await approved(user)
+            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            pick('2030-07-01T09:00')
+            await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
+            await user.click(await reviewButton('Revisar e agendar'))
+            const dialog = within(await screen.findByRole('dialog'))
+            await typeName(user, dialog)
+            const confirm = dialog.getByRole('button', { name: 'Agendar 2 mensagens' })
+            await waitFor(() => expect(confirm).toBeEnabled())
+
+            await user.click(confirm)
+
+            expect(await screen.findByRole('alert')).toHaveTextContent('Recusa: scheduled_in_past.')
+            expect(starts(fetchMock)).toHaveLength(1)
+
+            pick('2030-07-01T09:05')
+            await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+          })
+
+          it('voltar e retornar não aprova nada nem chama o start', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await openReview(user)
+
+            await user.click(screen.getByRole('button', { name: 'Voltar' }))
+            await user.click(await screen.findByRole('button', { name: 'Continuar para a revisão' }))
+
+            expect(await configButton()).toBeInTheDocument()
+            expect(stored()?.reviewedConfigVersion).toBeNull()
+            expect(await reviewButton()).toBeDisabled()
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('recarregar a Tela 3 não dispara nada e mantém o agendamento', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            pick('2030-07-01T09:00')
+            await waitFor(() => expect(stored()?.schedule).toMatchObject({ mode: 'scheduled' }))
+
+            await reload(user)
+
+            expect(await screen.findByRole('radio', { name: 'Agendar' })).toBeChecked()
+            expect(scheduleInput()).toHaveValue('2030-07-01T09:00')
+            expect(starts(fetchMock)).toEqual([])
+          })
+
+          it('teclado: abre, confirma com Enter e Esc fecha sem iniciar', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            const button = await ready(user)
+
+            button.focus()
+            await user.keyboard('{Enter}')
+            await screen.findByRole('dialog')
+            await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus())
+            await user.keyboard('{Escape}')
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+            expect(starts(fetchMock)).toEqual([])
+
+            button.focus()
+            await user.keyboard('{Enter}')
+            const reopened = within(await screen.findByRole('dialog'))
+            expect(reopened.getByLabelText(/Digite o nome da campanha/)).toHaveValue('')
+            const confirm = reopened.getByRole('button', { name: 'Disparar 2 mensagens' })
+            await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus())
+            await user.tab()
+            await user.keyboard(`${NAME}`)
+            await waitFor(() => expect(confirm).toBeEnabled())
+            await user.keyboard('{Enter}')
+
+            await waitFor(() => expect(starts(fetchMock)).toHaveLength(1))
+          })
+
+          it('teclado: a escolha do início funciona pelas setas', async () => {
+            stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+
+            screen.getByRole('radio', { name: 'Enviar agora' }).focus()
+            await user.keyboard('{ArrowRight}')
+
+            expect(screen.getByRole('radio', { name: 'Agendar' })).toBeChecked()
+            expect(scheduleInput()).toBeInTheDocument()
+          })
+
+          it('descartar sai do assistente mesmo quando a recarga mostra a campanha cancelada primeiro', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            const implementation = fetchMock.getMockImplementation() as typeof fetch
+            const slow = deferred<Response>()
+            fetchMock.mockImplementation((input, init) => {
+              const { pathname } = new URL(String(input))
+              if (pathname === '/campaigns/7/cancel') {
+                server.current = { ...server.current, status: 'cancelled' }
+              }
+              // A campanha volta antes da estimativa: é a ordem que troca a tela durante o cancelamento.
+              if (pathname === '/campaigns/7/estimate' && server.current.status === 'cancelled') {
+                return slow.promise
+              }
+              return implementation(input, init)
+            })
+
+            await user.click(screen.getByRole('button', { name: 'Descartar' }))
+            await user.click(await screen.findByRole('button', { name: 'Descartar campanha' }))
+
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent(/^\/campanhas$/))
+            expect(loadWizard()).toBeNull()
+          })
+
+          it('descartar cancela só depois de confirmar', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+
+            await user.click(screen.getByRole('button', { name: 'Descartar' }))
+            expect(posts(fetchMock, '/campaigns/7/cancel')).toEqual([])
+            await user.click(await screen.findByRole('button', { name: 'Descartar campanha' }))
+
+            await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent(/^\/campanhas$/))
+            expect(posts(fetchMock, '/campaigns/7/cancel')).toHaveLength(1)
+            expect(loadWizard()).toBeNull()
+          })
+        })
+
         it('recarregar preserva a aprovação quando nada mudou', async () => {
           stubServer()
           const user = userEvent.setup()
@@ -1818,7 +2629,7 @@ describe('NewCampaignPage', () => {
           await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
 
           expect(await screen.findByText('A configuração mudou depois da sua revisão')).toBeInTheDocument()
-          expect(screen.getByText('US$ 12')).toBeInTheDocument()
+          expect(screen.getByText('US$ 12,00')).toBeInTheDocument()
           expect(stored()?.reviewedConfigVersion).toBe(0)
         })
 

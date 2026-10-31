@@ -10,7 +10,7 @@ const RATE_FORMAT = /^\d{1,2}([.,]\d{1,2})?$/
 const BUDGET_FORMAT = /^\d{1,10}([.,]\d{1,2})?$/
 
 /** Decimais vão como string, com ponto: Number() arredondaria o que o usuário digitou. */
-const toDecimal = (value: string) => value.trim().replace(',', '.')
+export const toDecimal = (value: string) => value.trim().replace(',', '.')
 
 function isRate(value: string): boolean {
   if (!value.trim()) return true

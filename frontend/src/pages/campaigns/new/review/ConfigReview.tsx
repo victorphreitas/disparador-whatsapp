@@ -3,7 +3,9 @@ import type { Dispatch } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { formatUSD } from '@/lib/format'
 
+import { toDecimal } from '../campaignDetails'
 import { OUTCOME_LABELS } from '../recipientMapping'
 import {
   configReview,
@@ -40,7 +42,7 @@ export function ConfigValues({
       </div>
       <div>
         <dt className="text-xs text-muted-foreground">Teto de orçamento</dt>
-        <dd>{budgetCapUsd ? `US$ ${budgetCapUsd}` : 'Sem teto'}</dd>
+        <dd>{budgetCapUsd ? formatUSD(Number(toDecimal(budgetCapUsd))) : 'Sem teto'}</dd>
       </div>
       {buttons.length > 0 && (
         <div className="sm:col-span-3">

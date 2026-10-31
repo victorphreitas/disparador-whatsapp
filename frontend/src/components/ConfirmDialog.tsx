@@ -1,5 +1,5 @@
 import { LoaderCircle } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -35,6 +35,18 @@ export function ConfirmDialog({
   pending = false,
   onConfirm,
 }: ConfirmDialogProps) {
+  // Dois cliques no mesmo instante chegam aqui antes de `pending` desabilitar o botão.
+  const confirmed = useRef(false)
+  useEffect(() => {
+    if (!pending) confirmed.current = false
+  }, [pending, open])
+
+  const confirm = () => {
+    if (confirmed.current) return
+    confirmed.current = true
+    onConfirm()
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -46,7 +58,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
-          <Button variant={confirmVariant} disabled={pending} onClick={onConfirm}>
+          <Button variant={confirmVariant} disabled={pending} onClick={confirm}>
             {pending && <LoaderCircle className="animate-spin" aria-hidden />}
             {confirmLabel}
           </Button>

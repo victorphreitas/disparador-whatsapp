@@ -15,7 +15,9 @@ export function InterruptedNotice({ state }: { state: WizardState }) {
         <p>
           {state.notice?.action === 'stop'
             ? state.notice.message
-            : 'Ela saiu de rascunho, talvez em outra aba.'}
+            : state.startGuard === 'ready'
+              ? 'Ela saiu de rascunho, talvez em outra aba.'
+              : 'A resposta do início não chegou, mas ela já saiu de rascunho. Nada foi repetido.'}
         </p>
         <Link to={`/campanhas/${state.campaignId}`} className="underline">
           Abrir a campanha

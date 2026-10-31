@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 
-import { useCampaign } from '@/api/campaigns'
+import { type Campaign, useCampaign } from '@/api/campaigns'
 import { PageHeader } from '@/components/PageHeader'
+import { formatDateTime } from '@/lib/format'
 
 import { toServerCampaign } from './campaignDetails'
 import { ResumeChoice } from './ResumeChoice'
@@ -20,6 +23,22 @@ export function NewCampaignPage() {
 
   const interrupted = isInterrupted(state)
   const { verify } = useStartRecovery(state.campaignId, dispatch)
+  const navigate = useNavigate()
+
+  /** A sessão vale até o assistente acabar. A navegação desmonta a página no mesmo render. */
+  const leave = (path: string) => {
+    clearWizard()
+    navigate(path, { replace: true })
+  }
+
+  const handleStarted = (started: Campaign) => {
+    toast.success(
+      started.status === 'scheduled'
+        ? `Campanha agendada para ${formatDateTime(started.scheduled_at)}, horário de São Paulo.`
+        : 'Campanha iniciada. As mensagens saem no ritmo e na janela configurados.',
+    )
+    leave(`/campanhas/${started.id}`)
+  }
 
   useEffect(() => {
     if (pending) return
@@ -39,6 +58,11 @@ export function NewCampaignPage() {
   useEffect(() => {
     if (!pending && chose.current) wizard.current?.focus()
   }, [pending])
+
+  // A tela que originou a ação pode ter sumido: o foco acompanha o aviso, no topo do assistente.
+  useEffect(() => {
+    if (state.notice || interrupted) wizard.current?.focus()
+  }, [state.notice, interrupted])
 
   const canEnter = useMemo(
     () => (step: Parameters<typeof canEnterStep>[1]) => canEnterStep(state, step),
@@ -68,7 +92,9 @@ export function NewCampaignPage() {
             }}
           />
         ) : interrupted ? (
-          <InterruptedNotice state={state} />
+          <div ref={wizard} tabIndex={-1} className="outline-none">
+            <InterruptedNotice state={state} />
+          </div>
         ) : (
           <div ref={wizard} tabIndex={-1} className="space-y-5 outline-none">
             <WizardStepper
@@ -85,7 +111,14 @@ export function NewCampaignPage() {
               />
             )}
             {state.step === 2 && <MappingStep state={state} dispatch={dispatch} />}
-            {state.step === 3 && <ReviewStep state={state} dispatch={dispatch} />}
+            {state.step === 3 && (
+              <ReviewStep
+                state={state}
+                dispatch={dispatch}
+                onStarted={handleStarted}
+                onDiscarded={() => leave('/campanhas')}
+              />
+            )}
           </div>
         )}
       </div>

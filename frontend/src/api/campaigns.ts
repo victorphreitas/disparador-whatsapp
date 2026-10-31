@@ -61,8 +61,15 @@ export function useCampaign(campaignId: number | null) {
   })
 }
 
-/** Lê o estado de agora, ignorando o cache. Uma resposta perdida não diz o que aconteceu no servidor. */
-export function fetchCampaignNow(queryClient: QueryClient, campaignId: number): Promise<Campaign> {
+/**
+ * Lê o estado de agora, ignorando o cache. Uma resposta perdida não diz o que aconteceu no servidor. O GET
+ * em andamento é cancelado: ele pode ter saído antes do pedido que se quer conferir.
+ */
+export async function fetchCampaignNow(
+  queryClient: QueryClient,
+  campaignId: number,
+): Promise<Campaign> {
+  await queryClient.cancelQueries({ queryKey: campaignKey(campaignId), exact: true })
   return queryClient.fetchQuery({
     queryKey: campaignKey(campaignId),
     queryFn: ({ signal }) =>
@@ -183,15 +190,22 @@ export function useUploadRecipients() {
   })
 }
 
-export function useCampaignEstimate(campaignId: number | null) {
+/**
+ * A resposta não diz a que versões se refere, então elas entram na chave: mudou a lista ou a configuração,
+ * a estimativa anterior sai de cena e uma resposta atrasada não tem como ocupar o lugar da nova.
+ */
+export function useCampaignEstimate(
+  campaignId: number | null,
+  versions: { recipients: number; config: number } | null,
+) {
   return useQuery({
-    queryKey: [...CAMPAIGNS_KEY, campaignId, 'estimate'],
+    queryKey: [...CAMPAIGNS_KEY, campaignId, 'estimate', versions],
     queryFn: ({ signal }) =>
       api.get('/campaigns/{campaign_id}/estimate', {
         path: { campaign_id: campaignId ?? 0 },
         signal,
       }),
-    enabled: campaignId !== null,
+    enabled: campaignId !== null && versions !== null,
     staleTime: 0,
     refetchOnMount: 'always',
   })
@@ -215,7 +229,7 @@ interface StartInput {
   /** A versão da lista apresentada na revisão: sem ela, o backend recusa o início. */
   expectedRecipientsVersion: number
   expectedConfigVersion: number
-  /** ISO com offset (`saoPauloLocalToIso`). Ausente = começar agora. */
+  /** ISO com offset explícito. Ausente = começar agora. */
   scheduledAt?: string
 }
 
@@ -237,7 +251,8 @@ export function useStartCampaign() {
           ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
         },
       }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    // Sem esperar o GET: quem chamou conclui o início antes de a campanha aparecer fora de rascunho.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
     retry: false,
     meta: { silent: true },
   })
@@ -248,7 +263,8 @@ export function useCancelCampaign() {
   return useMutation({
     mutationFn: (campaignId: number) =>
       api.post('/campaigns/{campaign_id}/cancel', { path: { campaign_id: campaignId } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    // Sem esperar o GET: quem chamou sai da tela antes de a campanha aparecer cancelada nela.
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
   })
 }
 
