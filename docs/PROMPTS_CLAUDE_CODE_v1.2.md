@@ -1,15 +1,15 @@
 <div class="cover">
 <p class="kicker">Plano de construção + Prompts para o Claude Code</p>
 <h1 class="title">Disparador de Campanhas WhatsApp · Pulso / Cluster</h1>
-<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F03.2.1</p>
+<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F03.3</p>
 <p class="meta">Base: Plano v1.1 (29/10/2026), PRD v1.0 (28/10/2026), código e testes em 30/10/2026. Responsável técnico: Victor Freitas.
 Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Estratégia: construir tudo em sandbox, sem contratar a 360dialog.</p>
 </div>
 
 <div class="here">
 <p class="here-k">VOCÊ ESTÁ AQUI</p>
-<p class="here-t">➤ PRÓXIMA TAREFA: F03.3 — Validação, relatório e preview</p>
-<p class="here-s">F03.2 e F03.2.1 concluídos e commitados. Depois dela: F03.4 → F03.5 → E2-VAL → B09.</p>
+<p class="here-t">➤ PRÓXIMA TAREFA: F03.4 — Estimativa, agendamento e confirmação</p>
+<p class="here-s">F03.3 concluído e commitado. O F03.4 exige aprovar antes o contrato de versão da lista (D27). Depois dela: F03.5 → E2-VAL → B09.</p>
 </div>
 
 <h2 class="plain">STATUS ATUAL DO DESENVOLVIMENTO</h2>
@@ -20,13 +20,12 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 <tr><td rowspan="3">1. Backend: enviar</td><td>B00–B03, B06, B07</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>B04, B05</td><td><span class="st part">◐ VALIDAR</span></td><td>Validado em mock e com HTTP simulado. Teste real na Meta e no sandbox 360dialog sem evidência.</td></tr>
 <tr><td>B08</td><td><span class="st part">◐ VALIDAR</span></td><td>Validado em mock. Critério manual com <code>WA_PROVIDER=meta</code> sem evidência.</td></tr>
-<tr><td rowspan="9">2. Frontend: enviar</td><td>F01, F02</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
+<tr><td rowspan="8">2. Frontend: enviar</td><td>F01, F02</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>F03.0, F03.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>F04</td><td><span class="st part">◐ VALIDAR</span></td><td>Commitado. Cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.</td></tr>
 <tr><td>F04.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
-<tr><td>F03.2, F03.2.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
-<tr class="rownext"><td><strong>F03.3</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Validação e preview.</td></tr>
-<tr><td>F03.4</td><td><span class="st todo">○ FUTURO</span></td><td>Custo, agendamento e disparo.</td></tr>
+<tr><td>F03.2, F03.2.1, F03.3</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
+<tr class="rownext"><td><strong>F03.4</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Custo, agendamento e disparo, com a versão da lista conferida no start (D27).</td></tr>
 <tr><td>F03.5</td><td><span class="st todo">○ FUTURO</span></td><td>E2E do assistente.</td></tr>
 <tr><td>E2-VAL</td><td><span class="st todo">○ FUTURO</span></td><td>Homologação da Etapa 2; libera o B09.</td></tr>
 <tr><td>3. Backend: escutar</td><td>B09, B10, B11, B12</td><td><span class="st todo">○ FUTURO</span></td><td>Webhook, processador, funil, inbox.</td></tr>
@@ -38,7 +37,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 
 **Legenda:** <span class="st done">✔ VERDE</span> concluído e validado · <span class="st part">◐ LARANJA</span> implementado, validação pendente · <span class="st next">➤ AMARELO</span> próxima tarefa a executar · <span class="st todo">○ CINZA</span> pendente para etapas futuras.
 
-**Qualidade em 30/10/2026:** backend 590 testes passando, ruff e mypy sem erros; frontend 345 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.**
+**Qualidade em 31/10/2026:** backend 603 testes passando, ruff e mypy sem erros; frontend 403 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.** Validação manual no navegador: só pelo ambiente isolado de `make e2e-up`.
 
 <div class="pagebreak"></div>
 
@@ -52,7 +51,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 - [A4. Ordem de execução v1.2](#a4-ordem-de-execução-v12)
 - [A5. Checkpoints A–G](#a5-checkpoints-ag)
 - [A6. Divergências encontradas](#a6-divergências-encontradas)
-- [A7. Decisões complementares D15–D25](#a7-decisões-complementares-d15d25)
+- [A7. Decisões complementares D15–D27](#a7-decisões-complementares-d15d27)
 - [A8. Requisitos órfãos e decisões pendentes](#a8-requisitos-órfãos-e-decisões-pendentes)
 - [A9. O que mudou da v1.1 para a v1.2](#a9-o-que-mudou-da-v11-para-a-v12)
 
@@ -111,8 +110,11 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | 30/10 | `0f48ead` | F03.2: precedência de consentimento no upload de campanha |
 | 30/10 | `19f68d6` | F03.2: Telas 1 e 2 do assistente |
 | 30/10 | `1940335` | F03.2.1: escolha explícita na retomada do rascunho |
+| 31/10 | `0dd8ce4` | F03.3: `removed` na resposta do upload |
+| 31/10 | `e65395f` | F03.3: validação, relatório, preview e integridade da validação |
+| 31/10 | `68347b9` | Ambiente E2E isolado com guarda do banco descartável |
 
-**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). F03.0, F03.1 e F03.2 foram feitas; a Tela 3 segue como placeholder, e a Tela 2 ainda não valida destinatários. O F04 e o F04.1 vieram antes do F03.2. Resultado: a campanha já é criada e mapeada pela interface, mas os destinatários e o disparo ainda dependem do Swagger. A Etapa 2 não está concluída.
+**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). F03.0 a F03.3 foram feitas: a Tela 2 valida destinatários e a Tela 3 mostra o preview, ainda sem custo, agendamento ou disparo. O F04 e o F04.1 vieram antes do F03.2. Resultado: a campanha é criada, mapeada e validada pela interface, mas o disparo ainda depende do Swagger. A Etapa 2 não está concluída.
 
 **Execuções registradas (não são cobertura automatizada):**
 
@@ -122,6 +124,7 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 - F04.1 no navegador, validação visual informada pelo usuário na campanha do B08: 7 de 8 processadas (87,5%), 6 de 8 aceitas (75%), "Aguardando próxima tentativa" e próxima tentativa exibida corretamente.
 - F03.2 no navegador, em 30/10, com provedor mock e banco descartável: 25 verificações das Telas 1 e 2, com textos e rótulos do painel, selo de descadastro, Voltar e retomada do rascunho. Nenhum upload de destinatários.
 - F03.2.1 no navegador, em 30/10, com provedor mock e banco descartável: 27 verificações de retomada, criação de nova campanha, recarregamento, teclado e tela de 390 px.
+- F03.3 no navegador, em 31/10, com provedor mock e banco descartável, sem worker: CSV de exemplo em modo coluna deu 10 linhas, 8 válidos e 2 ignorados; arquivo misto com opt-in negativo e desconhecido, supressão, duplicado e variável vazia; dois arquivos com metadados idênticos e resposta segurada; falha de rede, reenvio, retomada, zero válidos, 409 e tela de 390 px. Nenhuma chamada de start.
 
 **Correção de um relatório do F04.** Foi dito que houve só uma falha "apesar das taxas de 5% e 3%". Isso estava errado: no envio, o mock é determinístico pelo final do telefone, e as taxas `MOCK_*` só afetam webhooks emitidos. A única falha veio do único número terminado em 0000. Não há defeito.
 
@@ -144,7 +147,8 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | F03.1 | Concluído | ✔ Concluído | `a61c5fa`, testes em `pages/campaigns/new/` | Placeholders intencionais |
 | F03.2 | Concluído | ✔ Concluído | `0f48ead`, `19f68d6`; 590 testes do backend, 339 do frontend; validação em banco descartável | Pendências herdadas nas fases F03.3, F03.5 e E2-VAL |
 | F03.2.1 | Concluído | ✔ Concluído | `1940335`; 345 testes do frontend; validação em banco descartável | — |
-| F03.3–F03.5 | Pendente | ○ Pendente | Tela 3 com "Esta etapa ainda está em construção."; Tela 2 sem validação | Prompts v1.2 |
+| F03.3 | Concluído | ✔ Concluído | `0dd8ce4`, `e65395f`, `68347b9`; 603 testes do backend, 403 do frontend; validação em banco descartável | Dependência D27 aberta no F03.4 |
+| F03.4–F03.5 | Pendente | ○ Pendente | Tela 3 sem custo, agendamento e disparo; sem E2E | Prompts v1.2 |
 | F04 | Implementado | ◐ Validar | Commits `2315cbc`, `742afc1`; testes de componente e integração passando | Cenários integrados no E2-VAL |
 | F04.1 | A verificar | ✔ Concluído | `b13773b`; 233 testes do frontend; validação visual informada pelo usuário | — |
 | B09–B12 | Pendente | ○ Pendente | Sem rotas de webhook, reports, conversations ou system; `event_loop` placeholder | Prompts v1.2 |
@@ -162,8 +166,8 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 | 1 | F04.1 — Progresso e clareza operacional (`b13773b`) | F04 | ✔ Concluído |
 | 2 | F03.2 — Dados, CSV e mapeamento (`0f48ead`, `19f68d6`) | F03.1, F04.1 | ✔ Concluído |
 | 2.1 | F03.2.1 — Retomada de rascunho (`1940335`) | F03.2 | ✔ Concluído |
-| 3 | **F03.3 — Validação, relatório e preview** | F03.2 | ➤ **PRÓXIMA TAREFA** |
-| 4 | F03.4 — Estimativa, agendamento e disparo | F03.3, F04.1 | ○ |
+| 3 | F03.3 — Validação, relatório e preview (`0dd8ce4`, `e65395f`, `68347b9`) | F03.2 | ✔ Concluído |
+| 4 | **F03.4 — Estimativa, agendamento e disparo** | F03.3, F04.1, aprovação do contrato D27 | ➤ **PRÓXIMA TAREFA** |
 | 5 | F03.5 — E2E e revisão do assistente | F03.4 | ○ |
 | 6 | E2-VAL — Homologação da Etapa 2 | F03.5, F04.1 | ○ |
 | 7 | B09 — Receptor de webhook | E2-VAL | ○ |
@@ -185,7 +189,7 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 |---|---|---|---|---|---|
 | **A.** Backend de disparos em mock<br><span class="st done">✔ ALCANÇADO</span> | B00–B08 | pytest, ruff, mypy | 530 testes; `test_300_recipients_with_mock_failures`, `test_two_concurrent_workers_never_send_twice` | Nenhum em mock | Prova real Meta fica no Q01 |
 | **B.** Templates e contatos no frontend<br><span class="st done">✔ ALCANÇADO</span> | F01, F02 | vitest + navegador | 233 testes do frontend; teste manual informado | Nenhum | — |
-| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Validação, Tela 3 e E2E não feitos | F03.3 |
+| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Disparo pela Tela 3 e E2E não feitos | F03.4 |
 | **D.** Campanha 100% pelo frontend<br><span class="st todo">○ PENDENTE</span> | Checkpoint C, F04, F04.1 | E2-VAL | `docs/homologacao_etapa2.md` | Checkpoint C | E2-VAL |
 | **E.** Webhooks processados<br><span class="st todo">○ FUTURO</span> | B09–B12 | Fixtures, reprocessamento, Bodytech | Status e respostas no banco | Checkpoint D | B09 |
 | **F.** Funil, inbox e monitoramento<br><span class="st todo">○ FUTURO</span> | F05, F06 | vitest + smoke Playwright | Banner em ≤ 60 s; funil confere | Checkpoint E | F05 |
@@ -209,10 +213,12 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 | 12 | Seção 13.5 × código | Valor desconhecido passava quando o contato já tinha opt-in, e "não" só bloqueava porque revogava o cadastro global | Corrigido no backend durante o F03.2; D23 |
 | 13 | F03.2 × idempotência | Se a resposta de `POST /campaigns` se perde depois de gravar, repetir cria outro rascunho: não há chave de idempotência | **Pendente no F03.5.** Exige contrato novo e aprovação |
 | 14 | `/contacts/import` × upload de campanha | O importador convencional grava "sim" de número com supressão manual; removida a supressão, o contato já fica elegível | **Pendente: revisar antes do E2-VAL** |
-| 15 | Relatório × precedência | Uma linha pode trazer vários motivos, como `NO_OPT_IN` e `SUPPRESSED` | **Pendente no F03.3:** explicar os motivos na validação definitiva |
+| 15 | Relatório × precedência | Uma linha pode trazer vários motivos, como `NO_OPT_IN` e `SUPPRESSED` | Resolvido no F03.3: a tela mostra todos os motivos por linha e explica a soma |
+| 16 | Plano F03.3 × API | O contrato listava `removed`, mas a resposta do upload não trazia o campo, embora o serviço o calculasse | Resolvido em `0dd8ce4`, com campo aditivo. Conta linhas, inclusive ignoradas e duplicadas |
+| 17 | F03.4 × duas abas | `start` não identifica a lista aprovada: a Aba A pode disparar a lista que a Aba B acabou de gravar | **Obrigatório no F03.4 (D27).** O prompt diz "não mude regras de start"; o requisito prevalece, com contrato aprovado antes |
 | 12 | PRD × `.env` | Ritmo padrão 5 msg/s no PRD; 2 msg/s no `.env` e no script original | Ver A8 |
 
-## A7. Decisões complementares D15–D25
+## A7. Decisões complementares D15–D27
 
 Continuam a tabela D1–D14 da seção 3. Nenhuma altera arquitetura, stack ou escopo do PRD.
 
@@ -229,6 +235,8 @@ Continuam a tabela D1–D14 da seção 3. Nenhuma altera arquitetura, stack ou e
 | D23 | Upload de campanha: "não" ou valor desconhecido bloqueia a linha mesmo com opt-in anterior, sem alterar o consentimento histórico e sem ser opt-out global. Vazio ou coluna não mapeada consulta o cadastro: não concede nem revoga | Product Owner, F03.2 |
 | D24 | Telefone suprimido segue bloqueado: o CSV de campanha não muda o consentimento, não remove a supressão e não reativa o contato, inclusive com `replace=true`. `/contacts/import` não muda | Product Owner, F03.2 |
 | D25 | Com rascunho recuperável, o assistente mostra só a escolha entre retomar e criar nova campanha. Criar nova exige confirmação e cancela o rascunho, que depois não poderia mais ser retomado | Aprovada pelo usuário, F03.2.1 |
+| D26 | Resultado de validação vale só para a seleção exata que validou: campanha, revisão do arquivo e mapeamento. Metadados do arquivo não bastam, e a resposta antiga é guardada sem autorizar a Tela 3 | Aprovada pelo usuário, F03.3 |
+| D27 | Antes de iniciar, o backend confere atomicamente que a versão da lista é a apresentada na revisão, sob a mesma proteção transacional do `start`. Requisito aprovado; contrato da API depende de aprovação (F03.4) | Aprovada pelo usuário no fechamento do F03.3 |
 
 ## A8. Requisitos órfãos e decisões pendentes
 
@@ -257,11 +265,12 @@ Itens do PRD sem fase responsável. **Nenhum foi retirado nem incluído nesta ve
 - Os demais cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.
 - A API não expõe o motivo da espera (janela fechada ou limite de 24 h). A tela diz "Na fila para envio" sem inventar motivo; o detalhe entra no F06.
 
-**Pendências registradas no fechamento do F03.2:**
+**Pendências registradas nos fechamentos do F03.2 e do F03.3:**
 
-- **F03.3:** a validação definitiva precisa explicar os motivos de exclusão, inclusive vários motivos na mesma linha.
+- **F03.4, obrigatória:** conferir a versão da lista no `start` (D27). Aprovar o contrato antes de implementar.
 - **F03.5:** corrigir a idempotência da criação da campanha quando a resposta de `POST /campaigns` se perde.
 - **Antes do E2-VAL:** revisar a política de consentimento em `/contacts/import` e os efeitos posteriores da remoção de uma supressão.
+- **Melhoria de UX, sem bloqueio:** apresentar o erro de upload quando ele ocorrer fora da Tela 2. Hoje a mensagem só aparece com a Tela 2 aberta; o relatório fica correto e a validação pode ser repetida.
 
 ## A9. O que mudou da v1.1 para a v1.2
 
@@ -1477,7 +1486,7 @@ o balão mudar.
 
 ### F03 — Assistente "Nova campanha" (do CSV ao disparo)
 
-<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0, F03.1 e F03.2 concluídas; F03.3 a F03.5 pendentes</span></div>
+<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0 a F03.3 concluídas; F03.4 e F03.5 pendentes</span></div>
 
 Objetivo: cumprir o RNF-08: do CSV ao disparo em ≤ 3 telas e ≤ 5 minutos, sem ajuda. Conceitos: o assistente espelha a máquina de estados do backend; nada é enviado sem preview e confirmação explícita; o custo e o limite aparecem antes do clique.
 
@@ -1670,15 +1679,21 @@ Correção de experiência encontrada na validação do F03.2. Com rascunho recu
 
 <div class="evidence"><strong>Evidência:</strong> <code>1940335</code>. <code>ResumeChoice.tsx</code> e testes em <code>NewCampaignPage.test.tsx</code>. 345 testes do frontend, typecheck, oxlint e build sem erros; backend sem alteração. 27 verificações no navegador, com provedor mock e banco descartável, removido em seguida.</div>
 
-<div class="nextsec">
-
 ### F03.3 — Validação, relatório e preview
 
-<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
-</div>
+<div class="evidence"><strong>Pendência herdada do F03.2, resolvida:</strong> a validação definitiva explica os motivos de exclusão, inclusive múltiplos motivos na mesma linha, como <code>NO_OPT_IN</code> e <code>SUPPRESSED</code>.</div>
 
-<div class="evidence"><strong>Pendência herdada do F03.2:</strong> a validação definitiva precisa explicar adequadamente os motivos de exclusão, inclusive múltiplos motivos na mesma linha, como <code>NO_OPT_IN</code> e <code>SUPPRESSED</code>.</div>
+Garantias implementadas:
+
+- **Identidade por revisão do arquivo selecionado:** cada escolha de arquivo recebe uma revisão própria, então dois arquivos com nome, tamanho e `lastModified` iguais continuam diferentes. A chave do envio une campanha, revisão e mapeamento (D26).
+- **Invalidação de respostas antigas:** a resposta de um envio anterior é guardada, porque informa o que a API gravou, mas não autoriza a Tela 3.
+- **Proteção contra uploads simultâneos na mesma sessão:** só um upload roda por vez, mesmo saindo da Tela 2, e a Tela 3 não abre durante o envio. Duas abas ficam fora desta proteção (ver D27).
+- **Relatório desatualizado após alterações:** mudar arquivo ou mapeamento marca o relatório e trava o avanço. A falha de outro envio também invalida, e recarregar a página não recupera relatório vencido.
+- **Procedimento E2E isolado com banco descartável:** `make e2e-up` e `make e2e-down`. Antes de escrever, `backend/scripts/e2e_db.py` confere a URL efetiva, pergunta ao servidor em qual banco a conexão caiu e exige um marcador gravado na criação; o login com admin aleatório prova o banco da API em execução. Na dúvida, interrompe sem escrever. Roda com o mock e sem worker.
+
+<div class="evidence"><strong>Evidência:</strong> <code>0dd8ce4</code>, <code>e65395f</code>, <code>68347b9</code>. 403 testes do frontend e 603 do backend, ruff, mypy, typecheck, oxlint e build sem erros. O teste concorrente com arquivos de metadados iguais falhou antes da correção e passou depois; cada proteção foi removida uma vez para confirmar que os testes a detectam. No navegador, com mock e banco descartável, removido em seguida: fluxo real das Telas 1 e 2 até a Tela 3, sem nenhum disparo. O guarda recusou 25 execuções com configuração vazia, errada ou ambígua, e o banco de desenvolvimento ficou igual antes e depois.</div>
 
 **Prompt v1.2 — F03.3**
 
@@ -1762,9 +1777,36 @@ backend e o plano). Sem commit ou push.
 ````
 
 
+<div class="nextsec">
+
 ### F03.4 — Estimativa, agendamento e confirmação
 
-<div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+
+</div>
+
+<div class="evidence"><strong>Dependência obrigatória de segurança (D27), acrescentada no fechamento do F03.3.</strong> Prevalece sobre "não mude regras de start" e "backend completo" no prompt abaixo, que fica preservado. O F03.4 não fecha sem ela.</div>
+
+**Requisito.** Antes de iniciar uma campanha, o backend verifica atomicamente que a versão da lista de destinatários corresponde à versão apresentada ao usuário na revisão. A verificação ocorre dentro da mesma proteção transacional do `start`, sem corrida entre conferir a versão e iniciar o disparo.
+
+**Cenário obrigatório:**
+
+1. A Aba A valida a lista A.
+2. A Aba B substitui pela lista B.
+3. A Aba A tenta iniciar a campanha.
+4. O backend impede o disparo de B com base na aprovação da lista A.
+
+**Estado atual.** `start` e upload já travam a mesma linha da campanha, mas `start` não recebe nenhuma identificação da lista. A comparação `estimate.valid ≠ upload.valid` do prompt é só do frontend e não cobre listas de mesmo tamanho.
+
+**Proposta de contrato, a aprovar antes de implementar:**
+
+- Nova coluna `campaigns.recipients_version` (migração), incrementada a cada upload sob o `with_for_update` que o upload já usa, mesmo quando o conteúdo se repete.
+- `recipients_version` na resposta do upload e em `GET /campaigns/{id}`.
+- `POST /campaigns/{id}/start` passa a exigir `expected_recipients_version` no corpo. Hoje o corpo é opcional, então o item "Enviar agora = sem corpo" do prompt muda.
+- Comparação em `start`, logo depois do `with_for_update` e de `ensure_draft`, antes das demais regras. Divergência devolve 409 `recipients_changed`, sem alterar a campanha, e a tela oferece "Voltar e revalidar".
+- O frontend guarda a versão da resposta do upload que gerou o relatório, e não a do momento de abrir a revisão, e a preserva na retomada.
+
+Testes mínimos: o cenário acima pela API, com lista de mesmo tamanho; `start` e upload concorrentes; repetição do mesmo arquivo muda a versão; `start` sem versão é recusado.
 
 **Prompt v1.2 — F03.4**
 
@@ -1854,6 +1896,8 @@ UTC no banco de teste descartável; data passada mostra erro; F5 na Tela 3 não 
 <div class="evidence"><strong>Pendência herdada do F04.1:</strong> na revisão de acessibilidade, avaliar <code>components/ui/progress.tsx</code>, que não repassa corretamente o valor ao componente Radix.</div>
 
 <div class="evidence"><strong>Pendência herdada do F03.2:</strong> corrigir a idempotência da criação da campanha quando a resposta de <code>POST /campaigns</code> se perde. Precisa estar pronta antes do E2-VAL. Exige um contrato novo, que depende de aprovação, porque o item 8 do prompt abaixo diz "nenhum novo".</div>
+
+<div class="evidence"><strong>Melhoria de UX herdada do F03.3, sem bloqueio:</strong> apresentar o erro de upload quando ele ocorrer fora da Tela 2.</div>
 
 **Prompt v1.2 — F03.5**
 
@@ -2097,6 +2141,8 @@ como ficou, pendências.
 <div class="tstatus"><span class="st todo">○ FUTURO</span></div>
 
 <div class="evidence"><strong>Pendência herdada do F03.2, a resolver antes desta tarefa:</strong> revisar a política de consentimento no endpoint <code>/contacts/import</code> e os efeitos posteriores da remoção de uma supressão. Depende também da idempotência do F03.5.</div>
+
+<div class="evidence"><strong>Ambiente:</strong> a validação manual usa <code>make e2e-up</code> e <code>make e2e-down</code>, com banco descartável conferido antes de cada escrita.</div>
 
 Tarefa complementar (D18). **Justificativa:** F03 e F04 foram feitos em ordem invertida, e a prova conjunta não cabe em nenhum deles. É o critério principal para concluir a Etapa 2 e iniciar o B09.
 
