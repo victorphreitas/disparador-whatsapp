@@ -3,6 +3,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from datetime import time as wall_time
 from decimal import Decimal
 from typing import Any
 
@@ -380,6 +381,37 @@ async def test_closed_window_sends_nothing(
     assert not provider.calls
     rows = await recipients_by_phone(db_session, campaign.id)
     assert {(r.status, r.attempts) for r in rows.values()} == {(RecipientStatus.QUEUED, 0)}
+
+
+@pytest.mark.parametrize(
+    ("now", "posts"),
+    [
+        pytest.param(datetime(2026, 10, 28, 12, 59, 59, tzinfo=UTC), 0, id="um_segundo_antes_do_inicio"),
+        pytest.param(datetime(2026, 10, 28, 13, 0, tzinfo=UTC), 1, id="inicio_inclusivo"),
+        pytest.param(datetime(2026, 10, 28, 20, 59, 59, tzinfo=UTC), 1, id="um_segundo_antes_do_fim"),
+        pytest.param(datetime(2026, 10, 28, 21, 0, tzinfo=UTC), 0, id="fim_exclusivo"),
+    ],
+)
+async def test_worker_respects_the_window_edges(  # M
+    now: datetime,
+    posts: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Janela 10:00–18:00 em São Paulo (UTC−3), nos dois lados de cada limite."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    campaign.send_window_start, campaign.send_window_end = wall_time(10, 0), wall_time(18, 0)
+    (row,) = (await recipients_by_phone(db_session, campaign.id)).values()
+    row.next_attempt_at = now - timedelta(minutes=1)
+    await db_session.commit()
+    provider = CountingProvider(settings)
+
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock(now)))
+
+    assert sum(provider.calls.values()) == posts
 
 
 async def test_messaging_limit_caps_sends(

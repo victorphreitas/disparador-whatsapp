@@ -1,9 +1,11 @@
+import re
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.config import local_time_input
 from app.models.enums import (
     CampaignStatus,
     OutcomeType,
@@ -16,6 +18,8 @@ from app.models.enums import (
 DEFAULT_LANGUAGE = "pt_BR"
 RatePerSecond = Annotated[Decimal, Field(gt=0, le=Decimal("80"), decimal_places=2)]
 BudgetUsd = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
+_ISO_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]")
+_SCHEDULED_AT_FORMAT = "use data, hora e fuso em ISO 8601 (ex.: 2026-11-01T09:00:00-03:00)"
 
 
 # ---------------- campanha ----------------
@@ -30,11 +34,10 @@ class _CampaignFields(BaseModel):
             raise ValueError("as chaves de button_outcomes são índices de botão de 0 a 9")
         return value
 
-    @field_validator("send_window_start", "send_window_end", check_fields=False)
+    @field_validator("send_window_start", "send_window_end", check_fields=False, mode="before")
     @classmethod
-    def _wall_clock(cls, value: time | None) -> time | None:
-        # A janela é hora local em APP_TIMEZONE: o banco guarda sem fuso e a comparação não pode ver offset.
-        return value.replace(tzinfo=None) if value is not None else None
+    def _local_time(cls, value: object) -> object:
+        return local_time_input(value)
 
 
 def _check_window(start: time | None, end: time | None) -> None:
@@ -116,11 +119,21 @@ class StartIn(BaseModel):
     )
     scheduled_at: datetime | None = Field(default=None, description="Vazio = começar agora")
 
+    @field_validator("scheduled_at", mode="before")
+    @classmethod
+    def _iso(cls, value: object) -> object:
+        # Sem isto o Pydantic leria um número como timestamp Unix, e uma data sem hora como meia-noite.
+        if value is None or isinstance(value, datetime):
+            return value
+        if isinstance(value, str) and _ISO_DATETIME.match(value):
+            return value
+        raise ValueError(_SCHEDULED_AT_FORMAT)
+
     @field_validator("scheduled_at")
     @classmethod
     def _aware(cls, value: datetime | None) -> datetime | None:
         if value is not None and value.tzinfo is None:
-            raise ValueError("scheduled_at precisa de fuso horário (ex.: 2026-11-01T09:00:00-03:00)")
+            raise ValueError(_SCHEDULED_AT_FORMAT)
         return value
 
 

@@ -98,6 +98,19 @@ def test_reads_comma_lists_from_environment(monkeypatch: pytest.MonkeyPatch) -> 
     assert make().send_window_days == ["mon", "wed"]
 
 
+def test_window_accepts_seconds() -> None:
+    assert make(send_window_start="08:30:15").send_window_start == time(8, 30, 15)
+
+
+@pytest.mark.parametrize("value", ["09:00-03:00", "09:00:00Z", "09:00+02:00", "32400"])
+def test_window_rejects_anything_but_local_time(value: str) -> None:
+    """Com offset o boot passaria e a comparação com a hora local quebraria o worker no meio da campanha."""
+    with pytest.raises(ValidationError, match="sem fuso"):
+        make(send_window_start=value)
+    with pytest.raises(ValidationError, match="sem fuso"):
+        make(send_window_end=value)
+
+
 def test_rejects_invalid_window_and_days() -> None:
     with pytest.raises(ValidationError, match="SEND_WINDOW_START"):
         make(send_window_start="20:00", send_window_end="09:00")

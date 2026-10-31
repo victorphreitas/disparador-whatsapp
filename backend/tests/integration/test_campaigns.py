@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -28,7 +28,7 @@ from app.models.enums import (
     TemplateStatus,
     UserRole,
 )
-from app.providers.mock import MOCK_TEMPLATES
+from app.providers.mock import MOCK_TEMPLATES, MockProvider
 from app.providers.types import ProviderTemplate
 from app.schemas.campaigns import RecipientMappingIn
 from app.services import campaigns as campaign_service
@@ -37,6 +37,8 @@ from app.services.contacts import add_suppression, upsert_contact
 from app.services.csv_import import read_csv
 from app.services.messaging_limit import used_last_24h
 from app.services.templates import sync_templates, template_fingerprint, validate_params
+from app.workers.scheduler import Scheduler
+from app.workers.sender import Sender
 from tests.conftest import MakeUser, auth_headers
 
 EXTRA_TEMPLATES = [
@@ -2512,22 +2514,6 @@ async def test_repeating_the_same_patch_keeps_the_version(  # F
     assert (await _patch(client, headers, campaign_id, **again)).json()["config_version"] == 1
 
 
-async def test_window_with_an_offset_is_the_same_wall_clock(
-    client: AsyncClient, headers: dict[str, str]
-) -> None:
-    campaign_id = await _create(client, headers)
-    window = {"send_window_start": "09:00:00-03:00", "send_window_end": "18:00:00-03:00"}
-    assert (await _patch(client, headers, campaign_id, **window)).json()["config_version"] == 1
-
-    repeated = await _patch(client, headers, campaign_id, **window)
-    mixed = await _patch(
-        client, headers, campaign_id, send_window_start="09:00:00", send_window_end="18:00:00-03:00"
-    )
-
-    assert repeated.json()["config_version"] == 1
-    assert mixed.status_code == 200 and mixed.json()["config_version"] == 1
-
-
 async def test_clearing_what_is_already_empty_keeps_the_version(
     client: AsyncClient, headers: dict[str, str]
 ) -> None:
@@ -2864,3 +2850,299 @@ async def test_patch_and_start_at_the_same_time_never_mix_configurations(  # K, 
         assert (started, patched) == ("campaign_config_changed", "patched")
         assert await _queued(db_session, campaign_id) == 0
         assert await _stored_config(sessions, campaign_id) == (Decimal("3.00"), 1, CampaignStatus.DRAFT)
+
+
+# ---------------- janela local e agendamento (F03.4-B2) ----------------
+
+FUTURE_UTC = datetime(2099, 7, 1, 12, 0, tzinfo=UTC)  # quarta-feira, 09:00 em São Paulo
+NOT_LOCAL_TIMES = [
+    pytest.param("09:00:00-03:00", id="offset_brasil"),
+    pytest.param("12:00:00Z", id="z"),
+    pytest.param("12:00:00z", id="z_minusculo"),
+    pytest.param("09:00+02:00", id="outro_offset"),
+    pytest.param("09:00:00+00:00", id="offset_zero"),
+    pytest.param(32400, id="segundos"),
+    pytest.param(32400.5, id="segundos_fracionados"),
+    pytest.param("09:00:00.5", id="fracao_de_segundo"),
+    pytest.param("9:00", id="sem_zero_a_esquerda"),
+    pytest.param("0900", id="sem_separador"),
+    pytest.param("24:00", id="hora_inexistente"),
+    pytest.param("", id="vazio"),
+]
+
+
+def _window_errors(response: Response) -> list[dict[str, Any]]:
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    return list(error["details"])
+
+
+async def _campaign_body(client: AsyncClient, headers: dict[str, str], campaign_id: int) -> dict[str, Any]:
+    body = (await client.get(f"/campaigns/{campaign_id}", headers=headers)).json()
+    return dict(body)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        pytest.param("09:00", "18:30", id="hh_mm"),
+        pytest.param("09:00:00", "18:30:00", id="hh_mm_ss"),
+    ],
+)
+async def test_window_accepts_local_time(  # A, B
+    client: AsyncClient, headers: dict[str, str], start: str, end: str
+) -> None:
+    created = await client.post(
+        "/campaigns",
+        headers=headers,
+        json={"name": "Janela", "send_window_start": start, "send_window_end": end},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["send_window_start"] == "09:00:00"
+    assert created.json()["send_window_end"] == "18:30:00"
+
+    campaign_id = await _create(client, headers)
+    patched = await _patch(client, headers, campaign_id, send_window_start=start, send_window_end=end)
+
+    assert patched.status_code == 200, patched.text
+    assert (patched.json()["send_window_start"], patched.json()["config_version"]) == ("09:00:00", 1)
+
+
+async def test_window_can_still_be_cleared(client: AsyncClient, headers: dict[str, str]) -> None:
+    campaign_id = await _create(client, headers, send_window_start="09:00", send_window_end="18:00")
+
+    response = await _patch(client, headers, campaign_id, send_window_start=None, send_window_end=None)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["send_window_start"] is None and response.json()["config_version"] == 1
+
+
+@pytest.mark.parametrize("value", NOT_LOCAL_TIMES)
+@pytest.mark.parametrize("field", ["send_window_start", "send_window_end"])
+async def test_create_rejects_a_window_that_is_not_local_time(  # C, D, E
+    client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], field: str, value: Any
+) -> None:
+    body = {"name": "Janela", "send_window_start": "09:00", "send_window_end": "18:00", field: value}
+
+    errors = _window_errors(await client.post("/campaigns", headers=headers, json=body))
+
+    assert any(error["loc"][-1] == field for error in errors)
+    assert await db_session.scalar(select(func.count()).select_from(Campaign)) == 0
+
+
+@pytest.mark.parametrize("value", NOT_LOCAL_TIMES)
+@pytest.mark.parametrize("field", ["send_window_start", "send_window_end"])
+async def test_patch_with_an_invalid_window_changes_nothing(  # C, D, E, F
+    client: AsyncClient, headers: dict[str, str], field: str, value: Any
+) -> None:
+    campaign_id = await _create(client, headers, send_window_start="09:00", send_window_end="18:00")
+    before = await _campaign_body(client, headers, campaign_id)
+    body = {"name": "Outro nome", "budget_cap_usd": "99", field: value}
+
+    errors = _window_errors(await _patch(client, headers, campaign_id, **body))
+
+    assert any(error["loc"][-1] == field for error in errors)
+    assert await _campaign_body(client, headers, campaign_id) == before
+
+
+async def test_window_error_explains_the_format_in_portuguese(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    campaign_id = await _create(client, headers)
+
+    errors = _window_errors(await _patch(client, headers, campaign_id, send_window_start="12:00:00Z"))
+
+    assert "HH:MM" in errors[0]["message"] and "sem fuso" in errors[0]["message"]
+
+
+@pytest.mark.parametrize(
+    "scheduled_at",
+    [
+        pytest.param("2099-07-01T09:00:00-03:00", id="sao_paulo"),
+        pytest.param("2099-07-01T12:00:00Z", id="z"),
+        pytest.param("2099-07-01T14:00:00+02:00", id="outro_offset"),
+    ],
+)
+async def test_scheduled_at_is_stored_as_the_same_instant(  # G, H
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    scheduled_at: str,
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+
+    response = await _start(client, headers, campaign_id, scheduled_at=scheduled_at)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "scheduled"
+    assert datetime.fromisoformat(response.json()["scheduled_at"]) == FUTURE_UTC
+    stored = await db_session.scalar(
+        select(func.to_char(func.timezone("UTC", Campaign.scheduled_at), "YYYY-MM-DD HH24:MI:SS")).where(
+            Campaign.id == campaign_id
+        )
+    )
+    assert stored == "2099-07-01 12:00:00"
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.QUEUED and recipient.next_attempt_at == FUTURE_UTC
+
+
+async def _assert_start_had_no_effect(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    campaign_id: int,
+    before: dict[str, Any],
+) -> None:
+    assert await _campaign_body(client, headers, campaign_id) == before
+    assert before["status"] == "draft" and before["approved_by"] is None
+    assert before["started_at"] is None and before["scheduled_at"] is None
+    assert await _audit_transitions(db_session, campaign_id) == []
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.DRAFT and recipient.next_attempt_at is None
+
+
+@pytest.mark.parametrize(
+    "scheduled_at",
+    [
+        pytest.param("2099-07-01T09:00:00", id="sem_fuso"),
+        pytest.param("2099-07-01", id="so_data"),
+        pytest.param("09:00:00-03:00", id="so_hora"),
+        pytest.param(4086792000, id="timestamp"),
+        pytest.param("4086792000", id="timestamp_em_texto"),
+        pytest.param("amanhã", id="texto"),
+    ],
+)
+async def test_scheduled_at_without_an_explicit_timezone_is_rejected(  # I
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    scheduled_at: Any,
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    before = await _campaign_body(client, headers, campaign_id)
+
+    response = await _start(client, headers, campaign_id, scheduled_at=scheduled_at)
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+    assert response.json()["error"]["details"][0]["loc"][-1] == "scheduled_at"
+    await _assert_start_had_no_effect(client, db_session, headers, campaign_id, before)
+
+
+@pytest.mark.parametrize(
+    "scheduled_at",
+    [
+        pytest.param("2020-01-01T09:00:00-03:00", id="offset"),
+        pytest.param("2020-01-01T12:00:00Z", id="z"),
+    ],
+)
+async def test_scheduled_at_in_the_past_has_no_effect(  # J
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    scheduled_at: str,
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    before = await _campaign_body(client, headers, campaign_id)
+
+    response = await _start(client, headers, campaign_id, scheduled_at=scheduled_at)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "scheduled_in_past"
+    await _assert_start_had_no_effect(client, db_session, headers, campaign_id, before)
+
+
+async def test_past_and_future_are_decided_by_the_instant_not_the_wall_clock(  # J
+    client: AsyncClient, headers: dict[str, str], templates: dict[str, Template]
+) -> None:
+    """Instante passado escrito em +14:00 parece futuro; futuro escrito em -11:00 parece passado."""
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    now = datetime.now(UTC)
+    ahead, behind = timezone(timedelta(hours=14)), timezone(timedelta(hours=-11))
+
+    past = await _start(
+        client, headers, campaign_id, scheduled_at=(now - timedelta(minutes=5)).astimezone(ahead).isoformat()
+    )
+    future = await _start(
+        client, headers, campaign_id, scheduled_at=(now + timedelta(hours=1)).astimezone(behind).isoformat()
+    )
+
+    assert past.json()["error"]["code"] == "scheduled_in_past"
+    assert future.status_code == 200, future.text
+
+
+@pytest.mark.parametrize(
+    "body", [pytest.param({}, id="omitido"), pytest.param({"scheduled_at": None}, id="nulo")]
+)
+async def test_start_without_scheduled_at_keeps_starting_now(  # K
+    client: AsyncClient,
+    db_session: AsyncSession,
+    headers: dict[str, str],
+    templates: dict[str, Template],
+    analyst: User,
+    body: dict[str, Any],
+) -> None:
+    campaign_id = await _create(client, headers)
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+
+    response = await _start(client, headers, campaign_id, **body)
+
+    assert response.status_code == 200, response.text
+    started = response.json()
+    assert (started["status"], started["scheduled_at"]) == ("running", None)
+    assert started["started_at"] is not None and started["approved_by"] == analyst.id
+    assert await _audit_transitions(db_session, campaign_id) == [("draft", "running")]
+    (recipient,) = await _recipients(db_session, campaign_id)
+    assert recipient.status is RecipientStatus.QUEUED
+
+
+async def test_scheduling_outside_the_window_waits_for_it_to_open(  # L
+    client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    headers: dict[str, str],
+    settings: Settings,
+    templates: dict[str, Template],
+) -> None:
+    """Agendada para 07:00 local com janela 10:00–18:00: começa na hora, envia só quando a janela abre."""
+    campaign_id = await _create(client, headers, send_window_start="10:00", send_window_end="18:00")
+    await _upload(client, headers, campaign_id, [VALID_ROW])
+    response = await _start(client, headers, campaign_id, scheduled_at="2099-07-01T07:00:00-03:00")
+    assert response.status_code == 200, response.text
+
+    worker = settings.model_copy(
+        update={"mock_emit_webhooks": False, "send_rate_per_second": 10_000.0, "worker_batch_size": 5}
+    )
+    sessionmaker = create_sessionmaker(engine)
+    moment = {"now": FUTURE_UTC}
+    scheduler = Scheduler(sessionmaker, worker, clock=lambda: moment["now"])
+    sender = Sender(sessionmaker, MockProvider(worker), worker, clock=lambda: moment["now"])
+
+    observed = []
+    for now in (
+        datetime(2099, 7, 1, 9, 59, 59, tzinfo=UTC),  # 06:59:59 local: ainda agendada
+        datetime(2099, 7, 1, 10, 0, tzinfo=UTC),  # 07:00 local: em andamento, janela fechada
+        datetime(2099, 7, 1, 12, 59, 59, tzinfo=UTC),  # 09:59:59 local: janela fechada
+        datetime(2099, 7, 1, 13, 0, tzinfo=UTC),  # 10:00 local: janela aberta
+    ):
+        moment["now"] = now
+        await scheduler.start_due(now)
+        await sender.run_once()
+        (recipient,) = await _recipients(db_session, campaign_id)
+        campaign = await _campaign_body(client, headers, campaign_id)
+        observed.append((campaign["status"], recipient.status.value))
+
+    assert observed == [
+        ("scheduled", "queued"),
+        ("running", "queued"),
+        ("running", "queued"),
+        ("running", "sent"),
+    ]

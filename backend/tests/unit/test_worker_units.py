@@ -66,6 +66,19 @@ def test_campaign_window_overrides_env() -> None:
     assert is_open(quarta_15h, SETTINGS, time(14, 0), time(16, 0))
 
 
+@pytest.mark.parametrize(
+    ("utc", "expected"),
+    [
+        (datetime(2026, 10, 28, 12, 59, 59, tzinfo=UTC), False),  # 09:59:59
+        (datetime(2026, 10, 28, 13, 0, tzinfo=UTC), True),  # 10:00:00: início inclusivo
+        (datetime(2026, 10, 28, 20, 59, 59, tzinfo=UTC), True),  # 17:59:59
+        (datetime(2026, 10, 28, 21, 0, tzinfo=UTC), False),  # 18:00:00: fim exclusivo
+    ],
+)
+def test_campaign_window_edges_to_the_second(utc: datetime, expected: bool) -> None:
+    assert is_open(utc, SETTINGS, time(10, 0), time(18, 0)) is expected
+
+
 def test_mask_phone() -> None:
     assert mask_phone("5521997436706") == "5521*****6706"
     assert mask_phone("16502530000") == "1650***0000"

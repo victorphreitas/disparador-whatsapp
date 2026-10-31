@@ -4,6 +4,7 @@ Toda configuração vem daqui (CLAUDE.md, regra 1). O Settings valida tudo no bo
 um .env inválido derruba a API/worker na inicialização, nunca no meio de uma campanha.
 """
 
+import re
 from datetime import time
 from decimal import Decimal
 from functools import lru_cache
@@ -24,6 +25,20 @@ CommaList = Annotated[list[str], NoDecode]
 CommaIntList = Annotated[list[int], NoDecode]
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_LOCAL_TIME = re.compile(r"\d{2}:\d{2}(:\d{2})?")
+
+
+def local_time_input(value: object) -> object:
+    """Janela de envio: hora do dia em APP_TIMEZONE, HH:MM ou HH:MM:SS.
+
+    Recusa offset em vez de descartá-lo: 12:00:00Z viraria 12:00 local, outro horário. Recusa também o que o
+    Pydantic aceitaria como `time` por conta própria, como número de segundos (que ele lê em UTC).
+    """
+    if value is None or (isinstance(value, time) and value.tzinfo is None):
+        return value
+    if isinstance(value, str) and _LOCAL_TIME.fullmatch(value):
+        return value
+    raise ValueError("use a hora local como HH:MM ou HH:MM:SS, sem fuso horário nem offset")
 
 
 def _is_blank(value: str | SecretStr | None) -> bool:
@@ -143,6 +158,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @field_validator("send_window_start", "send_window_end", mode="before")
+    @classmethod
+    def _local_time(cls, value: object) -> object:
+        return local_time_input(value)
 
     @field_validator("send_window_days")
     @classmethod
