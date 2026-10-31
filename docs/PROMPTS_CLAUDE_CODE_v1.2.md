@@ -1,15 +1,15 @@
 <div class="cover">
 <p class="kicker">Plano de construção + Prompts para o Claude Code</p>
 <h1 class="title">Disparador de Campanhas WhatsApp · Pulso / Cluster</h1>
-<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento da F03.4-B4</p>
+<p class="ver">Versão 1.2 · 30/10/2026 · Auditoria e reconciliação do estado real · Atualizada no fechamento do F03.4</p>
 <p class="meta">Base: Plano v1.1 (29/10/2026), PRD v1.0 (28/10/2026), código e testes em 30/10/2026. Responsável técnico: Victor Freitas.
 Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Estratégia: construir tudo em sandbox, sem contratar a 360dialog.</p>
 </div>
 
 <div class="here">
 <p class="here-k">VOCÊ ESTÁ AQUI</p>
-<p class="here-t">➤ PRÓXIMA TAREFA: F03.4-B5 — Validação manual e fechamento</p>
-<p class="here-s">F03.4-A (D27), F03.4-A.2 (D28), F03.4-B1 (D29–D32), F03.4-B2 (D33), F03.4-B3 (D34) e F03.4-B4 (D35–D37) concluídas e commitadas; o F03.4 segue aberto até a F03.4-B5. Depois da F03.4-B5: F03.5 → E2-VAL → B09.</p>
+<p class="here-t">➤ PRÓXIMA TAREFA: F03.5 — Testes e revisão final</p>
+<p class="here-s">F03.4-A (D27), F03.4-A.2 (D28), F03.4-B1 (D29–D32), F03.4-B2 (D33), F03.4-B3 (D34), F03.4-B4 (D35–D37) e F03.4-B5 concluídas e commitadas: o F03.4 está encerrado. Isso não autoriza disparos reais. Depois do F03.5: E2-VAL → B09.</p>
 </div>
 
 <h2 class="plain">STATUS ATUAL DO DESENVOLVIMENTO</h2>
@@ -25,14 +25,14 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 <tr><td>F04</td><td><span class="st part">◐ VALIDAR</span></td><td>Commitado. Cenários integrados de cancelamento e estados excepcionais serão validados no E2-VAL.</td></tr>
 <tr><td>F04.1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
 <tr><td>F03.2, F03.2.1, F03.3</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>—</td></tr>
-<tr><td>F03.4-A</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Versão da lista conferida no start (D27). O F03.4 continua aberto.</td></tr>
+<tr><td>F03.4-A</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Versão da lista conferida no start (D27).</td></tr>
 <tr><td>F03.4-A.2</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Versão da configuração conferida no start (D28).</td></tr>
-<tr><td>F03.4-B1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Provedor, orçamento, limite de 24 h e frequência protegidos no worker (D29–D32). O F03.4 continua aberto.</td></tr>
-<tr><td>F03.4-B2</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Janela como hora local e <code>scheduled_at</code> como instante, com fuso explícito (D33). O F03.4 continua aberto.</td></tr>
-<tr><td>F03.4-B3</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Versões revisadas, estados de erro e PATCH de configuração protegido contra concorrência (D34). O F03.4 continua aberto.</td></tr>
-<tr><td>F03.4-B4</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Custo, agendamento e confirmação na Tela 3 (D35–D37). O F03.4 continua aberto.</td></tr>
-<tr class="rownext"><td><strong>F03.4-B5</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>Validação manual e fechamento do F03.4.</td></tr>
-<tr><td>F03.5</td><td><span class="st todo">○ FUTURO</span></td><td>E2E do assistente.</td></tr>
+<tr><td>F03.4-B1</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Provedor, orçamento, limite de 24 h e frequência protegidos no worker (D29–D32).</td></tr>
+<tr><td>F03.4-B2</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Janela como hora local e <code>scheduled_at</code> como instante, com fuso explícito (D33).</td></tr>
+<tr><td>F03.4-B3</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Versões revisadas, estados de erro e PATCH de configuração protegido contra concorrência (D34).</td></tr>
+<tr><td>F03.4-B4</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Custo, agendamento e confirmação na Tela 3 (D35–D37).</td></tr>
+<tr><td>F03.4-B5</td><td><span class="st done">✔ CONCLUÍDO</span></td><td>Validação manual integrada; encerra o F03.4. Não autoriza disparos reais.</td></tr>
+<tr class="rownext"><td><strong>F03.5</strong></td><td><span class="st next">➤ PRÓXIMA TAREFA</span></td><td>E2E do assistente.</td></tr>
 <tr><td>E2-VAL</td><td><span class="st todo">○ FUTURO</span></td><td>Homologação da Etapa 2; libera o B09.</td></tr>
 <tr><td>3. Backend: escutar</td><td>B09, B10, B11, B12</td><td><span class="st todo">○ FUTURO</span></td><td>Webhook, processador, funil, inbox.</td></tr>
 <tr><td>4. Frontend: escutar</td><td>F05, F06</td><td><span class="st todo">○ FUTURO</span></td><td>Funil, inbox, saúde.</td></tr>
@@ -43,7 +43,7 @@ Stack: Python 3.12 · FastAPI · PostgreSQL 16 · React + TypeScript (Vite). Est
 
 **Legenda:** <span class="st done">✔ VERDE</span> concluído e validado · <span class="st part">◐ LARANJA</span> implementado, validação pendente · <span class="st next">➤ AMARELO</span> próxima tarefa a executar · <span class="st todo">○ CINZA</span> pendente para etapas futuras.
 
-**Qualidade em 31/10/2026:** backend 875 testes passando, ruff e mypy sem erros; frontend 630 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.** Validação manual no navegador: só pelo ambiente isolado de `make e2e-up`.
+**Qualidade em 31/10/2026:** backend 880 testes passando, ruff e mypy sem erros; frontend 643 testes passando, typecheck sem erros, oxlint sem erros (só avisos em `components/ui`), build concluído. **Testes E2E automatizados: nenhum.** Validação manual no navegador: só pelo ambiente isolado de `make e2e-up`.
 
 <div class="pagebreak"></div>
 
@@ -125,8 +125,9 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | 31/10 | `91e993d` | F03.4-B2: janela como hora local e `scheduled_at` como instante com fuso explícito (D33) |
 | 31/10 | `06ce94f` | F03.4-B3: versões revisadas, estados de erro e PATCH de configuração protegido contra concorrência (D34) |
 | 31/10 | `26c37fb` | F03.4-B4: estimativa, agendamento e confirmação do disparo (D35–D37) |
+| 31/10 | `d54956c` | F03.4-B5: horário recusado exige correção e formatos pt-BR nas mensagens |
 
-**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). F03.0 a F03.3 foram feitas: a Tela 2 valida destinatários e a Tela 3 mostra o preview, ainda sem custo, agendamento ou disparo. O F04 e o F04.1 vieram antes do F03.2. A F03.4-A e a F03.4-A.2 protegeram o `start` no backend, sem mudar as telas; a F03.4-B1 protegeu o worker, a F03.4-B2 definiu a semântica de fuso, a F03.4-B3 fez o assistente guardar o que foi revisado e tratar a concorrência de configuração, e a F03.4-B4 entregou custo, agendamento e confirmação do disparo na Tela 3. Resultado: a campanha é criada, mapeada e validada pela interface, mas o disparo ainda depende do Swagger. A Etapa 2 não está concluída.
+**O que explica a situação atual.** O F03 foi dividido em seis fases (F03.0 a F03.5). F03.0 a F03.3 foram feitas: a Tela 2 valida destinatários e a Tela 3 mostra o preview, ainda sem custo, agendamento ou disparo. O F04 e o F04.1 vieram antes do F03.2. A F03.4-A e a F03.4-A.2 protegeram o `start` no backend, sem mudar as telas; a F03.4-B1 protegeu o worker, a F03.4-B2 definiu a semântica de fuso, a F03.4-B3 fez o assistente guardar o que foi revisado e tratar a concorrência de configuração, a F03.4-B4 entregou custo, agendamento e confirmação do disparo na Tela 3, e a F03.4-B5 homologou o fluxo integrado e encerrou o F03.4. Resultado: a campanha é criada, mapeada, validada e iniciada pela interface, sempre em mock e sem worker nas validações feitas até aqui. A Etapa 2 não está concluída, e isso não autoriza disparos reais.
 
 **Execuções registradas (não são cobertura automatizada):**
 
@@ -139,6 +140,7 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 - F03.3 no navegador, em 31/10, com provedor mock e banco descartável, sem worker: CSV de exemplo em modo coluna deu 10 linhas, 8 válidos e 2 ignorados; arquivo misto com opt-in negativo e desconhecido, supressão, duplicado e variável vazia; dois arquivos com metadados idênticos e resposta segurada; falha de rede, reenvio, retomada, zero válidos, 409 e tela de 390 px. Nenhuma chamada de start.
 - F03.4-B3 no navegador, em 31/10, com provedor mock e banco descartável, sem worker: duas abas reais, 36 verificações dos casos A a D, gravações simultâneas e segunda alteração durante a resolução. Nenhuma chamada de start.
 - F03.4-B4 no navegador, em 31/10, com provedor mock e banco descartável, sem worker e com o navegador em `Asia/Tokyo`: 43 verificações do fluxo das três telas e 56 de cancelamento e acessibilidade. `start` chamado só nesse ambiente, sem nenhuma mensagem enviada.
+- F03.4-B5 no navegador, em 31/10, com `make e2e-up`, banco descartável, provedor mock, sem worker e com o navegador em `Asia/Tokyo`: 122 verificações, as 108 da homologação integrada e 14 dos dois ajustes finais. `start` chamado só nesse ambiente, para conferir estados internos, sem nenhuma mensagem enviada.
 
 **Correção de um relatório do F04.** Foi dito que houve só uma falha "apesar das taxas de 5% e 3%". Isso estava errado: no envio, o mock é determinístico pelo final do telefone, e as taxas `MOCK_*` só afetam webhooks emitidos. A única falha veio do único número terminado em 0000. Não há defeito.
 
@@ -162,14 +164,14 @@ Esta versão **não substitui** a v1.1: `docs/PROMPTS_CLAUDE_CODE.md` e `.pdf` c
 | F03.2 | Concluído | ✔ Concluído | `0f48ead`, `19f68d6`; 590 testes do backend, 339 do frontend; validação em banco descartável | Pendências herdadas nas fases F03.3, F03.5 e E2-VAL |
 | F03.2.1 | Concluído | ✔ Concluído | `1940335`; 345 testes do frontend; validação em banco descartável | — |
 | F03.3 | Concluído | ✔ Concluído | `0dd8ce4`, `e65395f`, `68347b9`; 603 testes do backend, 403 do frontend; validação em banco descartável | D27 resolvida na F03.4-A |
-| F03.4-A | Concluído | ✔ Concluído | `ab002f6`; 640 testes do backend, 403 do frontend; migration validada em banco descartável | O F03.4 segue aberto |
-| F03.4-A.2 | Concluído | ✔ Concluído | `a9e8c58`; 683 testes do backend, 403 do frontend; migration e corrida HTTP validadas em banco descartável | O F03.4 segue aberto |
-| F03.4-B1 | Concluído | ✔ Concluído | `39824e7`; 751 testes do backend; frontend sem alteração; validação em banco de teste e banco descartável, só com mock | O F03.4 segue aberto |
-| F03.4-B2 | Concluído | ✔ Concluído | `91e993d`; 830 testes do backend; OpenAPI idêntico; frontend sem alteração; validação em banco de teste, só com mock | O F03.4 segue aberto |
-| F03.4-B3 | Concluído | ✔ Concluído | `06ce94f`; 875 testes do backend; 528 do frontend; OpenAPI e `schema.d.ts` atualizados; duas abas no navegador, em banco descartável e só com mock | O F03.4 segue aberto |
-| F03.4-B4 | Concluído | ✔ Concluído | `26c37fb`; 630 testes do frontend; backend sem alteração; navegador em banco descartável, só com mock e sem worker: 43/43 e 56/56 verificações | O F03.4 segue aberto |
-| F03.4-B5 | Pendente | ➤ Próxima | Validação manual e fechamento do F03.4 | Divisão da F03.4-B |
-| F03.5 | Pendente | ○ Pendente | Sem E2E | Prompt v1.2 |
+| F03.4-A | Concluído | ✔ Concluído | `ab002f6`; 640 testes do backend, 403 do frontend; migration validada em banco descartável | Encerrado na F03.4-B5 |
+| F03.4-A.2 | Concluído | ✔ Concluído | `a9e8c58`; 683 testes do backend, 403 do frontend; migration e corrida HTTP validadas em banco descartável | Encerrado na F03.4-B5 |
+| F03.4-B1 | Concluído | ✔ Concluído | `39824e7`; 751 testes do backend; frontend sem alteração; validação em banco de teste e banco descartável, só com mock | Encerrado na F03.4-B5 |
+| F03.4-B2 | Concluído | ✔ Concluído | `91e993d`; 830 testes do backend; OpenAPI idêntico; frontend sem alteração; validação em banco de teste, só com mock | Encerrado na F03.4-B5 |
+| F03.4-B3 | Concluído | ✔ Concluído | `06ce94f`; 875 testes do backend; 528 do frontend; OpenAPI e `schema.d.ts` atualizados; duas abas no navegador, em banco descartável e só com mock | Encerrado na F03.4-B5 |
+| F03.4-B4 | Concluído | ✔ Concluído | `26c37fb`; 630 testes do frontend; backend sem alteração; navegador em banco descartável, só com mock e sem worker: 43/43 e 56/56 verificações | Encerrado na F03.4-B5 |
+| F03.4-B5 | Concluído | ✔ Concluído | `d54956c`; 880 testes do backend; 643 do frontend; navegador em banco descartável, só com mock e sem worker: 122/122 verificações | F03.4 encerrado; não autoriza disparos reais |
+| F03.5 | Pendente | ➤ Próxima | Sem E2E | Prompt v1.2 |
 | F04 | Implementado | ◐ Validar | Commits `2315cbc`, `742afc1`; testes de componente e integração passando | Cenários integrados no E2-VAL |
 | F04.1 | A verificar | ✔ Concluído | `b13773b`; 233 testes do frontend; validação visual informada pelo usuário | — |
 | B09–B12 | Pendente | ○ Pendente | Sem rotas de webhook, reports, conversations ou system; `event_loop` placeholder | Prompts v1.2 |
@@ -194,8 +196,8 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 | 4.3 | F03.4-B2 — Backend de agendamento e janela de envio (`91e993d`) | F03.4-B1 | ✔ Concluído |
 | 4.4 | F03.4-B3 — Versão revisada e estados de erro no assistente (`06ce94f`) | F03.4-B2 | ✔ Concluído |
 | 4.5 | F03.4-B4 — `CostSummary`, `ScheduleField` e `StartDialog` (`26c37fb`) | F03.4-B3 | ✔ Concluído |
-| 4.6 | **F03.4-B5 — Validação manual e fechamento do F03.4** | F03.4-B4 | ➤ **PRÓXIMA TAREFA** |
-| 5 | F03.5 — E2E e revisão do assistente | F03.4-B5 | ○ |
+| 4.6 | F03.4-B5 — Validação manual e fechamento do F03.4 (`d54956c`) | F03.4-B4 | ✔ Concluído |
+| 5 | **F03.5 — E2E e revisão do assistente** | F03.4-B5 | ➤ **PRÓXIMA TAREFA** |
 | 6 | E2-VAL — Homologação da Etapa 2 | F03.5, F04.1 | ○ |
 | 7 | B09 — Receptor de webhook | E2-VAL | ○ |
 | 8 | B10 — Processador de eventos | B09 | ○ |
@@ -216,7 +218,7 @@ Esta ordem complementa a seção 5, que fica preservada na Parte B.
 |---|---|---|---|---|---|
 | **A.** Backend de disparos em mock<br><span class="st done">✔ ALCANÇADO</span> | B00–B08 | pytest, ruff, mypy | 530 testes; `test_300_recipients_with_mock_failures`, `test_two_concurrent_workers_never_send_twice` | Nenhum em mock | Prova real Meta fica no Q01 |
 | **B.** Templates e contatos no frontend<br><span class="st done">✔ ALCANÇADO</span> | F01, F02 | vitest + navegador | 233 testes do frontend; teste manual informado | Nenhum | — |
-| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | Validação manual do F03.4 e E2E não feitos | F03.4-B5 |
+| **C.** Assistente completo<br><span class="st todo">○ PENDENTE</span> | F03.2–F03.5 | vitest + E2E | 12 critérios do F03.5 | E2E não feito | F03.5 |
 | **D.** Campanha 100% pelo frontend<br><span class="st todo">○ PENDENTE</span> | Checkpoint C, F04, F04.1 | E2-VAL | `docs/homologacao_etapa2.md` | Checkpoint C | E2-VAL |
 | **E.** Webhooks processados<br><span class="st todo">○ FUTURO</span> | B09–B12 | Fixtures, reprocessamento, Bodytech | Status e respostas no banco | Checkpoint D | B09 |
 | **F.** Funil, inbox e monitoramento<br><span class="st todo">○ FUTURO</span> | F05, F06 | vitest + smoke Playwright | Banner em ≤ 60 s; funil confere | Checkpoint E | F05 |
@@ -364,6 +366,23 @@ Itens do PRD sem fase responsável. **Nenhum foi retirado nem incluído nesta ve
 - **Cobertura das recusas.** No navegador, `campaign_not_draft`, `recipients_changed` e `campaign_config_changed` vieram da API. `scheduled_in_past`, `budget_exceeded`, `no_valid_recipients` e `template_*` foram cobertos no Vitest, com stub que imita as regras reais.
 - **Sem worker na validação.** A saída real da fila não foi exercitada: a campanha fica `running` com os destinatários em `queued`.
 - **Mutações.** As 29 mutações rodaram antes das correções finais e não foram repetidas depois delas; a suíte completa foi.
+- **Validação no navegador.** Foi feita por scripts temporários, fora do repositório. O E2E automatizado segue no F03.5.
+
+**Registradas no fechamento da F03.4-B5 e do F03.4:**
+
+- **O F03.4 encerrado não autoriza disparos reais.** Toda a validação foi em mock, sem worker e sem credencial real. Disparo real continua dependendo das pendências de F03.5, E2-VAL, B10 e go-live, que seguem abertas, e de autorização explícita.
+- **Revisão obrigatória antes de habilitar o consumo de `button_outcomes` no B10: perda da classificação manual de Opt-out.** Quando a troca de arquivo muda o conjunto de botões, `buttonsSignature` descarta as escolhas de desfecho. A perda aparece na Tela 2, mas um Opt-out manual em botão customizado pode cair sem que o operador perceba. Ver também o aviso no B10.
+- **Cobertura das recusas, atualizando o registro da F03.4-B4.** `scheduled_in_past`, `budget_exceeded` e a recusa por template alterado ou pausado vieram agora da API real no navegador; `no_valid_recipients`, de chamada direta à API.
+- **Sobretaxa.** O aviso foi verificado com o `surcharge_note` controlado em stub local, sem provedor real. A geração real da nota fica nos testes do backend. Durante uma nova consulta da mesma versão, inclusive nas repetições depois de erro, a estimativa anterior continua na tela com a confirmação bloqueada; ela sai quando a consulta falha ou quando a versão muda.
+- **Horário recusado.** A API não informa o próprio relógio. Depois de uma recusa, só o horário recusado serve de referência: um horário posterior a ele, ainda vencido no servidor, passa pela tela e a API recusa de novo, sempre em novo clique.
+- **Mesmo defeito em outra mensagem.** `budget_limit_reached` (`campaigns.py`) ainda mostra o `Decimal` cru. Fica fora do assistente e não foi alterado na correção mínima.
+- **Tela 3 lista só os botões com desfecho definido.**
+- **Preview carrega a URL de imagem do CSV direto no navegador do operador.**
+- **"Removidos" conta linhas,** inclusive as ignoradas.
+- **Horário de verão histórico.** Coberto por `timezone.test`, não pela interface.
+- **RNF-08 não cronometrado.** O limite de 5 minutos e a repetição com `WA_PROVIDER=meta` seguem no F03.5.
+- **Sem worker na validação.** A saída real da fila não foi exercitada: campanhas `running` com destinatários `queued` não representam entrega.
+- **Mutações.** Não foram repetidas na F03.4-B5; a suíte completa foi.
 - **Validação no navegador.** Foi feita por scripts temporários, fora do repositório. O E2E automatizado segue no F03.5.
 
 <p style="break-after: avoid"><strong>Obrigatórias na F03.4-B4, registradas no fechamento da F03.4-B2:</strong></p>
@@ -1589,7 +1608,7 @@ o balão mudar.
 
 ### F03 — Assistente "Nova campanha" (do CSV ao disparo)
 
-<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0 a F03.3, F03.4-A, F03.4-A.2, F03.4-B1, F03.4-B2, F03.4-B3 e F03.4-B4 concluídas; F03.4-B5 e F03.5 pendentes</span></div>
+<div class="tstatus"><span class="st part">◐ PARCIAL: F03.0 a F03.4 concluídas; F03.5 pendente</span></div>
 
 Objetivo: cumprir o RNF-08: do CSV ao disparo em ≤ 3 telas e ≤ 5 minutos, sem ajuda. Conceitos: o assistente espelha a máquina de estados do backend; nada é enviado sem preview e confirmação explícita; o custo e o limite aparecem antes do clique.
 
@@ -1882,7 +1901,7 @@ backend e o plano). Sem commit ou push.
 
 ### F03.4 — Estimativa, agendamento e confirmação
 
-<div class="tstatus"><span class="st part">◐ PARCIAL: F03.4-A, F03.4-A.2, F03.4-B1, F03.4-B2, F03.4-B3 e F03.4-B4 concluídas; F03.4-B5 pendente</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
 <div class="evidence"><strong>Divisão registrada no fechamento da F03.4-A.</strong> F03.4-A: versão da lista no <code>start</code> (D27), concluída. F03.4-A.2: configuração revisada (D28), concluída. F03.4-B: o restante do prompt abaixo, próxima tarefa. O F03.4 só fecha com as três.</div>
 
@@ -2037,7 +2056,7 @@ backend e o plano). Sem commit ou push.
 
 <div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
-<div class="evidence"><strong>Evidência:</strong> commit <code>26c37fb</code>; 630 testes do frontend, typecheck sem erros, oxlint sem erros (só avisos em <code>components/ui</code>), build concluído. Backend sem alteração: pytest, ruff e mypy não foram repetidos. Navegador com <code>make e2e-up</code>, banco descartável, provedor mock e nenhum worker: 43/43 verificações do fluxo e 56/56 de cancelamento e acessibilidade. No banco: zero <code>sent_at</code>, zero <code>wamid</code> e nenhum destinatário além de <code>draft</code>, <code>queued</code> e <code>cancelled</code>. O F03.4 segue aberto até a F03.4-B5.</div>
+<div class="evidence"><strong>Evidência:</strong> commit <code>26c37fb</code>; 630 testes do frontend, typecheck sem erros, oxlint sem erros (só avisos em <code>components/ui</code>), build concluído. Backend sem alteração: pytest, ruff e mypy não foram repetidos. Navegador com <code>make e2e-up</code>, banco descartável, provedor mock e nenhum worker: 43/43 verificações do fluxo e 56/56 de cancelamento e acessibilidade. No banco: zero <code>sent_at</code>, zero <code>wamid</code> e nenhum destinatário além de <code>draft</code>, <code>queued</code> e <code>cancelled</code>. O F03.4 foi encerrado na F03.4-B5.</div>
 
 **Escopo definido na divisão da F03.4-B:** custo, agendamento e disparo na Tela 3, pelo prompt do F03.4 abaixo, com as obrigações registradas nos fechamentos anteriores. O `start` envia as versões revisadas guardadas pelo assistente; `baseConfigVersion` nunca substitui `reviewedConfigVersion`.
 
@@ -2075,15 +2094,25 @@ backend e o plano). Sem commit ou push.
 
 ### F03.4-B5 — Validação manual e fechamento do F03.4
 
-<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
 </div>
 
 **Escopo definido na divisão da F03.4-B:** validação manual e fechamento. O F03.4 só fecha com a B5.
 
+<div class="evidence"><strong>Evidência:</strong> commit <code>d54956c</code>. 880 testes do backend, ruff e mypy sem erros; 643 testes do frontend, typecheck sem erros, oxlint sem erros (só avisos em <code>components/ui</code>), build concluído. Navegador com <code>make e2e-up</code>, banco descartável, provedor mock, nenhum worker e fuso <code>Asia/Tokyo</code>: 122/122 verificações, com as Telas 1 a 3, recarga, concorrência em duas abas (casos A a F), agendamento, orçamento e UX em desktop e 390 px.</div>
+
+<div class="evidence"><strong>Banco e API.</strong> 20 campanhas; 11 inícios, no máximo 1 por campanha, com as versões da auditoria iguais às da campanha; 345 destinatários, nenhum <code>sent_at</code>, nenhum <code>wamid</code> e nenhum evento de webhook. Campanhas <code>running</code> com destinatários <code>queued</code> não representam entrega: não havia worker. No log da API, 20 chamadas de <code>start</code> (11 com 200, 7 com 409, 2 com 422), nenhuma menção a provedor e nenhuma conexão externa. Ambiente encerrado sem banco, processo ou contêiner temporário.</div>
+
+<div class="evidence"><strong>Defeitos corrigidos.</strong> D-B5-1: o ritmo aparecia como <code>1.5 msg/s</code> na revisão; agora segue o formato brasileiro. D-B5-2: o aviso de <code>budget_exceeded</code> mostrava <code>US$ 0.125000</code>; agora mostra <code>US$ 0,125</code>, sem mudar <code>code</code>, <code>status</code> ou <code>details</code>.</div>
+
+<div class="evidence"><strong>Verificações adicionais, pedidas na revisão do Product Owner.</strong> 1) <code>scheduled_in_past</code>: o erro aparece em português no campo, com foco nele, e os dados são preservados. A confirmação fica bloqueada para o horário recusado e para qualquer horário igual ou anterior, inclusive com relógio local atrasado e depois de recarregar, e só volta com horário posterior ou com "Enviar agora". A nova tentativa exige novo clique e novo nome digitado; nada é repetido sozinho. 2) <code>surcharge_note</code>: com estimativa em stub local, a nota preenchida aparece com o texto da API, a nula não gera aviso, os valores continuam os da API, e uma nova versão retira o aviso antes de a nova estimativa chegar. Estimativa com erro também não mantém o aviso.</div>
+
+<div class="evidence"><strong>A conclusão do F03.4 não autoriza disparos reais.</strong> As pendências de F03.5, E2-VAL, B10 e go-live continuam obrigatórias, conforme a seção A8.</div>
+
 ### F03.4-B — Estimativa, agendamento e confirmação
 
-<div class="tstatus"><span class="st todo">○ FUTURO: F03.4-B5</span></div>
+<div class="tstatus"><span class="st done">✔ CONCLUÍDO</span></div>
 
 <div class="evidence"><strong>Obrigatórias na F03.4-B4, registradas no fechamento da F03.4-B2.</strong> A) Rejeitar horários locais inexistentes, incluindo casos históricos de horário de verão: <code>saoPauloLocalToIso</code> pode normalizá-los em silêncio, e o <code>ScheduleField</code> deve converter o instante de volta ao fuso de origem e rejeitar diferenças. B) Exibir corretamente o horário agendado no fuso <code>America/Sao_Paulo</code>. C) Explicar quando a campanha está aguardando a abertura da janela de envio. D) Não converter horários locais usando interpretações implícitas de <code>new Date()</code>.</div>
 
@@ -2172,7 +2201,7 @@ UTC no banco de teste descartável; data passada mostra erro; F5 na Tela 3 não 
 
 ### F03.5 — Testes e revisão final
 
-<div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+<div class="tstatus"><span class="st next">➤ PRÓXIMA TAREFA A EXECUTAR</span></div>
 
 <div class="evidence"><strong>Pendência herdada do F04.1:</strong> na revisão de acessibilidade, avaliar <code>components/ui/progress.tsx</code>, que não repassa corretamente o valor ao componente Radix.</div>
 
@@ -2617,6 +2646,8 @@ latência < 100 ms; pytest, ruff e mypy verdes.
 ### B10 — Processador de eventos (status, respostas, opt-out, atribuição)
 
 <div class="tstatus"><span class="st todo">○ FUTURO</span></div>
+
+<div class="evidence"><strong>Revisão obrigatória antes de habilitar o consumo de <code>button_outcomes</code>, registrada no fechamento do F03.4:</strong> a troca de arquivo que muda o conjunto de botões descarta as escolhas de desfecho, e um Opt-out manual em botão customizado pode se perder. Decidir como isso se resolve antes de o B10 passar a usar esse campo. Vale a regra do CLAUDE.md: <code>button_outcomes</code> define o desfecho do funil, nunca decide se o contato sai.</div>
 
 <div class="evidence"><strong>Obrigatória nesta tarefa, registrada no fechamento da F03.4-B1:</strong> reconciliar corretamente os timestamps de <code>unknown</code>. A linha confirmada grava <code>sent_at</code> e <code>last_marketing_sent_at</code>, para que o limite de 24 h e o frequency cap (D31) sigam corretos.</div>
 
@@ -3560,7 +3591,7 @@ Situação: Concluído, Parcial, Pendente ou Bloqueado. DR = requisito derivado 
 | DR-05 | Mapeamento completo | `RecipientMappingIn` | MappingStep | `recipientMapping.test` | F03.1, F03.2 | Parcial | Coluna ou fixo; header; botões |
 | DR-06 | Reenvio seguro | `replace`, trava | F03.3 | `test_replace_*` | F03.0, F03.3 | Parcial | Backend pronto |
 | DR-07 | CSV Injection (7.3) | `render_csv`, `safe_cell` | `escapeFormulae` | `test_csv_exports_neutralize_formulas_from_the_file` | F02, F04, B11 | Parcial | Pronto (`2315cbc`); B11 reutiliza |
-| DR-08 | Agendamento e fuso (7.4) | `scheduled_in_past`, `StartIn` | `lib/timezone.ts`, ScheduleField | `timezone.test`, `test_start_scheduled`, `test_scheduled_at_is_stored_as_the_same_instant` | F03.1, F03.4-B2, F03.4-B4 | Concluído | D33 e D35; `26c37fb` |
+| DR-08 | Agendamento e fuso (7.4) | `scheduled_in_past`, `StartIn` | `lib/timezone.ts`, ScheduleField | `timezone.test`, `test_start_scheduled`, `test_scheduled_at_is_stored_as_the_same_instant` | F03.1, F03.4-B2, F03.4-B4 | Concluído | D33 e D35; `26c37fb`; horário recusado em `d54956c` |
 | DR-09 | Privacidade do sessionStorage (7.5) | — | `wizardStorage.ts` | `wizardStorage.test` | F03.1 | Concluído | Sem CSV nem linhas inválidas |
 | DR-10 | Retry, deferred, unknown explicados (7.6) | `next_attempt_at` já exposto | RecipientsTab, labels | `CampaignProgress.test` | F04.1 | Concluído | Textos e próxima tentativa |
 | DR-11 | Operações críticas (7.7): pausa, retomada, cancelamento | Serviços e worker | CampaignActions | `test_pause_or_cancel_during_batch`, E2-VAL | F04, E2-VAL | Parcial | Determinístico no navegador |
@@ -3579,7 +3610,7 @@ Situação: Concluído, Parcial, Pendente ou Bloqueado. DR = requisito derivado 
 | DR-24 | `unknown` no limite de 24 h e no frequency cap (D31) | `maybe_sent_since` | — | `test_frequency_cap_counts_what_may_have_been_sent` | F03.4-B1, B10 | Parcial | Reconciliar timestamps no B10 |
 | DR-25 | Exclusão mútua de marketing entre campanhas (D32) | `claim` em `sender.py` | — | `test_two_workers_send_one_marketing_message_per_contact` | F03.4-B1 | Concluído | Sem POST simultâneo por contato |
 | DR-26 | PATCH de configuração protegido contra concorrência (D34) | `CampaignPatch`, `ensure_config_version`, `update_draft` | `baseConfigVersion`, `savedOutcomes`, `useConfigResolution`, `ConfigConflict` | `test_concurrent_patches_have_one_winner`, `test_stale_tab_cannot_remove_a_manual_opt_out`, casos A a D em `NewCampaignPage.test` | F03.4-B3 | Concluído | `06ce94f`; 409 `campaign_config_changed` |
-| DR-27 | Confirmação e início pela Tela 3 (D35–D37) | `estimate`, `start` | `CostSummary`, `ScheduleField`, `StartDialog`, `useStartFlow` | `NewCampaignPage.test`, `startChecks.test`, `ConfirmDialog.test` | F03.4-B4 | Concluído | `26c37fb`; validação manual na F03.4-B5 |
+| DR-27 | Confirmação e início pela Tela 3 (D35–D37) | `estimate`, `start` | `CostSummary`, `ScheduleField`, `StartDialog`, `useStartFlow` | `NewCampaignPage.test`, `startChecks.test`, `ConfirmDialog.test` | F03.4-B4 | Concluído | `26c37fb`, `d54956c`; validação manual concluída na F03.4-B5 |
 
 </div>
 
