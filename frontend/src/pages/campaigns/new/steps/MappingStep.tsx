@@ -14,6 +14,7 @@ import { LivePreview } from '../mapping/LivePreview'
 import { OptInSample } from '../mapping/OptInSample'
 import { TemplateSection } from '../mapping/TemplateSection'
 import { VariablesSection } from '../mapping/VariablesSection'
+import { ConfigConflict } from '../review/ConfigConflict'
 import { buildButtonSlots } from '../suggestions'
 import {
   firstRowPreview,
@@ -24,10 +25,13 @@ import {
   selectableTemplates,
   syncMapping,
 } from '../templateMapping'
+import { useConfigResolution } from '../useConfigResolution'
 import { ValidationPanel } from '../validation/ValidationPanel'
 import { ValidationReport } from '../validation/ValidationReport'
 import {
   canEnterStep,
+  hasConfigConflict,
+  hasPendingConfig,
   isUploadCurrent,
   type WizardAction,
   type WizardCsv,
@@ -108,7 +112,7 @@ function MappingForm({
           campaignId={campaignId}
           state={state}
           csv={csv}
-          blocked={gaps.length > 0}
+          blocked={gaps.length > 0 || (hasConfigConflict(state) && hasPendingConfig(state))}
           dispatch={dispatch}
         />
       </div>
@@ -156,8 +160,9 @@ export function MappingStep({ state, dispatch }: StepProps) {
   )
   const failure = campaign.error ?? approved.error
   const loading = campaign.isPending || approved.isPending || details.isPending
-  const { campaignId, csv, lastUpload } = state
+  const { campaignId, csv, lastUpload, uploading } = state
   const blockReason = continueBlock(state)
+  const resolution = useConfigResolution(state, dispatch)
 
   return (
     <section aria-label="Mapeamento e validação" className="space-y-4">
@@ -187,6 +192,14 @@ export function MappingStep({ state, dispatch }: StepProps) {
             </Button>
           </AlertDescription>
         </Alert>
+      )}
+      {hasConfigConflict(state) && !uploading && (
+        <ConfigConflict
+          state={state}
+          resolution={resolution}
+          onUseServer={resolution.discard}
+          onKeep={() => void resolution.keep()}
+        />
       )}
       {!failure && !loading && csv && campaignId !== null && (
         <MappingForm

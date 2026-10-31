@@ -1,37 +1,32 @@
 import { CircleAlert, LoaderCircle } from 'lucide-react'
 import { type Dispatch, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 
 import { usePatchCampaign, useUploadRecipients } from '@/api/campaigns'
-import { ApiError } from '@/api/client'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { CsvContents } from '@/lib/csv'
 
+import { toServerCampaign } from '../campaignDetails'
 import { OPT_IN_TEXTS, summarizeOptIn } from '../optIn'
 import { toRecipientMapping } from '../recipientMapping'
+import { useConfigResolution } from '../useConfigResolution'
 import {
   currentUploadKey,
+  hasConfigConflict,
+  pendingConfigChanges,
   type WizardAction,
   type WizardCsv,
   type WizardState,
 } from '../wizardReducer'
 
-function ValidationError({ error, campaignId }: { error: Error; campaignId: number }) {
-  const started = error instanceof ApiError && error.code === 'campaign_not_draft'
+function ValidationError({ error }: { error: Error }) {
   return (
     <Alert variant="destructive">
       <CircleAlert aria-hidden />
       <AlertTitle>Não foi possível validar</AlertTitle>
       <AlertDescription>
         <p>{error.message}</p>
-        {started ? (
-          <Link to={`/campanhas/${campaignId}`} className="underline">
-            Abrir a campanha
-          </Link>
-        ) : (
-          <p>O arquivo e o mapeamento continuam aqui. Pode tentar de novo.</p>
-        )}
+        <p>O arquivo e o mapeamento continuam aqui. Pode tentar de novo.</p>
       </AlertDescription>
     </Alert>
   )
@@ -69,6 +64,7 @@ export function ValidationPanel({
 }) {
   const { mapping, uploading } = state
   const patch = usePatchCampaign()
+  const { handleConflict } = useConfigResolution(state, dispatch)
   const upload = useUploadRecipients()
   const submitting = useRef(false)
   const [confirmed, setConfirmed] = useState(false)
@@ -77,18 +73,29 @@ export function ValidationPanel({
   const validate = async () => {
     const body = toRecipientMapping(mapping)
     const signature = currentUploadKey(state)
+    // Gravar exige ter visto a versão atual. Sem desfecho para gravar, a validação não toca na configuração.
+    const { button_outcomes: outcomes } = pendingConfigChanges(state)
+    const version = state.baseConfigVersion
+    if (outcomes && (hasConfigConflict(state) || version === null)) return
     // Dois cliques no mesmo instante chegam aqui antes de `uploading` desabilitar o botão.
     if (!body || !signature || submitting.current || uploading) return
     submitting.current = true
     setError(null)
     dispatch({ type: 'UPLOAD_STARTED' })
     try {
-      await patch.mutateAsync({ campaignId, body: { button_outcomes: mapping.outcomes } })
+      if (outcomes) {
+        const saved = await patch.mutateAsync({
+          campaignId,
+          body: { button_outcomes: outcomes, expected_config_version: version as number },
+        })
+        dispatch({ type: 'OUTCOMES_SAVED', campaign: toServerCampaign(saved) })
+      }
       const result = await upload.mutateAsync({ campaignId, file: csv.file, mapping: body })
       dispatch({ type: 'UPLOAD_DONE', result, signature })
       setConfirmed(false)
     } catch (cause) {
       dispatch({ type: 'UPLOAD_FAILED', signature })
+      if (await handleConflict(cause)) return
       setError(cause instanceof Error ? cause : new Error('Não foi possível validar.'))
     } finally {
       submitting.current = false
@@ -125,7 +132,7 @@ export function ValidationPanel({
         {uploading && <LoaderCircle className="animate-spin" aria-hidden />}
         Validar destinatários
       </Button>
-      {error && <ValidationError error={error} campaignId={campaignId} />}
+      {error && <ValidationError error={error} />}
     </section>
   )
 }

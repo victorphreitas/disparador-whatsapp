@@ -12,17 +12,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
+import { OUTCOME_LABELS } from '../recipientMapping'
 import type { ButtonSlot } from '../suggestions'
 
 const AUTOMATIC = '__automatic__'
-
-const OUTCOME_LABELS: readonly { value: OutcomeType; label: string }[] = [
-  { value: 'interest', label: 'Interesse' },
-  { value: 'rejection', label: 'Rejeição' },
-  { value: 'photos', label: 'Fotos' },
-  { value: 'opt_out', label: 'Opt-out' },
-  { value: 'other', label: 'Outro' },
-]
 
 function ButtonRow({
   slot,

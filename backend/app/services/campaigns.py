@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.models import Campaign, CampaignRecipient, Template, User
 from app.models.enums import CampaignStatus, Provider, RecipientStatus, SendEndpoint, TemplateCategory
+from app.schemas.campaigns import SEND_CONFIG_FIELDS
 from app.services.campaign_recipients import CAMPAIGN_CATEGORIES, unsupported_category_message
 from app.services.campaign_state import can_transition, ensure_draft, transition
 from app.services.messaging_limit import days_needed, used_last_24h
@@ -34,14 +35,6 @@ COMMITTED_STATUSES = (
     RecipientStatus.DELIVERED,
     RecipientStatus.READ,
     RecipientStatus.UNKNOWN,
-)
-# O que define como a campanha sai: mudar qualquer um invalida a revisão (D28). Nome e descrição não.
-SEND_CONFIG_FIELDS = (
-    "rate_per_second",
-    "send_window_start",
-    "send_window_end",
-    "budget_cap_usd",
-    "button_outcomes",
 )
 
 
@@ -244,13 +237,36 @@ async def check_budget_for_send(session: AsyncSession, campaign: Campaign, setti
         )
 
 
-async def update_draft(session: AsyncSession, campaign: Campaign, changes: dict[str, Any]) -> dict[str, Any]:
-    """Aplica o PATCH no rascunho e devolve o que foi gravado.
+def ensure_config_version(campaign: Campaign, expected_config_version: int | None) -> None:
+    """Chamar sob a trava da campanha: quem leu uma versão antiga não decide sobre a nova (D28)."""
+    if campaign.config_version != expected_config_version:
+        raise AppError(
+            "campaign_config_changed",
+            "A configuração de envio mudou depois da revisão. Revise a campanha antes de disparar.",
+            status_code=409,
+            details={
+                "expected_config_version": expected_config_version,
+                "config_version": campaign.config_version,
+            },
+        )
 
-    Só compara e grava sob a trava do start: quem chega depois dele encontra a campanha fora de draft.
+
+async def update_draft(
+    session: AsyncSession,
+    campaign: Campaign,
+    changes: dict[str, Any],
+    *,
+    expected_config_version: int | None,
+) -> dict[str, Any]:
+    """Aplica o PATCH no rascunho e devolve o que mudou de fato.
+
+    Só compara e grava sob a trava do start: quem chega depois dele encontra a campanha fora de draft, e
+    quem leu uma configuração antiga não grava por cima da nova.
     """
     await session.refresh(campaign, with_for_update=True)
     ensure_draft(campaign)
+    if any(key in changes for key in SEND_CONFIG_FIELDS):
+        ensure_config_version(campaign, expected_config_version)
     if changes.get("name", "") is None:
         raise AppError("invalid_name", "O nome da campanha não pode ficar vazio.", status_code=422)
     window_start = changes.get("send_window_start", campaign.send_window_start)
@@ -266,11 +282,12 @@ async def update_draft(session: AsyncSession, campaign: Campaign, changes: dict[
     if changes.get("button_outcomes", {}) is None:
         changes = {**changes, "button_outcomes": {}}
     # Compara por valor: 10 e 10.00, ou os mesmos desfechos em outra ordem, são a mesma configuração.
-    if any(key in changes and changes[key] != getattr(campaign, key) for key in SEND_CONFIG_FIELDS):
+    effective = {key: value for key, value in changes.items() if value != getattr(campaign, key)}
+    if any(key in effective for key in SEND_CONFIG_FIELDS):
         campaign.config_version += 1
-    for key, value in changes.items():
+    for key, value in effective.items():
         setattr(campaign, key, value)
-    return changes
+    return effective
 
 
 async def start(
@@ -302,16 +319,7 @@ async def start(
             },
         )
     # Mesma trava do PATCH: daqui até o commit, o que foi revisado é o que o worker vai ler (D28).
-    if campaign.config_version != expected_config_version:
-        raise AppError(
-            "campaign_config_changed",
-            "A configuração de envio mudou depois da revisão. Revise a campanha antes de disparar.",
-            status_code=409,
-            details={
-                "expected_config_version": expected_config_version,
-                "config_version": campaign.config_version,
-            },
-        )
+    ensure_config_version(campaign, expected_config_version)
     now = datetime.now(UTC)
     if scheduled_at is not None and scheduled_at <= now:
         raise AppError("scheduled_in_past", "O horário agendado já passou.", status_code=422)

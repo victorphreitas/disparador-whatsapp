@@ -1,4 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 
 import { env } from '@/lib/env'
 
@@ -52,6 +58,17 @@ export function useCampaign(campaignId: number | null) {
       api.get('/campaigns/{campaign_id}', { path: { campaign_id: campaignId ?? 0 }, signal }),
     enabled: campaignId !== null,
     staleTime: 0,
+  })
+}
+
+/** Lê o estado de agora, ignorando o cache. Uma resposta perdida não diz o que aconteceu no servidor. */
+export function fetchCampaignNow(queryClient: QueryClient, campaignId: number): Promise<Campaign> {
+  return queryClient.fetchQuery({
+    queryKey: campaignKey(campaignId),
+    queryFn: ({ signal }) =>
+      api.get('/campaigns/{campaign_id}', { path: { campaign_id: campaignId }, signal }),
+    staleTime: 0,
+    retry: false,
   })
 }
 
@@ -135,7 +152,8 @@ export function usePatchCampaign() {
   return useMutation({
     mutationFn: ({ campaignId, body }: { campaignId: number; body: CampaignPatchBody }) =>
       api.patch('/campaigns/{campaign_id}', { path: { campaign_id: campaignId }, body }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    // Sem esperar o GET: quem chamou registra a nova versão antes de ela chegar pela query.
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
     meta: { silent: true },
   })
 }

@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { focusManager } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 
@@ -7,7 +8,7 @@ import { AppRoutes } from '@/app/routes'
 import { setToken } from '@/auth/tokenStore'
 
 import { RecipientPreview } from './review/RecipientPreview'
-import { initialWizardState } from './wizardReducer'
+import { initialWizardState, STALE_UPLOAD } from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 
 const USER = {
@@ -19,7 +20,20 @@ const USER = {
   created_at: '2026-10-30T00:00:00Z',
 }
 
-const CAMPAIGN = { id: 7, name: 'Bodytech', status: 'draft', counts: {} }
+const CAMPAIGN = {
+  id: 7,
+  name: 'Bodytech',
+  description: null,
+  status: 'draft',
+  counts: {},
+  recipients_version: 2,
+  config_version: 0,
+  rate_per_second: null,
+  send_window_start: null,
+  send_window_end: null,
+  budget_cap_usd: null,
+  button_outcomes: {},
+}
 const FILE_CAMPAIGN = { ...CAMPAIGN, wa_provider: 'mock' }
 const HEALTH = { status: 'ok', env: 'development', provider: 'mock', sandbox: true, db: 'ok' }
 
@@ -137,12 +151,40 @@ function Harness({ total }: { total: number }) {
   )
 }
 
+const PROTECTED_FIELDS = [
+  'rate_per_second',
+  'send_window_start',
+  'send_window_end',
+  'budget_cap_usd',
+  'button_outcomes',
+]
+
+/** O mesmo contrato do PATCH real: pré-condição antes de gravar, e só mudança efetiva sobe a versão. */
+function patchCampaign(store: { current: Record<string, unknown> }, body: Record<string, unknown>) {
+  const { expected_config_version: expected, ...changes } = body
+  const touched = PROTECTED_FIELDS.filter((field) => field in changes)
+  if (touched.length > 0 && expected === undefined) return json({ error: { code: 'validation_error' } }, 422)
+  if (touched.length > 0 && expected !== store.current.config_version) {
+    return json({ error: { code: 'campaign_config_changed', message: 'A configuração mudou.' } }, 409)
+  }
+  const effective = touched.some(
+    (field) => JSON.stringify(changes[field]) !== JSON.stringify(store.current[field]),
+  )
+  store.current = {
+    ...store.current,
+    ...changes,
+    config_version: Number(store.current.config_version) + (effective ? 1 : 0),
+  }
+  return json(store.current)
+}
+
 function stubCampaignFlow(
   createResponse: () => Response = () => json(FILE_CAMPAIGN, 201),
   {
     upload = (): Response | Promise<Response> => json(UPLOAD),
     preview = (index: number) => json(recipientPreview(index)),
     valid = 2,
+    store = { current: { ...FILE_CAMPAIGN } as Record<string, unknown> },
   } = {},
 ) {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
@@ -156,7 +198,10 @@ function stubCampaignFlow(
     if (pathname === '/campaigns/7/preview') {
       return preview(Number(new URL(String(input)).searchParams.get('index')))
     }
-    if (pathname === '/campaigns/7') return json({ ...FILE_CAMPAIGN, counts: { draft: valid } })
+    if (pathname === '/campaigns/7' && init?.method === 'PATCH') {
+      return patchCampaign(store, JSON.parse(String(init.body)) as Record<string, unknown>)
+    }
+    if (pathname === '/campaigns/7') return json({ ...store.current, counts: { draft: valid } })
     if (pathname === '/templates') return json([TEMPLATE])
     if (pathname === '/templates/3') return json({ ...TEMPLATE, issues: [] })
     if (pathname === '/templates/3/preview') {
@@ -195,7 +240,11 @@ const posts = (fetchMock: ReturnType<typeof stubApi>, path: string) =>
     ([input, init]) => init?.method === 'POST' && new URL(String(input)).pathname === path,
   )
 
-afterEach(() => clearWizard())
+// Desmonta antes: a página ainda montada gravaria de novo o que chegasse depois da limpeza.
+afterEach(() => {
+  cleanup()
+  clearWizard()
+})
 
 describe('NewCampaignPage', () => {
   it('abre na Tela 1 com as etapas seguintes bloqueadas', async () => {
@@ -242,6 +291,8 @@ describe('NewCampaignPage', () => {
         campaignId: 7,
         details: DETAILS,
         savedDetails: DETAILS,
+        savedOutcomes: {},
+        baseConfigVersion: 0,
         mapping: MAPPING,
       })
     }
@@ -282,7 +333,9 @@ describe('NewCampaignPage', () => {
 
     it('retomar preserva dados e mapeamento, pede o CSV e nunca faz POST', async () => {
       saveDraft()
-      const fetchMock = stubCampaignFlow()
+      const fetchMock = stubCampaignFlow(undefined, {
+        store: { current: { ...FILE_CAMPAIGN, rate_per_second: '5.00' } },
+      })
       const user = userEvent.setup()
       renderPage()
       await choice()
@@ -938,7 +991,8 @@ describe('NewCampaignPage', () => {
         'href',
         '/campanhas/7',
       )
-      expect(continueButton()).toBeDisabled()
+      expect(screen.queryByRole('region', { name: 'Mapeamento e validação' })).not.toBeInTheDocument()
+      expect(loadWizard()).toBeNull()
     })
 
     it('zero válidos trava o avanço e explica', async () => {
@@ -1219,6 +1273,7 @@ describe('NewCampaignPage', () => {
           ...initialWizardState(),
           campaignId: 7,
           lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
+          reviewedRecipientsVersion: UPLOAD.recipients_version,
         })
         stubCampaignFlow()
         const user = userEvent.setup()
@@ -1234,6 +1289,644 @@ describe('NewCampaignPage', () => {
         const panel = within(await report())
         expect(panel.getByText(/não ficam salvos neste navegador/)).toBeInTheDocument()
         expect(continueButton()).toBeEnabled()
+      })
+
+      describe('versões revisadas', () => {
+        const WINDOW = { send_window_start: '10:00:00', send_window_end: '18:00:00' }
+        const configButton = () => screen.findByRole('button', { name: 'Confirmar configuração' })
+        const stored = () => loadWizard()
+        const OUTCOMES = { button_outcomes: { '0': 'interest', '1': 'opt_out' } }
+        const keepButton = () => screen.findByRole('button', { name: 'Manter minha alteração' })
+        const patches = (fetchMock: ReturnType<typeof stubApi>) =>
+          fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+        const lastPatch = (fetchMock: ReturnType<typeof stubApi>) =>
+          JSON.parse(String(patches(fetchMock).at(-1)?.[1]?.body)) as unknown
+        const focusWindow = () =>
+          act(() => {
+            focusManager.setFocused(false)
+            focusManager.setFocused(true)
+          })
+
+        afterEach(() => focusManager.setFocused(undefined))
+
+        function stubServer() {
+          // Já com a sugestão da Tela 2: gravá-la não muda nada e a versão continua em 0.
+          const server = { current: { ...FILE_CAMPAIGN, ...OUTCOMES } as Record<string, unknown> }
+          const fetchMock = stubCampaignFlow(undefined, {
+            store: server,
+            upload: () => json({ ...UPLOAD, recipients_version: server.current.recipients_version }),
+          })
+          return { server, fetchMock }
+        }
+
+        async function approved(user: User) {
+          await openReview(user)
+          await user.click(await configButton())
+          await screen.findByText('Configuração revisada.')
+        }
+
+        async function reload(user: User) {
+          cleanup()
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+        }
+
+        it('abrir a Tela 3 não aprova: a confirmação é um clique e não escreve na API', async () => {
+          const { fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await openReview(user)
+          const before = writes(fetchMock).length
+
+          expect(await configButton()).toBeEnabled()
+          expect(stored()?.reviewedConfigVersion).toBeNull()
+
+          await user.click(await configButton())
+
+          await screen.findByText('Configuração revisada.')
+          await waitFor(() => expect(stored()?.reviewedConfigVersion).toBe(0))
+          expect(stored()?.reviewedRecipientsVersion).toBe(UPLOAD.recipients_version)
+          expect(writes(fetchMock)).toHaveLength(before)
+        })
+
+        it('refetch por foco sem mudança mantém a aprovação', async () => {
+          const { fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          const reads = fetchMock.mock.calls.length
+
+          focusWindow()
+
+          await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(reads))
+          expect(screen.getByText('Configuração revisada.')).toBeInTheDocument()
+          expect(stored()).toMatchObject({ reviewedRecipientsVersion: 2, reviewedConfigVersion: 0 })
+        })
+
+        it('configuração mudada em outra aba: mostra os valores e exige confirmar de novo', async () => {
+          const { server } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+
+          server.current = { ...FILE_CAMPAIGN, ...WINDOW, config_version: 1, rate_per_second: '7.50' }
+          focusWindow()
+
+          expect(await screen.findByText('A configuração mudou depois da sua revisão')).toBeInTheDocument()
+          const panel = within(screen.getByRole('region', { name: 'Configuração de envio' }))
+          expect(panel.getByText('7.5 msg/s')).toBeInTheDocument()
+          expect(panel.getByText('10:00 às 18:00')).toBeInTheDocument()
+          expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+          expect(stored()?.reviewedConfigVersion).toBe(0)
+
+          await user.click(await configButton())
+
+          await screen.findByText('Configuração revisada.')
+          await waitFor(() => expect(stored()?.reviewedConfigVersion).toBe(1))
+          expect(stored()?.savedDetails).toMatchObject({ ratePerSecond: '7.5', windowStart: '10:00' })
+        })
+
+        it('lista mudada em outra aba: invalida o relatório, volta à Tela 2 e exige validar', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+
+          server.current = { ...FILE_CAMPAIGN, recipients_version: 3 }
+          focusWindow()
+
+          expect(await screen.findByText('A lista de destinatários mudou')).toBeInTheDocument()
+          expect(screen.getByText('Relatório desatualizado')).toBeInTheDocument()
+          expect(screen.queryByRole('region', { name: 'Preview por destinatário' })).not.toBeInTheDocument()
+          expect(continueButton()).toBeDisabled()
+          expect(screen.getByRole('combobox', { name: 'Template da campanha' })).toHaveTextContent('oferta_produto')
+          await waitFor(() => expect(stored()?.lastUpload?.signature).toBe(STALE_UPLOAD))
+          expect(stored()?.reviewedRecipientsVersion).toBe(UPLOAD.recipients_version)
+
+          fetchMock.mockClear()
+          await validate(user)
+
+          expect(posts(fetchMock, '/campaigns/7/recipients')).toHaveLength(1)
+          await waitFor(() => expect(continueButton()).toBeEnabled())
+          await waitFor(() => expect(stored()?.reviewedRecipientsVersion).toBe(3))
+        })
+
+        it('alterar o ritmo na Tela 1 mantém o que foi preenchido e pede nova confirmação', async () => {
+          const { server, fetchMock } = stubServer()
+          const implementation = fetchMock.getMockImplementation() as typeof fetch
+          fetchMock.mockImplementation(async (input, init) => {
+            if (init?.method !== 'PATCH' || new URL(String(input)).pathname !== '/campaigns/7') {
+              return implementation(input, init)
+            }
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>
+            const changed = 'rate_per_second' in body
+            server.current = {
+              ...server.current,
+              ...body,
+              ...(changed ? { rate_per_second: '3.00', config_version: 1 } : {}),
+            }
+            return json(server.current)
+          })
+          const user = userEvent.setup()
+          await approved(user)
+
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Ritmo (mensagens por segundo)'), '3')
+          await waitFor(() => expect(stored()?.reviewedConfigVersion).toBeNull())
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+          await user.click(await screen.findByRole('button', { name: 'Continuar para a revisão' }))
+
+          expect(await configButton()).toBeInTheDocument()
+          expect(screen.getByText('3 msg/s')).toBeInTheDocument()
+          expect(stored()?.reviewedConfigVersion).toBeNull()
+          expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+        })
+
+        it('outra aba muda a configuração: a Tela 1 não grava por cima sem mostrar', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Teto de orçamento (US$)'), '30')
+
+          server.current = { ...FILE_CAMPAIGN, ...OUTCOMES, config_version: 2, rate_per_second: '9.00' }
+          focusWindow()
+
+          expect(await screen.findByText('A configuração da campanha mudou fora desta tela')).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled()
+
+          const current = within(screen.getByRole('group', { name: 'Valores atuais' }))
+          const mine = within(screen.getByRole('group', { name: 'Sua alteração' }))
+          expect(current.getByText('9 msg/s')).toBeInTheDocument()
+          expect(current.getByText('Sem teto')).toBeInTheDocument()
+          expect(mine.getByText('US$ 30')).toBeInTheDocument()
+
+          const before = patches(fetchMock).length
+          await user.click(screen.getByRole('button', { name: 'Usar os valores atuais' }))
+
+          expect(screen.getByLabelText('Ritmo (mensagens por segundo)')).toHaveValue('9')
+          expect(screen.getByLabelText('Teto de orçamento (US$)')).toHaveValue('')
+          expect(screen.queryByText('A configuração da campanha mudou fora desta tela')).not.toBeInTheDocument()
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+          expect(patches(fetchMock)).toHaveLength(before)
+          expect(stored()?.reviewedConfigVersion).toBeNull()
+          expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+        })
+
+        it('manter a alteração na Tela 1 grava com a versão atual, sem perder o que está lá', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Teto de orçamento (US$)'), '30')
+          server.current = { ...FILE_CAMPAIGN, ...OUTCOMES, config_version: 3, rate_per_second: '9.00' }
+          focusWindow()
+
+          await keepButton()
+          const mine = within(screen.getByRole('group', { name: 'Sua alteração' }))
+          expect(mine.getByText('US$ 30')).toBeInTheDocument()
+          expect(mine.getByText('9 msg/s')).toBeInTheDocument()
+
+          await user.click(await keepButton())
+
+          await waitFor(() => expect(server.current.budget_cap_usd).toBe('30'))
+          expect(lastPatch(fetchMock)).toEqual({ budget_cap_usd: '30', expected_config_version: 3 })
+          expect(server.current).toMatchObject({ rate_per_second: '9.00', config_version: 4 })
+          await waitFor(() => expect(stored()?.baseConfigVersion).toBe(4))
+          expect(stored()?.reviewedConfigVersion).toBeNull()
+          expect(screen.getByLabelText('Ritmo (mensagens por segundo)')).toHaveValue('9')
+          expect(screen.getByRole('button', { name: 'Continuar' })).toBeEnabled()
+        })
+
+        it('Tela 1 grava com a base, e o 409 mostra os valores novos sem perder o digitado', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          const base = server.current.config_version
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Teto de orçamento (US$)'), '30')
+          server.current = { ...server.current, config_version: 7, rate_per_second: '9.00' }
+
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+          expect(await screen.findByText('A configuração da campanha mudou fora desta tela')).toBeInTheDocument()
+          expect(lastPatch(fetchMock)).toEqual({ budget_cap_usd: '30', expected_config_version: base })
+          expect(server.current).toMatchObject({ rate_per_second: '9.00', budget_cap_usd: null })
+          expect(screen.getByLabelText('Teto de orçamento (US$)')).toHaveValue('30')
+          expect(screen.queryByText('A configuração mudou.')).not.toBeInTheDocument()
+          expect(screen.getByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+        })
+
+        it('nome não leva versão nem move a base, mesmo que outra aba tenha mudado a configuração', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          const base = stored()?.baseConfigVersion
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Nome'), ' novo')
+          server.current = { ...server.current, config_version: 5, rate_per_second: '9.00' }
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+
+          expect(lastPatch(fetchMock)).toEqual({ name: expect.stringContaining(' novo') as string })
+          expect(await screen.findByText('A configuração da campanha mudou fora desta tela')).toBeInTheDocument()
+          expect(stored()?.baseConfigVersion).toBe(base)
+        })
+
+        it('GET atrasado não vira a versão do PATCH seguinte', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          const late = { ...server.current }
+          const implementation = fetchMock.getMockImplementation() as typeof fetch
+          fetchMock.mockImplementation(async (input, init) =>
+            new URL(String(input)).pathname === '/campaigns/7' && init?.method !== 'PATCH'
+              ? json({ ...late, counts: { draft: 2 } })
+              : implementation(input, init),
+          )
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Teto de orçamento (US$)'), '30')
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Ritmo (mensagens por segundo)'), '3')
+
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+          expect(lastPatch(fetchMock)).toEqual({ rate_per_second: '3', expected_config_version: 1 })
+          expect(server.current.config_version).toBe(2)
+        })
+
+        it('rascunho sem base na Tela 3 pede confirmação, mesmo com revisão guardada', async () => {
+          stubServer()
+          saveWizard({
+            ...initialWizardState(),
+            campaignId: 7,
+            details: { ...initialWizardState().details, name: 'Bodytech' },
+            savedDetails: { ...initialWizardState().details, name: 'Bodytech' },
+            lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
+            reviewedRecipientsVersion: UPLOAD.recipients_version,
+            reviewedConfigVersion: 0,
+          })
+          const user = userEvent.setup()
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+          expect(await configButton()).toBeInTheDocument()
+          expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+
+          await user.click(await configButton())
+
+          await screen.findByText('Configuração revisada.')
+          await waitFor(() => expect(stored()?.baseConfigVersion).toBe(0))
+        })
+
+        describe('desfechos dos botões', () => {
+          const stale = (server: { current: Record<string, unknown> }, outcomes: object, version = 5) => {
+            server.current = { ...server.current, button_outcomes: outcomes, config_version: version }
+          }
+          const backToMapping = async (user: User) => {
+            await user.click(screen.getByRole('button', { name: 'Voltar' }))
+            await screen.findByRole('region', { name: 'Mapeamento e validação' })
+          }
+          const secondButton = 'Botão 2: Parar promoções'
+
+          it('A: revalidar depois de outra aba alterar não envia PATCH e exige revisão', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            stale(server, { '0': 'rejection', '1': 'opt_out' })
+            focusWindow()
+            await screen.findByText('A configuração da campanha mudou fora desta tela')
+            const before = patches(fetchMock).length
+            expect(screen.queryByRole('button', { name: 'Manter minha alteração' })).not.toBeInTheDocument()
+            const uploadsBefore = uploads(fetchMock).length
+
+            await validate(user)
+
+            await waitFor(() => expect(uploads(fetchMock)).toHaveLength(uploadsBefore + 1))
+            expect(patches(fetchMock)).toHaveLength(before)
+            expect(server.current.button_outcomes).toEqual({ '0': 'rejection', '1': 'opt_out' })
+            await user.click(await screen.findByRole('button', { name: 'Usar os valores atuais' }))
+            await user.click(continueButton())
+            await configButton()
+            expect(screen.getByText('A configuração mudou depois da sua revisão')).toBeInTheDocument()
+            expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+            expect(patches(fetchMock)).toHaveLength(before)
+          })
+
+          it('revalidar sem mudar os botões não envia PATCH', async () => {
+            const { fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            const before = patches(fetchMock).length
+
+            await validate(user)
+
+            await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+            expect(patches(fetchMock)).toHaveLength(before)
+          })
+
+          it('B: alteração intencional é gravada com a base e invalida a confirmação', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            const base = server.current.config_version as number
+
+            await chooseOption(user, secondButton, 'Outro')
+            await waitFor(() => expect(stored()?.reviewedConfigVersion).toBeNull())
+            await validate(user)
+
+            await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+            expect(lastPatch(fetchMock)).toEqual({
+              button_outcomes: { '0': 'interest', '1': 'other' },
+              expected_config_version: base,
+            })
+            expect(server.current.config_version).toBe(base + 1)
+            await waitFor(() => expect(stored()?.baseConfigVersion).toBe(base + 1))
+            await waitFor(() => expect(continueButton()).toBeEnabled())
+            await user.click(continueButton())
+            expect(await configButton()).toBeInTheDocument()
+            expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+          })
+
+          it('C: concorrência real não sobrescreve, não envia o arquivo e guarda a alteração', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            const remote = { '0': 'rejection', '1': 'opt_out' }
+            stale(server, remote)
+
+            await validate(user)
+
+            expect(await keepButton()).toBeEnabled()
+            expect(uploads(fetchMock)).toHaveLength(1)
+            expect(server.current).toMatchObject({ button_outcomes: remote, config_version: 5 })
+            expect(screen.getByRole('combobox', { name: secondButton })).toHaveTextContent('Outro')
+            expect(stored()?.lastUpload).not.toBeNull()
+            expect(screen.queryByText('Não foi possível validar')).not.toBeInTheDocument()
+            expect(within(screen.getByRole('group', { name: 'Valores atuais' })).getByText(/Botão 1: Rejeição/)).toBeInTheDocument()
+            expect(within(screen.getByRole('group', { name: 'Sua alteração' })).getByText(/Botão 2: Outro/)).toBeInTheDocument()
+            expect(validateButton()).toBeDisabled()
+          })
+
+          it('D: Opt-out de outra aba só some por decisão explícita', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, 'Botão 1: Tenho interesse', 'Rejeição')
+            const manual = { '0': 'opt_out', '1': 'opt_out' }
+            stale(server, manual)
+            focusWindow()
+
+            expect(await keepButton()).toBeEnabled()
+            await user.click(confirmation())
+            expect(validateButton()).toBeDisabled()
+            expect(server.current.button_outcomes).toEqual(manual)
+
+            const before = patches(fetchMock).length
+            await user.click(screen.getByRole('button', { name: 'Usar os valores atuais' }))
+
+            expect(screen.getByRole('combobox', { name: 'Botão 1: Tenho interesse' })).toHaveTextContent('Opt-out')
+            expect(patches(fetchMock)).toHaveLength(before)
+            await user.click(validateButton())
+            await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+            expect(patches(fetchMock)).toHaveLength(before)
+            expect(server.current.button_outcomes).toEqual(manual)
+          })
+
+          it('manter grava com a versão exibida e deixa a revisão por fazer', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            stale(server, { '0': 'rejection', '1': 'opt_out' })
+            focusWindow()
+
+            await user.click(await keepButton())
+
+            await waitFor(() => expect(server.current.config_version).toBe(6))
+            expect(lastPatch(fetchMock)).toEqual({
+              button_outcomes: { '0': 'interest', '1': 'other' },
+              expected_config_version: 5,
+            })
+            await waitFor(() => expect(stored()).toMatchObject({ baseConfigVersion: 6, reviewedConfigVersion: null }))
+            expect(screen.queryByText('A configuração da campanha mudou fora desta tela')).not.toBeInTheDocument()
+          })
+
+          it('segunda alteração durante a resolução: novo 409, novos valores, nova decisão', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            stale(server, { '0': 'rejection', '1': 'opt_out' })
+            focusWindow()
+            const keep = await keepButton()
+            stale(server, { '0': 'photos', '1': 'opt_out' }, 6)
+
+            await user.click(keep)
+
+            const current = within(await screen.findByRole('group', { name: 'Valores atuais' }))
+            expect(await current.findByText(/Botão 1: Fotos/)).toBeInTheDocument()
+            expect(lastPatch(fetchMock)).toMatchObject({ expected_config_version: 5 })
+            expect(server.current).toMatchObject({ config_version: 6 })
+            expect(screen.getByRole('combobox', { name: secondButton })).toHaveTextContent('Outro')
+
+            await user.click(await keepButton())
+
+            await waitFor(() => expect(server.current.config_version).toBe(7))
+            expect(lastPatch(fetchMock)).toMatchObject({ expected_config_version: 6 })
+          })
+
+          it('409 sem conseguir reler dá erro com nova tentativa e mantém a alteração', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            stale(server, { '0': 'rejection' })
+            const implementation = fetchMock.getMockImplementation() as typeof fetch
+            fetchMock.mockImplementation(async (input, init) =>
+              new URL(String(input)).pathname === '/campaigns/7' && init?.method !== 'PATCH'
+                ? json({ error: { code: 'internal', message: 'Falhou.' } }, 500)
+                : implementation(input, init),
+            )
+
+            await validate(user)
+
+            expect(await screen.findByRole('button', { name: /Tentar/ })).toBeInTheDocument()
+            expect(uploads(fetchMock)).toHaveLength(1)
+            expect(stored()?.mapping.outcomes).toEqual({ '0': 'interest', '1': 'other' })
+          })
+
+          it('confirmar na Tela 3 passa a ser a base da próxima gravação', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            stale(server, { '0': 'rejection', '1': 'opt_out' })
+            focusWindow()
+
+            await user.click(await configButton())
+            await screen.findByText('Configuração revisada.')
+            await waitFor(() => expect(stored()).toMatchObject({ baseConfigVersion: 5, reviewedConfigVersion: 5 }))
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            await validate(user)
+
+            await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
+            expect(lastPatch(fetchMock)).toEqual({
+              button_outcomes: { '0': 'rejection', '1': 'other' },
+              expected_config_version: 5,
+            })
+          })
+        })
+
+        it('recarregar preserva a aprovação quando nada mudou', async () => {
+          stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+
+          await reload(user)
+
+          expect(await screen.findByText('Configuração revisada.')).toBeInTheDocument()
+          expect(screen.getByRole('region', { name: 'Preview por destinatário' })).toBeInTheDocument()
+        })
+
+        it('recarregar com configuração nova não aprova os dados novos', async () => {
+          const { server } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          cleanup()
+          server.current = { ...FILE_CAMPAIGN, config_version: 2, budget_cap_usd: '12.00' }
+
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+          expect(await screen.findByText('A configuração mudou depois da sua revisão')).toBeInTheDocument()
+          expect(screen.getByText('US$ 12')).toBeInTheDocument()
+          expect(stored()?.reviewedConfigVersion).toBe(0)
+        })
+
+        it('recarregar com lista nova não abre a revisão', async () => {
+          const { server, fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          cleanup()
+          server.current = { ...FILE_CAMPAIGN, recipients_version: 5 }
+
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+          expect(await screen.findByText('A lista de destinatários mudou')).toBeInTheDocument()
+          expect(screen.getByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+          expect(screen.queryByRole('region', { name: 'Preview por destinatário' })).not.toBeInTheDocument()
+          expect(screen.getByRole('button', { name: /Revisão e disparo/ })).toBeDisabled()
+          expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+        })
+
+        it('divergência já detectada continua explicada depois de recarregar', async () => {
+          const { server } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          server.current = { ...FILE_CAMPAIGN, recipients_version: 5 }
+          focusWindow()
+          await screen.findByText('A lista de destinatários mudou')
+          await waitFor(() => expect(stored()?.lastUpload?.signature).toBe(STALE_UPLOAD))
+
+          await reload(user)
+
+          expect(await screen.findByText('A lista de destinatários mudou')).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: /Revisão e disparo/ })).toBeDisabled()
+        })
+
+        it('sessionStorage antigo retoma os dados sem autorizar a revisão', async () => {
+          sessionStorage.setItem(
+            'disparador.nova_campanha',
+            JSON.stringify({
+              version: 1,
+              snapshot: {
+                campaignId: 7,
+                details: { ...initialWizardState().details, name: 'Bodytech' },
+                savedDetails: { ...initialWizardState().details, name: 'Bodytech' },
+                mapping: initialWizardState().mapping,
+                schedule: { mode: 'now' },
+                lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } },
+              },
+            }),
+          )
+          stubServer()
+          const user = userEvent.setup()
+          renderPage()
+
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+          expect(await screen.findByLabelText('Nome')).toHaveValue('Bodytech')
+          expect(screen.getByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: /Revisão e disparo/ })).toBeDisabled()
+        })
+
+        it('campanha iniciada em outra aba interrompe a edição e oferece o detalhe', async () => {
+          const { server } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+
+          server.current = { ...FILE_CAMPAIGN, status: 'running' }
+          focusWindow()
+
+          expect(await screen.findByText('Esta campanha não pode mais ser editada')).toBeInTheDocument()
+          expect(screen.getByRole('link', { name: 'Abrir a campanha' })).toHaveAttribute('href', '/campanhas/7')
+          expect(screen.queryByRole('region', { name: 'Revisão e disparo' })).not.toBeInTheDocument()
+          await waitFor(() => expect(stored()).toBeNull())
+        })
+
+        it('PATCH recusado por campanha iniciada interrompe a Tela 1', async () => {
+          const { fetchMock } = stubServer()
+          const implementation = fetchMock.getMockImplementation() as typeof fetch
+          fetchMock.mockImplementation(async (input, init) =>
+            init?.method === 'PATCH' && new URL(String(input)).pathname === '/campaigns/7'
+              ? json({ error: { code: 'campaign_not_draft', message: 'Campanha já iniciada.' } }, 409)
+              : implementation(input, init),
+          )
+          const user = userEvent.setup()
+          renderPage()
+          await fillFirstStep(user)
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+          await user.click(await screen.findByRole('button', { name: 'Voltar' }))
+          await user.type(await screen.findByLabelText('Nome'), ' novo')
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+          expect(await screen.findByText('Campanha já iniciada.')).toBeInTheDocument()
+          expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+          expect(screen.getByRole('link', { name: 'Abrir a campanha' })).toBeInTheDocument()
+        })
+
+        it('nenhum caminho da revisão chama o start', async () => {
+          const { fetchMock } = stubServer()
+          const user = userEvent.setup()
+          await approved(user)
+          focusWindow()
+
+          await user.click(screen.getByRole('button', { name: 'Voltar' }))
+          await screen.findByRole('region', { name: 'Mapeamento e validação' })
+
+          expect(posts(fetchMock, '/campaigns/7/start')).toEqual([])
+          expect(posts(fetchMock, '/campaigns')).toHaveLength(1)
+        })
       })
     })
   })

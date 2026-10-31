@@ -295,6 +295,11 @@ curl -s -X POST localhost:8000/contacts/import -H "Authorization: Bearer $TOKEN"
   das duas volta: A → B → A dá uma terceira versão. O `PATCH` usa a mesma trava do `start` antes de ler o status, então
   não altera campanha que saiu de draft (409 `campaign_not_draft`). `config_version` protege os parâmetros
   gravados na campanha, não as variáveis globais do `.env`.
+- **Concorrência no `PATCH`:** enviar qualquer campo de configuração, mesmo com `null`, exige
+  `expected_config_version`, inteiro não negativo com a versão lida. Ausente ou inválido → 422. Diferente da atual →
+  409 `campaign_config_changed`, sem gravar, com `expected_config_version` e `config_version` em `details`: a
+  comparação é sob a trava, então entre duas gravações concorrentes uma vence e a outra recebe o 409. Nome e descrição
+  sozinhos não exigem versão. `campaign.update` no audit_log registra só o que mudou de fato.
 - **Início** (`POST /campaigns/{id}/start`), com corpo:
 
   ```json

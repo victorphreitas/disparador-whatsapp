@@ -3,7 +3,7 @@ import { CircleAlert, Download, FileCheck, LoaderCircle } from 'lucide-react'
 import { type Dispatch, useEffect, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 
-import { useCreateCampaign, usePatchCampaign } from '@/api/campaigns'
+import { type OutcomeType, useCreateCampaign, usePatchCampaign } from '@/api/campaigns'
 import { CsvDropzone } from '@/components/csv/CsvDropzone'
 import { CsvPreviewTable } from '@/components/csv/CsvPreviewTable'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -20,9 +20,25 @@ import {
 import { Input } from '@/components/ui/input'
 import { readCsvContents } from '@/lib/csv'
 
-import { campaignDetailsSchema, campaignPatch, nameFromFile, toCampaignBody } from '../campaignDetails'
+import {
+  campaignDetailsSchema,
+  campaignPatch,
+  configPatch,
+  nameFromFile,
+  rebaseDetails,
+  toCampaignBody,
+  toServerCampaign,
+} from '../campaignDetails'
 import { mappedColumns } from '../recipientMapping'
-import type { CampaignDetails, WizardAction, WizardState } from '../wizardReducer'
+import { ConfigConflict } from '../review/ConfigConflict'
+import { useConfigResolution } from '../useConfigResolution'
+import {
+  type CampaignDetails,
+  hasConfigConflict,
+  type WizardAction,
+  type WizardState,
+} from '../wizardReducer'
+import { isConfigConflict } from '../wizardRecovery'
 
 const SYSTEM_DEFAULT = 'Padrão do sistema'
 
@@ -62,7 +78,7 @@ function TextField({
 }
 
 export function CampaignFileStep({ state, dispatch }: StepProps) {
-  const { campaignId, csv, savedDetails } = state
+  const { campaignId, csv, savedDetails, server, baseConfigVersion } = state
   const form = useForm<CampaignDetails>({
     resolver: zodResolver(campaignDetailsSchema),
     defaultValues: state.details,
@@ -70,12 +86,15 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
   const values = useWatch({ control: form.control })
   const create = useCreateCampaign()
   const patch = usePatchCampaign()
+  const resolution = useConfigResolution(state, dispatch)
   const submitting = useRef(false)
   const [fileMissing, setFileMissing] = useState(false)
   const [lostColumns, setLostColumns] = useState<string[]>([])
   const error = create.error ?? patch.error
   const pending = create.isPending || patch.isPending
   const noWindow = !values.windowStart && !values.windowEnd
+  // O PATCH em andamento também muda o servidor antes de `savedDetails`: isso não é conflito.
+  const conflict = hasConfigConflict(state) && !pending
 
   useEffect(() => {
     dispatch({ type: 'SET_DETAILS', details: { ...state.details, ...values } })
@@ -95,12 +114,31 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
     }
   }
 
-  const advance = (savedId: number, details: CampaignDetails) => {
-    dispatch({ type: 'CAMPAIGN_SAVED', campaignId: savedId, details })
+  const advance = (
+    savedId: number,
+    details: CampaignDetails,
+    config?: { configVersion: number; outcomes: Record<string, OutcomeType> },
+  ) => {
+    dispatch({ type: 'CAMPAIGN_SAVED', campaignId: savedId, details, config })
     dispatch({ type: 'GO_TO', step: 2 })
   }
 
+  const useServerValues = () => {
+    if (!server) return
+    resolution.discard()
+    form.reset(rebaseDetails(savedDetails ?? server.details, form.getValues(), server.details))
+  }
+
+  const keepLocalValues = async () => {
+    const local = form.getValues()
+    const saved = await resolution.keep()
+    if (!saved) return
+    const { details } = toServerCampaign(saved)
+    form.reset(rebaseDetails(savedDetails ?? details, local, details))
+  }
+
   const handleSubmit = (details: CampaignDetails) => {
+    if (conflict) return
     if (!csv) {
       setFileMissing(true)
       return
@@ -114,7 +152,10 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
 
     if (campaignId === null) {
       create.mutate(toCampaignBody(details), {
-        onSuccess: (campaign) => advance(campaign.id, details),
+        onSuccess: (campaign) => {
+          const { configVersion, outcomes } = toServerCampaign(campaign)
+          advance(campaign.id, details, { configVersion, outcomes })
+        },
         onSettled: release,
       })
       return
@@ -125,9 +166,27 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
       advance(campaignId, details)
       return
     }
+    const protectedPatch =
+      !savedDetails || Object.keys(configPatch(savedDetails, details)).length > 0
+    if (protectedPatch && baseConfigVersion === null) {
+      release()
+      return
+    }
     patch.mutate(
-      { campaignId, body: changes },
-      { onSuccess: () => advance(campaignId, details), onSettled: release },
+      {
+        campaignId,
+        body: protectedPatch
+          ? { ...changes, expected_config_version: baseConfigVersion as number }
+          : changes,
+      },
+      {
+        onSuccess: (campaign) => {
+          const { configVersion, outcomes } = toServerCampaign(campaign)
+          advance(campaignId, details, protectedPatch ? { configVersion, outcomes } : undefined)
+        },
+        onError: (cause) => void resolution.handleConflict(cause),
+        onSettled: release,
+      },
     )
   }
 
@@ -219,7 +278,16 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
             </Alert>
           )}
 
-          {error && (
+          {conflict && (
+            <ConfigConflict
+              state={state}
+              resolution={resolution}
+              onUseServer={useServerValues}
+              onKeep={form.handleSubmit(keepLocalValues)}
+            />
+          )}
+
+          {error && !isConfigConflict(error) && (
             <Alert variant="destructive">
               <CircleAlert aria-hidden />
               <AlertDescription>{error.message}</AlertDescription>
@@ -227,7 +295,7 @@ export function CampaignFileStep({ state, dispatch }: StepProps) {
           )}
 
           <div className="flex justify-end">
-            <Button type="submit" disabled={pending}>
+            <Button type="submit" disabled={pending || conflict}>
               {pending && <LoaderCircle className="animate-spin" aria-hidden />}
               Continuar
             </Button>

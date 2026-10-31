@@ -1,4 +1,14 @@
-import { campaignDetailsSchema, campaignPatch, nameFromFile, toCampaignBody } from './campaignDetails'
+import type { Campaign } from '@/api/campaigns'
+
+import {
+  campaignDetailsSchema,
+  campaignPatch,
+  configDiffers,
+  mergeServerDetails,
+  nameFromFile,
+  toCampaignBody,
+  toServerCampaign,
+} from './campaignDetails'
 import { initialWizardState } from './wizardReducer'
 
 const DETAILS = { ...initialWizardState().details, name: 'Bodytech' }
@@ -66,5 +76,73 @@ describe('corpo da API', () => {
 
   it('tira a extensão do nome do arquivo', () => {
     expect(nameFromFile('Campanha maio.v2.csv')).toBe('Campanha maio.v2')
+  })
+})
+
+describe('valores do servidor', () => {
+  const campaign = {
+    id: 7,
+    status: 'draft',
+    name: 'Bodytech',
+    description: null,
+    recipients_version: 3,
+    config_version: 2,
+    rate_per_second: '10.00',
+    send_window_start: '09:00:00',
+    send_window_end: '18:30:15',
+    budget_cap_usd: '2.50',
+    button_outcomes: { '0': 'interest' },
+  } as unknown as Campaign
+
+  it('escreve os valores como o formulário escreveria', () => {
+    expect(toServerCampaign(campaign)).toEqual({
+      id: 7,
+      status: 'draft',
+      recipientsVersion: 3,
+      configVersion: 2,
+      outcomes: { '0': 'interest' },
+      details: {
+        name: 'Bodytech',
+        description: '',
+        ratePerSecond: '10',
+        windowStart: '09:00',
+        windowEnd: '18:30:15',
+        budgetCapUsd: '2.5',
+      },
+    })
+  })
+
+  it('valores iguais em outra escrita não são diferença', () => {
+    const { details } = toServerCampaign(campaign)
+
+    expect(configDiffers(details, { ...details, ratePerSecond: '10,00' })).toBe(false)
+    expect(configDiffers(details, { ...details, budgetCapUsd: ' 2.50 ' })).toBe(false)
+  })
+
+  it.each([
+    ['ritmo', { ratePerSecond: '11' }],
+    ['início', { windowStart: '08:00' }],
+    ['fim', { windowEnd: '19:00' }],
+    ['teto', { budgetCapUsd: '' }],
+  ])('%s é diferença de configuração', (_, change) => {
+    const { details } = toServerCampaign(campaign)
+
+    expect(configDiffers(details, { ...details, ...change })).toBe(true)
+  })
+
+  it('nome e descrição não são configuração', () => {
+    expect(configDiffers(DETAILS, { ...DETAILS, name: 'Outro', description: 'Nova' })).toBe(false)
+  })
+
+  it('fica o que foi digitado; o resto acompanha o servidor', () => {
+    const saved = { ...DETAILS, ratePerSecond: '1', budgetCapUsd: '10' }
+    const local = { ...saved, budgetCapUsd: '30' }
+    const server = { ...saved, ratePerSecond: '9', budgetCapUsd: '20' }
+
+    expect(mergeServerDetails(saved, local, server)).toEqual({
+      ...saved,
+      ratePerSecond: '9',
+      budgetCapUsd: '30',
+    })
   })
 })

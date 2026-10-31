@@ -3,6 +3,14 @@ import { type ColumnMapping, suggestMapping } from '@/lib/csv'
 
 import { suggestTemplateColumns } from './suggestions'
 
+export const OUTCOME_LABELS: readonly { value: OutcomeType; label: string }[] = [
+  { value: 'interest', label: 'Interesse' },
+  { value: 'rejection', label: 'Rejeição' },
+  { value: 'photos', label: 'Fotos' },
+  { value: 'opt_out', label: 'Opt-out' },
+  { value: 'other', label: 'Outro' },
+]
+
 export type TemplateChoice =
   | { mode: 'fixed'; templateId: number | null }
   | {

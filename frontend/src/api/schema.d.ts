@@ -644,6 +644,11 @@ export interface components {
          * @description Campos omitidos não mudam; null limpa (volta ao padrão do .env).
          */
         CampaignPatch: {
+            /**
+             * Expected Config Version
+             * @description config_version lida pelo cliente: obrigatória ao enviar campo de configuração
+             */
+            expected_config_version?: number | null;
             /** Name */
             name?: string | null;
             /** Description */

@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 
+import { useCampaign } from '@/api/campaigns'
 import { PageHeader } from '@/components/PageHeader'
 
+import { toServerCampaign } from './campaignDetails'
 import { ResumeChoice } from './ResumeChoice'
+import { InterruptedNotice, ReviewNotices } from './ReviewNotices'
 import { CampaignFileStep } from './steps/CampaignFileStep'
 import { MappingStep } from './steps/MappingStep'
 import { ReviewStep } from './steps/ReviewStep'
-import { canEnterStep, initialWizardState, wizardReducer } from './wizardReducer'
+import { useStartRecovery } from './useStartRecovery'
+import { canEnterStep, initialWizardState, isInterrupted, wizardReducer } from './wizardReducer'
 import { clearWizard, loadWizard, saveWizard } from './wizardStorage'
 import { WizardStepper } from './WizardStepper'
 
@@ -14,9 +18,20 @@ export function NewCampaignPage() {
   const [state, dispatch] = useReducer(wizardReducer, undefined, initialWizardState)
   const [pending, setPending] = useState(loadWizard)
 
+  const interrupted = isInterrupted(state)
+  const { verify } = useStartRecovery(state.campaignId, dispatch)
+
   useEffect(() => {
-    if (!pending) saveWizard(state)
-  }, [pending, state])
+    if (pending) return
+    if (interrupted) clearWizard()
+    else saveWizard(state)
+  }, [pending, interrupted, state])
+
+  // Foco, reabertura e invalidação trazem o servidor: isso compara, nunca aprova.
+  const campaign = useCampaign(state.campaignId).data
+  useEffect(() => {
+    if (campaign) dispatch({ type: 'SERVER_SEEN', campaign: toServerCampaign(campaign) })
+  }, [campaign])
 
   // A escolha some da tela ao ser feita: o foco de quem usa teclado segue para o assistente.
   const wizard = useRef<HTMLDivElement>(null)
@@ -37,9 +52,13 @@ export function NewCampaignPage() {
         {pending ? (
           <ResumeChoice
             snapshot={pending}
-            onResume={() => {
+            onResume={(current) => {
               chose.current = true
-              dispatch({ type: 'RESTORE', snapshot: pending })
+              dispatch({
+                type: 'RESTORE',
+                snapshot: pending,
+                campaign: toServerCampaign(current),
+              })
               setPending(null)
             }}
             onStartNew={() => {
@@ -48,6 +67,8 @@ export function NewCampaignPage() {
               setPending(null)
             }}
           />
+        ) : interrupted ? (
+          <InterruptedNotice state={state} />
         ) : (
           <div ref={wizard} tabIndex={-1} className="space-y-5 outline-none">
             <WizardStepper
@@ -55,6 +76,7 @@ export function NewCampaignPage() {
               canEnter={canEnter}
               onSelect={(step) => dispatch({ type: 'GO_TO', step })}
             />
+            <ReviewNotices state={state} onVerify={() => void verify()} />
             {state.step === 1 && (
               <CampaignFileStep
                 key={state.campaignId ?? 'nova'}

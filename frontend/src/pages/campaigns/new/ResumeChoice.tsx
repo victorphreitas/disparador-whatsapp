@@ -2,7 +2,7 @@ import { CircleAlert } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
-import { useCampaign, useCancelCampaign } from '@/api/campaigns'
+import { type Campaign, useCampaign, useCancelCampaign } from '@/api/campaigns'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ListSkeleton } from '@/components/ListStates'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -36,7 +36,7 @@ export function ResumeChoice({
   onStartNew,
 }: {
   snapshot: WizardSnapshot
-  onResume: () => void
+  onResume: (campaign: Campaign) => void
   onStartNew: () => void
 }) {
   const navigate = useNavigate()
@@ -77,6 +77,7 @@ export function ResumeChoice({
     )
   }
   if (status !== 'draft') return <ListSkeleton />
+  const current = campaign.data
 
   const startNew = () => {
     if (snapshot.campaignId === null) return
@@ -97,7 +98,7 @@ export function ResumeChoice({
       <div className="grid gap-4 sm:grid-cols-2">
         <ChoiceCard
           title="Retomar campanha existente"
-          action={<Button onClick={onResume}>Retomar campanha</Button>}
+          action={<Button onClick={() => onResume(current)}>Retomar campanha</Button>}
         >
           <p>Os dados e o mapeamento continuam como estavam.</p>
           <p>O arquivo CSV não fica salvo: você precisa escolhê-lo de novo.</p>

@@ -173,7 +173,12 @@ async def patch_campaign(
     campaign_id: int, body: CampaignPatch, user: AnalystUser, session: SessionDep
 ) -> CampaignOut:
     campaign = await _get_campaign(session, campaign_id)
-    changes = await campaign_service.update_draft(session, campaign, body.model_dump(exclude_unset=True))
+    changes = await campaign_service.update_draft(
+        session,
+        campaign,
+        body.model_dump(exclude_unset=True, exclude={"expected_config_version"}),
+        expected_config_version=body.expected_config_version,
+    )
     if changes:
         data = _jsonable({**changes, "config_version": campaign.config_version})
         await log_action(session, user, "campaign.update", "campaign", campaign.id, data)

@@ -51,7 +51,10 @@ describe('wizardStorage', () => {
 
   it('relatório válido volta sem assinatura; vencido ou com envio em andamento volta vencido', () => {
     const lastUpload = { signature: 'x', result: RESULT }
-    const current = { ...state({ lastUpload: { ...lastUpload, signature: null } }) }
+    const current = state({
+      lastUpload: { ...lastUpload, signature: null },
+      reviewedRecipientsVersion: 1,
+    })
 
     saveWizard(current)
     expect(loadWizard()?.lastUpload?.signature).toBeNull()
@@ -69,6 +72,99 @@ describe('wizardStorage', () => {
 
     sessionStorage.setItem('disparador.nova_campanha', JSON.stringify({ version: 99, snapshot: {} }))
     expect(loadWizard()).toBeNull()
+  })
+
+  it('guarda as versões revisadas e nada do que veio do servidor', () => {
+    saveWizard(
+      state({
+        lastUpload: { signature: null, result: RESULT },
+        reviewedRecipientsVersion: 4,
+        reviewedConfigVersion: 2,
+        server: {
+          id: 7,
+          status: 'draft',
+          recipientsVersion: 4,
+          configVersion: 2,
+          details: initialWizardState().details,
+          outcomes: {},
+        },
+      }),
+    )
+
+    expect(loadWizard()).toMatchObject({ reviewedRecipientsVersion: 4, reviewedConfigVersion: 2 })
+    expect(sessionStorage.getItem('disparador.nova_campanha')).not.toContain('recipientsVersion')
+  })
+
+  it('relatório vencido guarda a versão para explicar a divergência, sem autorizar', () => {
+    saveWizard(
+      state({ lastUpload: { signature: 'x', result: RESULT }, reviewedRecipientsVersion: 4 }),
+    )
+
+    expect(loadWizard()).toMatchObject({
+      reviewedRecipientsVersion: 4,
+      lastUpload: { signature: STALE_UPLOAD },
+    })
+  })
+
+  it('guarda a versão-base e os desfechos gravados', () => {
+    saveWizard(state({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } }))
+
+    expect(loadWizard()).toMatchObject({ baseConfigVersion: 3, savedOutcomes: { '1': 'opt_out' } })
+  })
+
+  it.each([
+    ['versão texto', { baseConfigVersion: '3' }],
+    ['versão negativa', { baseConfigVersion: -1 }],
+    ['desfechos em lista', { savedOutcomes: [] }],
+    ['desfechos nulos', { savedOutcomes: null }],
+  ])('base inválida vira ausente: %s', (_, snapshot) => {
+    const { campaignId, details, savedDetails, mapping, schedule } = state()
+    sessionStorage.setItem(
+      'disparador.nova_campanha',
+      JSON.stringify({
+        version: 2,
+        snapshot: { campaignId, details, savedDetails, mapping, schedule, lastUpload: null, ...snapshot },
+      }),
+    )
+
+    expect(loadWizard()).toMatchObject({ baseConfigVersion: null, savedOutcomes: null })
+  })
+
+  it('formato antigo é migrado: retoma os dados, sem nada revisado', () => {
+    const { campaignId, details, savedDetails, mapping, schedule } = state()
+    const lastUpload = { signature: null, result: { ...RESULT, sample_invalid: [] } }
+    sessionStorage.setItem(
+      'disparador.nova_campanha',
+      JSON.stringify({
+        version: 1,
+        snapshot: { campaignId, details, savedDetails, mapping, schedule, lastUpload },
+      }),
+    )
+
+    expect(loadWizard()).toMatchObject({
+      campaignId: 7,
+      reviewedRecipientsVersion: null,
+      reviewedConfigVersion: null,
+      baseConfigVersion: null,
+      savedOutcomes: null,
+      lastUpload: { signature: STALE_UPLOAD },
+    })
+  })
+
+  it.each([['texto'], [-1], [1.5], [null], [true]])('versão guardada inválida (%s) vale como nunca revisada', (value) => {
+    saveWizard(state({ lastUpload: { signature: null, result: RESULT }, reviewedRecipientsVersion: 1 }))
+    const stored = JSON.parse(sessionStorage.getItem('disparador.nova_campanha') as string) as {
+      snapshot: Record<string, unknown>
+    }
+    stored.snapshot.reviewedRecipientsVersion = value
+    stored.snapshot.reviewedConfigVersion = value
+    sessionStorage.setItem('disparador.nova_campanha', JSON.stringify(stored))
+
+    expect(loadWizard()).toMatchObject({
+      reviewedRecipientsVersion: null,
+      reviewedConfigVersion: null,
+      lastUpload: { signature: STALE_UPLOAD },
+    })
   })
 
   it('clearWizard remove o rascunho', () => {

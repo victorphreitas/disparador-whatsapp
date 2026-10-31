@@ -20,6 +20,11 @@ RatePerSecond = Annotated[Decimal, Field(gt=0, le=Decimal("80"), decimal_places=
 BudgetUsd = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
 _ISO_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]")
 _SCHEDULED_AT_FORMAT = "use data, hora e fuso em ISO 8601 (ex.: 2026-11-01T09:00:00-03:00)"
+# O que define como a campanha sai: mudar qualquer um invalida a revisão (D28), e gravar exige dizer qual
+# versão o cliente leu. Nome e descrição não.
+SEND_CONFIG_FIELDS = frozenset(
+    {"rate_per_second", "send_window_start", "send_window_end", "budget_cap_usd", "button_outcomes"}
+)
 
 
 # ---------------- campanha ----------------
@@ -65,6 +70,12 @@ class CampaignCreate(_CampaignFields):
 class CampaignPatch(_CampaignFields):
     """Campos omitidos não mudam; null limpa (volta ao padrão do .env)."""
 
+    expected_config_version: int | None = Field(
+        default=None,
+        strict=True,
+        ge=0,
+        description="config_version lida pelo cliente: obrigatória ao enviar campo de configuração",
+    )
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     rate_per_second: RatePerSecond | None = None
@@ -72,6 +83,13 @@ class CampaignPatch(_CampaignFields):
     send_window_end: time | None = None
     budget_cap_usd: BudgetUsd | None = None
     button_outcomes: dict[str, OutcomeType] | None = None
+
+    @model_validator(mode="after")
+    def _config_needs_version(self) -> Self:
+        # Pelos campos enviados, não pelo valor: null também grava.
+        if self.expected_config_version is None and self.model_fields_set & SEND_CONFIG_FIELDS:
+            raise ValueError("informe expected_config_version para alterar a configuração de envio")
+        return self
 
 
 class CampaignOut(BaseModel):
