@@ -117,7 +117,7 @@ erDiagram
         int attempts
         int deferred_count
         timestamptz next_attempt_at "ix parcial da fila"
-        timestamptz locked_at
+        timestamptz locked_at "POST autorizado; nulo em sending = reserva"
         int last_error_code
         text last_error_title
         text last_error_detail

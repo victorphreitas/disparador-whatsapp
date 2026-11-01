@@ -352,7 +352,7 @@ make api   # Swagger: POST /templates/sync (mock) → POST /campaigns → POST /
 
 | Laço | Intervalo | O que faz |
 |---|---|---|
-| agendador (`scheduler.py`) | 5 s | `scheduled → running` (scheduled_at ≤ agora); `running → completed` sem `queued/sending/deferred`; `sending` com `locked_at` mais antigo que `STALE_SENDING_MINUTES` → `unknown` (**nunca reenvia**) |
+| agendador (`scheduler.py`) | 5 s | `scheduled → running` (scheduled_at ≤ agora); `running → completed` sem `queued/sending/deferred`; após `STALE_SENDING_MINUTES`: `sending` com `locked_at` (POST autorizado) → `unknown` (**nunca reenvia**); `sending` sem `locked_at` (reserva, idade por `updated_at`) → volta à fila sem gastar tentativa, ou `cancelled` se a campanha foi cancelada |
 | envio (`sender.py`) | `WORKER_POLL_SECONDS` (emenda lotes enquanto houver fila) | ver abaixo |
 | eventos | 30 s | placeholder (B10) |
 | heartbeat | 15 s | `system_status["worker_heartbeat"] = {at, pid, version}` |
@@ -363,19 +363,19 @@ make api   # Swagger: POST /templates/sync (mock) → POST /campaigns → POST /
    últimas 24h ou em 'sending')`. `unknown` conta porque o provedor pode ter aceitado. Esgotado →
    `system_status["messaging_limit"] = {blocked, limit, used_last_24h, next_available_at}`.
 3. Reivindica até `min(WORKER_BATCH_SIZE, disponível)` com `FOR UPDATE … SKIP LOCKED` sob um advisory lock
-   (vários workers não duplicam nem estouram o limite): `status='sending'`, `locked_at`, `attempts+1`. Com
+   (vários workers não duplicam nem estouram o limite): `status='sending'`, `locked_at` nulo, `updated_at`, `attempts+1`. Com
    `MARKETING_FREQUENCY_CAP_DAYS > 0`, marketing de um contato que já tem marketing em `sending` em outra campanha
    não é reivindicado, e cada lote leva só uma linha de marketing por contato: a linha espera na fila, sem gastar
    tentativa nem vaga do lote, e passa pela porta quando o resultado da outra for conhecido.
 4. Espera o token bucket da campanha (`min(rate_per_second da campanha, SEND_RATE_PER_SECOND)`, sem rajada).
 5. **Porta final**, imediatamente antes de **cada** POST, numa transação curta (campanha `FOR SHARE`, linha
-   `FOR UPDATE`): linha ainda `sending` (senão não envia — ex.: virou `unknown`); campanha `running` e janela
+   `FOR UPDATE`): linha ainda `sending` e sem `locked_at` (senão não envia: voltou à fila ou outro worker já autorizou); campanha `running` e janela
    aberta (senão devolve à fila, ou `cancelled` se a campanha foi cancelada); `campaign.wa_provider` igual ao
    provedor do worker (senão pausa com `provider_mismatch`, sem POST); supressão (variantes BR) e opt-in
    (senão `suppressed`); `check_templates_for_send` — categoria, status e fingerprint do B07.2 (divergência →
    pausa + alerta, sem enviar); frequency cap de marketing, que conta `sent_at` e `unknown` (`updated_at`) de
    outras campanhas dentro da janela, nunca `failed` sem aceite (senão `skipped` com `FREQUENCY_CAP`); custo
-   comprometido contra `budget_cap_usd` (senão pausa com `budget_limit_reached` ou `budget_unverifiable`). Passou: renova `locked_at`, faz commit e só então o POST, com `callback_data = "r:<id>"` e quick
+   comprometido contra `budget_cap_usd` (senão pausa com `budget_limit_reached` ou `budget_unverifiable`). Passou: grava `locked_at`, que autoriza o POST e **nunca prova envio**, faz commit e só então o POST, com `callback_data = "r:<id>"` e quick
    replies com payload `"r<id>|b<índice>"`.
 6. Resultado: aceito → `sent` + wamid/wa_id (também no contato) + `messages` (out, template, texto renderizado) +
    `last_marketing_sent_at`; desconhecido → `unknown` (nunca reenvia); RETRYABLE → backoff
@@ -390,11 +390,15 @@ serializado com a porta. Depois de observado, nenhum POST novo começa; o POST q
 campanha cancelada vira `cancelled`). As linhas reivindicadas e não enviadas voltam a `queued` sem gastar
 tentativa (pausa) ou viram `cancelled` (cancelamento).
 
-**Queda entre o POST e o commit:** se o processo morre ou o banco falha depois que o POST começou, a linha fica
-`sending` — o provedor pode ter aceitado. Ela não é reivindicada de novo; passado `STALE_SENDING_MINUTES`, o
-agendador a marca `unknown` e ela **nunca** é reenviada (o B10 reconcilia por `biz_opaque_callback_data`). O
-resto do lote que não chegou ao POST volta para `queued`. Se o provedor confirmar o aceite de uma linha que o
-agendador já deu como `unknown` (POST muito lento), ela é gravada como `sent`.
+**Queda antes da autorização:** a linha fica `sending` com `locked_at` nulo. É uma reserva: o POST comprovadamente
+não começou. Passado `STALE_SENDING_MINUTES`, medido por `updated_at`, o agendador a devolve a `queued` sem gastar
+tentativa, ou a marca `cancelled` se a campanha foi cancelada.
+
+**Queda depois da autorização:** se o processo morre ou o banco falha depois do commit de `locked_at`, a linha fica
+`sending` e o provedor pode ter aceitado. `locked_at` prova que o POST foi autorizado, nunca que saiu, porque o
+marcador e o HTTP não são atômicos. A linha não é reivindicada de novo; passado `STALE_SENDING_MINUTES`, o agendador
+a marca `unknown` e ela **nunca** é reenviada (o B10 reconcilia por `biz_opaque_callback_data`). Se o provedor
+confirmar o aceite de uma linha que o agendador já deu como `unknown` (POST muito lento), ela é gravada como `sent`.
 
 **Contagem:** cada destinatário está em exatamente um estado; `enviadas` = linhas com wamid. Uma linha que só sai
 na 2ª tentativa (ex.: `…2222` no mock, 130429 na 1ª) conta **uma** vez como enviada, com `attempts = 2`; as
@@ -410,8 +414,8 @@ não tem uma origem específica para isso).
 - O orçamento usa estimativas da tabela do sistema (`.env`), não valores faturados pelo provedor.
 - O bloqueio é conservador: todas as linhas reivindicadas contam, então pode sobrar orçamento sem novos envios.
 - Campanha pausada por orçamento não pode ter o limite aumentado nesta versão (`PATCH` só em rascunho).
-- Linha que expira em `sending` antes do POST vira `unknown` sem ter sido enviada. A correção é obrigatória antes do
-  E2-VAL.
+- Queda entre o commit da autorização e o início do HTTP deixa `unknown` uma linha que não saiu. É o custo de não
+  duplicar: nenhum webhook virá para ela. Linha sem autorização não sofre isso desde a R1.
 - `scripts/send_test.py` chama o provedor direto, sem a porta final. Os scripts de envio manual e os controles
   operacionais do provedor precisam de revisão antes do go-live.
 - O B10 precisa reconciliar os timestamps de `unknown` (`sent_at` e `last_marketing_sent_at`).

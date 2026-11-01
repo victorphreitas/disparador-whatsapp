@@ -33,8 +33,10 @@ make ngrok
 2. Testes nunca chamam APIs reais (use respx ou o MockProvider) e usam o banco de TEST_DATABASE_URL.
 3. Toda chamada HTTP ao WhatsApp passa por app/providers. Proibido usar httpx para Meta/360dialog fora
    dessa pasta.
-4. Envio idempotente: no máximo 1 envio por (campaign_id, contact_id). Linha presa em 'sending' além do
-   limite vira 'unknown' e NUNCA é reenviada automaticamente; é reconciliada pelo webhook
+4. Envio idempotente: no máximo 1 envio por (campaign_id, contact_id). Em 'sending', locked_at nulo é reserva:
+   o POST comprovadamente não começou e, além do limite, a linha volta à fila sem gastar tentativa. locked_at
+   preenchido é POST autorizado, gravado com commit antes do HTTP: prova autorização, nunca envio. Além do
+   limite, essa linha vira 'unknown'. 'unknown' NUNCA gera reenvio automático; é reconciliado pelo webhook
    (biz_opaque_callback_data).
 5. Webhook: gravar bruto e responder 200 em < 100 ms; nada de regra de negócio no request.
 6. Status de entrega só avança (sent < delivered < read). Evento fora de ordem ou repetido não regride
