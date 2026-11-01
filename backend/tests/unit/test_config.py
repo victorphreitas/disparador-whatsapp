@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from tests.helpers import D360_PROD, D360_SANDBOX
 
 BASE: dict[str, Any] = {
     "database_url": "postgresql+asyncpg://u:p@localhost:5432/db",
@@ -65,10 +66,10 @@ def test_d360_requires_api_key() -> None:
 
 
 def test_d360_sandbox_detection() -> None:
-    sandbox = make(wa_provider="d360", d360_api_key="k")
+    sandbox = make(**D360_SANDBOX)
     assert sandbox.is_d360_sandbox is True
     assert sandbox.is_sandbox is True
-    prod = make(wa_provider="d360", d360_api_key="k", d360_base_url="https://waba-v2.360dialog.io")
+    prod = make(**D360_PROD)
     assert prod.is_d360_sandbox is False
     assert prod.is_sandbox is False
 
@@ -137,7 +138,7 @@ def test_production_requires_strong_jwt_secret() -> None:
 
 
 def test_secrets_are_not_exposed_in_repr() -> None:
-    settings = make(wa_provider="d360", d360_api_key="super-secret-key")
+    settings = make(**{**D360_SANDBOX, "d360_api_key": "super-secret-key"})
     assert "super-secret-key" not in repr(settings)
     assert settings.d360_api_key.get_secret_value() == "super-secret-key"
 

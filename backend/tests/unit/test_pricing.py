@@ -12,7 +12,7 @@ from app.services.pricing import (
     price_for,
     to_brl,
 )
-from tests.helpers import build_settings
+from tests.helpers import D360_PROD, D360_SANDBOX, build_settings
 
 SETTINGS = build_settings(
     price_marketing_usd="0.0625",
@@ -69,8 +69,8 @@ def test_to_brl() -> None:
 
 
 def test_expected_endpoint_mirrors_providers() -> None:
-    sandbox = build_settings(wa_provider="d360", d360_api_key="k")
-    prod = build_settings(wa_provider="d360", d360_api_key="k", d360_base_url="https://waba-v2.360dialog.io")
+    sandbox = build_settings(**D360_SANDBOX)
+    prod = build_settings(**D360_PROD)
     prod_no_mm = prod.model_copy(update={"d360_use_marketing_messages_api": False})
     meta_mm = build_settings(meta_use_marketing_messages_api=True)
     assert expected_endpoint(MKT, Provider.D360, sandbox) is SendEndpoint.MESSAGES

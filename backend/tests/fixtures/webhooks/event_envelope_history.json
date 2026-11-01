@@ -1,0 +1,18 @@
+{
+  "id": "synthetic-event-1",
+  "event": "history",
+  "data": {
+    "phone_number_id": "SYNTHETIC_PHONE_NUMBER_ID",
+    "messages": [
+      {
+        "from": "5521900000001",
+        "id": "wamid.SYNTHETIC.HISTORY",
+        "timestamp": "1761750400",
+        "type": "text",
+        "text": {
+          "body": "Mensagem antiga."
+        }
+      }
+    ]
+  }
+}

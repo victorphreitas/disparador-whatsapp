@@ -22,7 +22,8 @@ make ngrok
 ## Arquitetura (resumo)
 - app/providers: interface WhatsAppProvider + implementações mock | meta | d360 (WA_PROVIDER no .env).
 - A fila é a tabela campaign_recipients (FOR UPDATE SKIP LOCKED). Não existe tabela send_jobs.
-- Webhook: POST /webhooks/whatsapp grava o corpo bruto em webhook_events e responde 200; o worker
+- Webhook: POST /webhooks/whatsapp autentica, grava o evento em webhook_events e responde 200 só após o commit
+  (temporário: JSON em JSONB com SHA-256 dos bytes recebidos, sem preservar os bytes originais); o worker
   processa depois.
 - Worker separado (python -m app.workers.run) com laços: agendador, envio, processador de eventos,
   heartbeat.
@@ -38,7 +39,9 @@ make ngrok
    preenchido é POST autorizado, gravado com commit antes do HTTP: prova autorização, nunca envio. Além do
    limite, essa linha vira 'unknown'. 'unknown' NUNCA gera reenvio automático; é reconciliado pelo webhook
    (biz_opaque_callback_data).
-5. Webhook: gravar bruto e responder 200 em < 100 ms; nada de regra de negócio no request.
+5. Webhook: autenticar e persistir o evento com commit antes de responder HTTP 200, com meta de latência
+   inferior a 100 ms; nenhuma regra de negócio na requisição. Exceção temporária da R2: armazenamento em JSONB
+   com SHA-256 dos bytes recebidos, sem preservar os bytes originais. Reavaliar essa limitação antes do go-live.
 6. Status de entrega só avança (sent < delivered < read). Evento fora de ordem ou repetido não regride
    nem duplica.
 7. Datas em UTC no banco (timestamptz). Janela de envio calculada em America/Sao_Paulo (APP_TIMEZONE).

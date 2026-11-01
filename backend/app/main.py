@@ -16,6 +16,7 @@ from app.core.logging import configure_logging, get_logger
 from app.providers.base import new_http_client
 from app.providers.factory import get_provider
 from app.services.templates import seed_mock_templates
+from app.webhooks import whatsapp
 
 logger = get_logger(__name__)
 
@@ -72,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(health.router)
+    app.include_router(whatsapp.router)
     app.include_router(api_router)
     return app
 

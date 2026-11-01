@@ -1,8 +1,8 @@
 # Pulso — Contexto para o MVP de disparos reais
 
-Auditoria de inspeção em **31/10/2026**, sobre `main` em `e09d476`, atualizada no fechamento da R1. Este documento
-descreve o estado real e propõe um caminho. **Salvo a R1 (concluída, seção K) e o adiamento de F03.5-B e F03.5-C (seção
-G.2), nada aqui foi aprovado nem implementado.** O plano `docs/PROMPTS_CLAUDE_CODE_v1.2.md` e seu PDF não foram alterados
+Auditoria de inspeção em **31/10/2026**, sobre `main` em `e09d476`, atualizada na R2 (marco M1). Este documento
+descreve o estado real e propõe um caminho. **Salvo a R1 (concluída, seção K), a C0, a R2 até o marco M1 (seção K) e o
+adiamento de F03.5-B e F03.5-C (seção G.2), nada aqui foi aprovado nem implementado.** O plano `docs/PROMPTS_CLAUDE_CODE_v1.2.md` e seu PDF não foram alterados
 e ainda indicam F03.5-B como próxima tarefa; a ordem do MVP aprovada pelo Victor é a da seção G, e os demais itens da
 seção H seguem em aberto.
 
@@ -53,9 +53,10 @@ funil e inbox na Fase 1. Essa diferença está na decisão H1.
 |---|---|
 | Data da auditoria | 31/10/2026 |
 | Branch e HEAD | `main`, `e09d476`; 8 commits à frente de `origin/main`, sem push |
-| Última fase concluída | R1 (`2005ee0`, recuperação de envios interrompidos); antes dela, F03.5-A (`3fd68e9`, D38) |
-| Próxima tarefa do roadmap do MVP | **R2** (P0-2, seção G). No plano v1.2, sem alteração, ainda consta F03.5-B |
-| Testes | backend 1.034 (pytest), frontend 688 (vitest), **E2E automatizado: nenhum** |
+| Última fase concluída | C0 (`34d124e`, cota do sandbox); antes dela, R1 (`2005ee0`, recuperação de envios interrompidos) |
+| Fase em andamento | **R2 em M1:** implementada e testada localmente, aguardando revisão. **Não encerrada** (seção K) |
+| Próxima tarefa do roadmap do MVP | **S1**, depois do aceite do M1 e com autorização por chamada. No plano v1.2, sem alteração, ainda consta F03.5-B |
+| Testes | backend 1.233 (pytest), frontend 688 (vitest), **E2E automatizado: nenhum** |
 | Migrations | 6, head `f2c9b6d1e5a3` |
 | `.env` local | `APP_ENV=development`, `WA_PROVIDER=mock`, `D360_API_KEY` e todas as `META_*` vazias |
 
@@ -71,8 +72,8 @@ falhas com exportação; templates; contatos e supressões.
 **só com HTTP simulado (respx)**.
 
 **Não iniciado.**
-- Webhook: não há rota; `app/webhooks/` só tem `__init__.py`; `tests/fixtures/webhooks/` está vazio; `Worker._events` é
-  placeholder (`backend/app/workers/run.py:77`).
+- Processamento de webhook: o receptor grava (R2, M1), mas nada lê os eventos; `Worker._events` é placeholder
+  (`backend/app/workers/run.py:77`). Fixtures atuais são sintéticas.
 - Funil, inbox, `/system/status`, tela de Configurações.
 - Dockerfile, compose de produção, proxy com TLS, backup, CI: só existe `docker-compose.yml` de desenvolvimento.
 - Playwright: sem dependência, sem configuração e sem specs.
@@ -184,13 +185,13 @@ aparece). `n/a` = não se aplica. Tudo isto vale **somente com provedor mock**.
 | WABA e Phone Number ID | Manual | A 360dialog usa só `D360-API-KEY`; o código não precisa do ID |
 | Chave de API | Configuração | Vazia. Aparece uma vez; gerar outra revoga a anterior |
 | `D360_BASE_URL`, `D360_MESSAGES_PATH` | Configuração | **Sem validação cruzada.** Padrão é sandbox. Base de produção com path padrão vira URL errada, e o erro é tratado linha a linha |
-| Webhook obrigatório em produção | Código | **Sem validação.** `d360` só exige a chave; `WEBHOOK_BASIC_*` não é conferido |
+| Webhook obrigatório em produção | Código | Validado no boot desde a R2: com `d360`, host exato, Basic forte e, em `waba-v2`, segredo de assinatura. O restante da P0-6 segue na R4 |
 | Templates aprovados | Manual do cliente | Só existem os 3 do mock e os 3 do sandbox |
 | Limite real de mensagens | Configuração | `MESSAGING_LIMIT_24H` é manual; PRD diz 250 iniciais. Não há leitura do limite real |
 | Preços e saldo | Manual + configuração | Tabela no `.env` não conferida; saldo pré-pago |
 | Termos da Marketing Messages | Manual | Não verificado. Conta sem MM falharia por código desconhecido, com lista de fallback vazia |
 | Endpoint de envio | Código | `/messages` e `/marketing_messages` só em respx |
-| Webhook e autenticação | Código + configuração | `set_webhook` existe e **ninguém o chama**; receptor e `register_webhook.py` não existem |
+| Webhook e autenticação | Código + configuração | Receptor e `register_webhook.py` existem (R2, M1), só com testes locais. **Nenhum cadastro foi feito.** Basic e assinatura seguem não comprovados com a 360dialog |
 | Domínio HTTPS | Infraestrutura | Ausente. `ngrok` só para desenvolvimento e `NGROK_AUTHTOKEN` vazio |
 | Logs e monitoramento | Infraestrutura + código | Logs estruturados e mascarados existem; agregação e alertas, não |
 | Teste controlado | Código + procedimento | `golive_check.py` e roteiro não existem |
@@ -215,7 +216,7 @@ Navegador (React) ──HTTP──> API FastAPI ──> PostgreSQL 16 <── Wo
                                                         │
                                        mock | meta | d360 ──> Cloud API
 
-360dialog ──webhook──> [NÃO EXISTE]
+360dialog ──webhook──> receptor (grava; sem processador)
 ```
 
 ### D.2 Fluxo da campanha
@@ -308,7 +309,7 @@ Em ordem de prioridade, para o primeiro disparo real seguro:
 
 | Entra | Fica para depois |
 |---|---|
-| `POST /webhooks/whatsapp` com Basic Auth, corpo bruto, 200 rápido | Funil comercial |
+| `POST /webhooks/whatsapp` autenticado, 200 rápido só após commit | Funil comercial |
 | `webhook_events` com idempotência por `body_sha256`, **guardando todos os campos, inclusive ecos** | Atribuição, `outcomes`, `replied_at` |
 | Laço do worker com `FOR UPDATE SKIP LOCKED`, tentativas e erro por evento | Scoring e classificação |
 | Status monotônico, por wamid e, se ausente, por `r:<id>` | Inbox, janela de 24 h |
@@ -317,7 +318,7 @@ Em ordem de prioridade, para o primeiro disparo real seguro:
 | Opt-out por palavra exata e por botão, independente de `button_outcomes`, com variantes BR | VOLTAR, IA |
 | `last_webhook_at` para a visão de saúde | Análises |
 
-**Por que é seguro adiar o resto:** o corpo bruto fica guardado e imutável. Funil e conversas podem ser derivados depois
+**Por que é seguro adiar o resto:** o conteúdo JSON do evento fica guardado. Os bytes originais não (seção K). Funil e conversas podem ser derivados depois
 reprocessando `webhook_events`, desde que a purga de 90 dias do Q02 não apague esses dados antes (decisão H12).
 
 ---
@@ -331,11 +332,11 @@ O identificador existente é mantido. `P0-n` é rótulo proposto nesta auditoria
 | ID | Descrição | Estado | Depende de | Risco de adiar | Evidência | Aceite |
 |---|---|---|---|---|---|---|
 | P0-1 (F03.4-B1, A) | Separar reivindicada de POST iniciado; linha sem POST volta à fila | **Concluído na R1** (seção K) | — | Mensagem perdida e limites distorcidos | `sender.py:243`, `scheduler.py:47` | Morte com lote reivindicado: linhas sem POST voltam e saem uma vez; linha com POST iniciado segue `unknown` |
-| P0-2 (B09 reduzido) | Receptor autenticado, gravação bruta, registro no provedor | Não iniciado | R1 pela ordem do roadmap; URL pública para teste real | Eventos perdidos desde o primeiro envio | Sem rota | Basic inválido 401; mesmo corpo gera 1 linha; banco fora não responde 200; média < 100 ms |
+| P0-2 (B09 reduzido) | Receptor autenticado, gravação do evento, registro no provedor | **M1:** local; aguarda revisão e S1 | R1 pela ordem do roadmap; URL pública para teste real | Eventos perdidos desde o primeiro envio | Sem rota | Basic inválido 401; mesmo corpo gera 1 linha; banco fora não responde 200; média < 100 ms |
 | P0-3 (B10 reduzido) | Status, falha assíncrona, reconciliação | Não iniciado | P0-1, P0-2, H8 | Aceita tratada como entregue | `run.py:77` | Fora de ordem não regride; repetir 3× não muda nada; `unknown` por `r:<id>` vira aceita com timestamps |
 | P0-4 (B10 + `ae4d284`) | Opt-out automático por palavra e botão | Não iniciado | P0-3 | Violação da regra de descadastro | `suggestions.ts:60` só no frontend | Evento aplica supressão global; "Parar promoções" marcado como rejeição suprime; wa_id sem 9º dígito casa; próxima porta bloqueia |
 | P0-5 (Div. 14) | Política de `/contacts/import` e remoção de supressão | Aberto | H4 | Envio a quem não devia | `contacts.py:95` | Número suprimido nunca ganha opt-in por importação; remoção não reativa sozinha quem pediu para sair |
-| P0-6 (F03.4-B1, C) | Validar configuração de produção e travar `send_test` | Aberto | — | Envio real acidental ou URL errada | `config.py:221`, `send_test.py:139` | Boot recusa combinação incoerente e webhook sem Basic em produção; script real exige confirmação explícita |
+| P0-6 (F03.4-B1, C) | Validar configuração de produção e travar `send_test` | Parcial: host exato e webhook no boot vieram na R2 | — | Envio real acidental ou URL errada | `config.py:221`, `send_test.py:139` | Boot recusa combinação incoerente e webhook sem Basic em produção; script real exige confirmação explícita |
 | P0-7 (B12 + F06, parcial) | `/system/status`, banner e parada global | Parcial | P0-2 | Operação às cegas | `workers/status.py` sem leitura | Worker parado aparece em até 60 s; parada global impede novo POST na porta, com teste |
 | P0-8 (Q02 reduzido) | Deploy, HTTPS, segredos, backup testado | Não iniciado | H6 | Sem URL de webhook e sem recuperação | Só compose de dev | Sobe com healthchecks em servidor; restauração comprovada; reinício durante campanha não duplica |
 | P0-9 (Q01/Q03 reduzidos) | Smoke de segurança, sandbox 360 e `golive_check` | Não iniciado | P0-1 a P0-8 | Primeiro teste real com cliente | Sem script | Todos os itens de G.3 verdes; envio a número interno confirma endpoint, delivered e webhook |
@@ -393,8 +394,10 @@ Etapas pequenas, cada uma revisada antes da seguinte. Trilha externa corre em pa
 |---|---|---|---|
 | E0 (paralela) | Decisões H e P0-10 | Victor, cliente, 360dialog | H1 a H6 respondidas; conta e número definidos |
 | R1 | P0-1 | — | **Concluída** (`2005ee0`); aceite de P0-1 e suítes verdes |
-| R2 | P0-2 | R1 | **Próxima tarefa do roadmap do MVP, ainda não iniciada.** Aceite de P0-2 |
-| R3 | P0-3 e P0-4 | R2, H8 | Aceite de ambos, com mock emitindo webhooks |
+| C0 | Cota do sandbox: 25 requisições, incluindo recusadas | — | **Concluída** (`34d124e`) |
+| R2 | P0-2 | R1, C0 | **Em M1, não encerrada.** Encerra no M3, com as evidências da S1 revisadas. Aceite de P0-2 |
+| S1 | Homologação no sandbox, antecipada para antes da R3 | M1 e autorização por chamada | Primeira requisição real autenticada; teto de 5 das 25 requisições; fixtures sanitizadas |
+| R3 | P0-3 e P0-4 | R2 encerrada, H8 | Aceite de ambos, com mock emitindo webhooks e idempotência semântica por evento |
 | R4 | P0-5 e P0-6 | H4 | Aceite de ambos |
 | R5 | P0-7 | R3 | Banner e parada comprovados |
 | R6 | P0-8 | H6 | Sistema no servidor, ainda em mock |
@@ -503,6 +506,7 @@ Recomendação entre parênteses.
 - [ ] Número conectado; coexistência confirmada ou número novo
 - [ ] Chave em segredo de produção
 - [ ] Sandbox exercitado
+- [ ] **Bloqueio de go-live:** compatibilidade de Basic + HMAC demonstrada com a 360dialog para a conta de cliente direto
 - [ ] Termos de Marketing Messages decididos
 
 **Templates**
@@ -515,7 +519,7 @@ Recomendação entre parênteses.
 - [ ] Contrato de dados com a 360dialog
 
 **Webhook mínimo**
-- [ ] Receptor autenticado no ar
+- [ ] Receptor autenticado no ar (código pronto em M1; ainda não exposto)
 - [ ] Registro feito no provedor
 - [ ] Formatos reais capturados como fixtures
 
@@ -571,7 +575,39 @@ Recomendação entre parênteses.
 
 ## K. Próxima ação recomendada
 
-**R2: webhook mínimo (P0-2), ainda não iniciada.** Depende de pedido explícito do Victor.
+**R2: webhook mínimo (P0-2), em M1: implementada e testada localmente, sem commit, aguardando revisão do Victor. Não
+encerrada.** Próximo passo depois do aceite: S1, com autorização a cada chamada externa.
+
+| Marco | Significa | Situação |
+|---|---|---|
+| M0 | C0 concluída | **Feito** (`34d124e`) |
+| M1 | R2 implementada e testada localmente | **Aguardando revisão** |
+| M2 | S1 homologada no sandbox | Não iniciada |
+| M3 | R2 encerrada com evidências revisadas | Não iniciada |
+
+Se a S1 parar, a R2 continua aberta, e a R3 não começa sem nova decisão do Victor.
+
+**Decisões da R2, aprovadas pelo Victor.**
+- **D3 superada.** "A 360dialog não assina webhooks" não vale mais como premissa: existe `x-360dialog-signature`, ainda não
+  confirmado para cliente direto nem para o sandbox. O plano v1.2 mantém o texto antigo de propósito.
+- **Perfis fixos por ambiente**, derivados de provedor e host exato, sem variável de escolha e sem downgrade. Em produção,
+  Basic e HMAC são cumulativos. Contrato completo no `backend/README.md`.
+- **Implementar Basic + HMAC não comprova compatibilidade** com a conta de cliente direto. Isso é bloqueio de go-live.
+- **Sem segredo na URL e sem receptor público sem autenticação**, mesmo temporários.
+- **No sandbox, o suporte a headers extras não é presumido.** Cadastro aceito não prova envio do header. Se a primeira
+  requisição real não autenticar, a S1 para e apresenta evidências, sem expor segredos.
+- **Fora da R2:** `GET` de verificação e `X-Hub-Signature-256` da Meta (`WA_PROVIDER=meta` recebe 401).
+
+**Limitação temporária de persistência.** O evento fica em JSONB, com SHA-256 calculado sobre os bytes originais, sem migration:
+- O conteúdo JSON é preservado para reprocessamento.
+- A representação original em bytes **não** é preservada.
+- **Não** será possível recalcular depois o HMAC sobre os bytes exatos da requisição.
+- O evento só recebe HTTP 200 após commit durável.
+
+**Idempotência.** `body_sha256` basta só para requisições byte a byte idênticas. A R3 deve tratar a idempotência semântica dos
+eventos individuais. A assinatura não tem timestamp, então a purga de 90 dias (H12) reabre o replay de corpos antigos.
+
+**A R1 abaixo segue como registro.**
 
 **R1 concluída e aprovada pelo Victor** (`2005ee0`): corrigiu as linhas que expiravam em `sending` antes do POST (P0-1,
 pendência A da F03.4-B1). Ela veio antes do webhook porque a reconciliação só faz sentido se `unknown` significar que o

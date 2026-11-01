@@ -1,0 +1,21 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "SYNTHETIC_WABA_ID",
+      "time": 1761750200,
+      "changes": [
+        {
+          "field": "message_template_status_update",
+          "value": {
+            "event": "APPROVED",
+            "message_template_id": 1234567890,
+            "message_template_name": "oferta_produto",
+            "message_template_language": "pt_BR",
+            "reason": "NONE"
+          }
+        }
+      ]
+    }
+  ]
+}

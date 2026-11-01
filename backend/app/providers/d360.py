@@ -135,11 +135,9 @@ class D360Provider:
         return templates_from_api(body.get("waba_templates", []), self.name)
 
     async def set_webhook(self, url: str, basic_user: str, basic_pass: str) -> None:
-        payload: dict[str, Any] = {"url": url}
-        if not self.is_sandbox:
-            # A 360dialog não assina webhooks; protegemos com Basic Auth no cadastro (D3).
-            token = base64.b64encode(f"{basic_user}:{basic_pass}".encode()).decode()
-            payload["headers"] = {"Authorization": f"Basic {token}"}
+        # Basic vai no cadastro em todo ambiente. Cadastro aceito não prova que o header será enviado.
+        token = base64.b64encode(f"{basic_user}:{basic_pass}".encode()).decode()
+        payload = {"url": url, "headers": {"Authorization": f"Basic {token}"}}
         await request_json(
             self._client, "POST", f"{self._base}/v1/configs/webhook", headers=self._headers, json=payload
         )

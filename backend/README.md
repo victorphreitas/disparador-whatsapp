@@ -36,7 +36,8 @@ app/
   core/        config.py (Settings), logging.py (structlog com máscara de segredos), db.py, errors.py
   models/      tabelas da Fase 1 (SQLAlchemy 2 tipado)
   api/         router.py + routes/ (health.py)
-  schemas/ providers/ services/ webhooks/ workers/   (preenchidos nas próximas tarefas)
+  schemas/ providers/ services/ workers/   (preenchidos nas próximas tarefas)
+  webhooks/    auth.py (perfis e verificação), whatsapp.py (POST /webhooks/whatsapp)
   main.py      create_app(): lifespan, CORS, handlers de erro, GET /health
 alembic/      env.py (async, URL do Settings) + versions/
 scripts/
@@ -154,7 +155,7 @@ WA_PROVIDER=mock make send-test ARGS="--to 5521999998888 --template convite_even
 WA_PROVIDER=meta make send-test ARGS="--to 55219XXXXXXXX --template hello_world --lang en_US"
 #    Erro 131030? Tente o número com e sem o 9º dígito (a lista guarda o wa_id).
 
-# 3) sandbox 360dialog (só para o seu número; cota de 25 requisições, mesmo recusadas). Precisa de D360_API_KEY no .env.
+# 3) sandbox 360dialog (só para o seu número; cota de 25 requisições, mesmo recusadas). Precisa de D360_API_KEY e WEBHOOK_BASIC_* no .env.
 WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template disclaimer --lang en"
 WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template first_welcome_messsage --lang en --param Ana"
 ```
@@ -163,6 +164,75 @@ Outras opções: `--recipient BR.123…` (envio por BSUID), `--named-param nome=
 `--header-text/--header-video/--header-document`,
 `--callback r:123` (padrão `test:<timestamp>`), `--category UTILITY|MARKETING|AUTHENTICATION` e
 `--text "..."` para texto livre (só funciona com a janela de 24h aberta; fora dela, erro 131047).
+
+## Webhook (`app/webhooks/`, `POST /webhooks/whatsapp`)
+
+Fora de `/api`, sem JWT e sem regra de negócio. Ordem: valida o tamanho, lê os bytes contando o limite, autentica, valida
+o JSON, grava com `ON CONFLICT (body_sha256) DO NOTHING`, faz commit e só então responde `200 {"ok": true}`, para evento
+novo ou repetido. O processamento dos eventos é da R3; o receptor só grava.
+
+| Resposta | Quando |
+|---|---|
+| 200 | Commit concluído, inclusive repetição byte a byte |
+| 400 | `Content-Length` inválido; JSON que não seja objeto em UTF-8 ou que o JSONB não aceite (`NaN`, `\u0000`, surrogate isolado, mais de 64 níveis) |
+| 401 | Autenticação recusada, sem detalhe na resposta |
+| 413 | Corpo acima de `WEBHOOK_MAX_BODY_BYTES`, pelo `Content-Length` ou pelo stream |
+| 503 | Falha de banco. Nunca 200: a 360dialog repete |
+
+### Perfis de autenticação
+
+`Settings.webhook_auth_profile` deriva de provedor, **host exato** e `APP_ENV`. Nenhuma variável escolhe ou enfraquece o
+perfil, e não há fallback entre mecanismos.
+
+| Condição | Perfil | Exige | Configuração faltando |
+|---|---|---|---|
+| `mock`, fora de `production` | `MOCK` | `X-Mock-Token` igual a `WEBHOOK_BASIC_PASS` | Sobe; toda requisição recebe 401, inclusive com o valor de exemplo |
+| `mock` em `production`; `meta` | `DISABLED` | Nada é aceito | 401 sempre |
+| `d360` + `waba-sandbox.360dialog.io`, fora de `production` | `D360_SANDBOX` | Basic | Boot falha |
+| `d360` + `waba-v2.360dialog.io`, qualquer `APP_ENV` | `D360_PRODUCTION` | Basic **e** `x-360dialog-signature` | Boot falha |
+| `d360` sandbox em `production`, ou outra URL-base | Inválido | — | Boot falha |
+
+A assinatura é HMAC-SHA256 em 64 caracteres hexadecimais minúsculos, sobre os bytes recebidos. Os testes usam vetores
+próprios: provam o algoritmo documentado, **não** que a 360dialog assina os webhooks de uma conta de cliente direto. Essa
+compatibilidade precisa ser demonstrada com a 360dialog antes de qualquer go-live. Meta direta (`GET` de verificação e
+`X-Hub-Signature-256`) está fora do receptor.
+
+### O que é gravado
+
+**Limitação temporária.** `webhook_events.payload` é JSONB:
+- O conteúdo JSON é preservado para reprocessamento.
+- A representação original em bytes **não** é preservada: ordem de chaves e espaços se perdem, com chave duplicada fica a
+  última, e `float` passa pelo Python e pode perder precisão.
+- **Não** é possível recalcular depois o HMAC sobre os bytes exatos da requisição.
+- O evento só recebe HTTP 200 após commit durável.
+
+`body_sha256` é calculado sobre os bytes recebidos e deduplica **só requisições byte a byte idênticas**. O mesmo evento em
+outro envelope gera outra linha; a idempotência semântica por evento é responsabilidade da R3.
+
+`headers` guarda `content_type`, `user_agent` e a lista de nomes recebidos. Valores de `Authorization` e assinatura nunca
+são gravados nem logados. `webhook_rejected` traz motivo, nomes de headers e tamanho, sem corpo. `last_webhook_at`
+(`system_status`) é atualizado depois do commit, em best effort: se falhar, o evento continua gravado e a resposta é 200.
+
+As fixtures em `tests/fixtures/webhooks/` são **sintéticas**, feitas a partir do formato documentado, e não provam o formato real.
+
+### Cadastro e homologação no sandbox (S1)
+
+**Cada chamada externa exige autorização individual.** Cota: teto de 5 das 25 requisições.
+
+`make register-webhook` só confere: exige `d360`, host do sandbox, URL HTTPS sem porta nem underscore e conexão efetiva em
+`disparador_sandbox`, sem chamar o provedor. `ARGS=--confirm` faz um único POST. Produção é recusada nesta fase. Cadastro
+aceito **não prova** que o header será enviado: a prova é o primeiro evento real autenticar. Se ele receber 401, a S1 para.
+
+```bash
+set -euo pipefail
+cd backend
+set -a; source .env.sandbox; set +a       # variável ausente aqui cairia no .env: por isso a conferência vem antes
+.venv/bin/python -m scripts.register_webhook    # prova o banco efetivo ANTES de qualquer escrita
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn app.main:app --port 8000   # sem worker e com MOCK_EMIT_WEBHOOKS=false
+```
+
+O túnel roda com a inspeção do agente desligada, porque ela exibiria `Authorization` e telefones.
 
 ## Templates (`app/services/templates.py`, rotas `/templates`)
 

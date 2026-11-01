@@ -12,7 +12,7 @@ PYTHON_BIN ?= python3.12
 VENV       := backend/.venv
 PY         := $(abspath $(VENV))/bin/python
 
-.PHONY: help db-up db-down db-logs db-psql venv lock api worker migrate migration admin e2e-up e2e-down send-test test lint fmt \
+.PHONY: help db-up db-down db-logs db-psql venv lock api worker migrate migration admin e2e-up e2e-down send-test register-webhook test lint fmt \
         fe-install fe-dev fe-build fe-test ngrok
 
 help: ## Lista os alvos disponíveis
@@ -64,6 +64,9 @@ admin: ## Cria/atualiza o admin a partir de ADMIN_EMAIL/ADMIN_PASSWORD/ADMIN_NAM
 
 send-test: ## Envio manual de teste pelo provedor do .env. Uso: make send-test ARGS="--to 55... --template hello_world --lang en_US"
 	cd backend && $(PY) -m scripts.send_test $(ARGS)
+
+register-webhook: ## Confere o alvo do sandbox 360dialog; só cadastra com ARGS=--confirm (chamada externa)
+	cd backend && $(PY) -m scripts.register_webhook $(ARGS)
 
 test: ## Roda os testes (pytest)
 	cd backend && $(PY) -m pytest

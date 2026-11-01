@@ -7,6 +7,7 @@ um .env inválido derruba a API/worker na inicialização, nunca no meio de uma 
 import re
 from datetime import time
 from decimal import Decimal
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -27,6 +28,21 @@ CommaIntList = Annotated[list[int], NoDecode]
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _LOCAL_TIME = re.compile(r"\d{2}:\d{2}(:\d{2})?")
 
+D360_SANDBOX_HOST = "waba-sandbox.360dialog.io"
+D360_PRODUCTION_HOST = "waba-v2.360dialog.io"
+_D360_BASE_URLS = {f"https://{host}": host for host in (D360_SANDBOX_HOST, D360_PRODUCTION_HOST)}
+WEBHOOK_BASIC_PASS_MIN_LENGTH = 32
+WEBHOOK_PASS_PLACEHOLDER_PREFIX = "gere-"
+
+
+class WebhookAuthProfile(StrEnum):
+    """Exigência do receptor. Sempre derivada da configuração; nenhuma variável escolhe o perfil."""
+
+    MOCK = "mock"
+    D360_SANDBOX = "d360_sandbox"
+    D360_PRODUCTION = "d360_production"
+    DISABLED = "disabled"
+
 
 def local_time_input(value: object) -> object:
     """Janela de envio: hora do dia em APP_TIMEZONE, HH:MM ou HH:MM:SS.
@@ -39,6 +55,11 @@ def local_time_input(value: object) -> object:
     if isinstance(value, str) and _LOCAL_TIME.fullmatch(value):
         return value
     raise ValueError("use a hora local como HH:MM ou HH:MM:SS, sem fuso horário nem offset")
+
+
+def d360_known_host(url: str) -> str | None:
+    """Host da 360dialog só para a URL-base exata. Comparação literal: parser de URL tolera variações."""
+    return _D360_BASE_URLS.get(url.rstrip("/").lower())
 
 
 def _is_blank(value: str | SecretStr | None) -> bool:
@@ -54,6 +75,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # O texto do ValidationError vai para o traceback do boot; sem isto, ele traz trechos de segredos.
+        hide_input_in_errors=True,
     )
 
     # ================= APLICAÇÃO =================
@@ -104,6 +127,8 @@ class Settings(BaseSettings):
     d360_mm_fallback_to_messages: bool = True
     # Códigos de erro do /marketing_messages que autorizam UM reenvio por /messages. Vazio = nunca.
     d360_mm_fallback_error_codes: CommaIntList = []
+    # Verifica x-360dialog-signature no perfil de produção.
+    d360_webhook_signing_secret: SecretStr = SecretStr("")
 
     # ================= WEBHOOK =================
     webhook_public_url: str = ""
@@ -223,6 +248,8 @@ class Settings(BaseSettings):
         missing = [name for name, value in required.items() if _is_blank(value)]
         if missing:
             raise ValueError(f"WA_PROVIDER={self.wa_provider} exige: {', '.join(missing)}")
+        if self.wa_provider == "d360":
+            self._validate_d360_webhook()
 
         if self.app_env == "production":
             secret = self.jwt_secret.get_secret_value()
@@ -230,10 +257,49 @@ class Settings(BaseSettings):
                 raise ValueError("em produção, JWT_SECRET precisa ser aleatório com 32+ caracteres")
         return self
 
+    def _validate_d360_webhook(self) -> None:
+        """Fail-closed: com 360dialog, nenhum boot sobe com o receptor sem o perfil completo."""
+        host = d360_known_host(self.d360_base_url)
+        if host is None:
+            raise ValueError(
+                f"D360_BASE_URL deve ser exatamente https://{D360_SANDBOX_HOST} ou https://{D360_PRODUCTION_HOST}"
+            )
+        if host == D360_SANDBOX_HOST and self.app_env == "production":
+            raise ValueError("APP_ENV=production não aceita o sandbox da 360dialog")
+        if _is_blank(self.webhook_basic_user) or ":" in self.webhook_basic_user:
+            raise ValueError("WA_PROVIDER=d360 exige WEBHOOK_BASIC_USER preenchido e sem ':'")
+        password = self.webhook_basic_pass.get_secret_value().strip()
+        if len(password) < WEBHOOK_BASIC_PASS_MIN_LENGTH or not self.webhook_pass_is_usable:
+            raise ValueError(
+                f"WA_PROVIDER=d360 exige WEBHOOK_BASIC_PASS aleatório com "
+                f"{WEBHOOK_BASIC_PASS_MIN_LENGTH}+ caracteres"
+            )
+        if host == D360_PRODUCTION_HOST and _is_blank(self.d360_webhook_signing_secret):
+            raise ValueError("a 360dialog em produção exige D360_WEBHOOK_SIGNING_SECRET")
+
     # ---------------- propriedades derivadas ----------------
     @property
     def is_d360_sandbox(self) -> bool:
-        return "sandbox" in self.d360_base_url
+        return d360_known_host(self.d360_base_url) == D360_SANDBOX_HOST
+
+    @property
+    def webhook_pass_is_usable(self) -> bool:
+        """Vazio, só espaços ou o valor de exemplo do .env.example nunca autenticam."""
+        password = self.webhook_basic_pass.get_secret_value()
+        return bool(password.strip()) and not password.startswith(WEBHOOK_PASS_PLACEHOLDER_PREFIX)
+
+    @property
+    def webhook_auth_profile(self) -> WebhookAuthProfile:
+        """Combinação fora do contrato nunca aceita evento, mesmo com Settings montado sem validadores."""
+        if self.wa_provider == "mock":
+            return WebhookAuthProfile.DISABLED if self.app_env == "production" else WebhookAuthProfile.MOCK
+        if self.wa_provider == "d360":
+            host = d360_known_host(self.d360_base_url)
+            if host == D360_PRODUCTION_HOST:
+                return WebhookAuthProfile.D360_PRODUCTION
+            if host == D360_SANDBOX_HOST and self.app_env != "production":
+                return WebhookAuthProfile.D360_SANDBOX
+        return WebhookAuthProfile.DISABLED
 
     @property
     def is_sandbox(self) -> bool:

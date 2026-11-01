@@ -16,12 +16,20 @@ META_SETTINGS: dict[str, Any] = {
     "meta_webhook_verify_token": "verify",
 }
 
-D360_SANDBOX: dict[str, Any] = {"wa_provider": "d360", "d360_api_key": "D360-KEY"}
-D360_PROD: dict[str, Any] = {
+WEBHOOK_BASIC_PASS = "senha-de-teste-do-webhook-com-32-caracteres"
+WEBHOOK_SIGNING_SECRET = "segredo-de-teste-da-assinatura"
+
+D360_SANDBOX: dict[str, Any] = {
     "wa_provider": "d360",
     "d360_api_key": "D360-KEY",
+    "webhook_basic_user": "disparador",
+    "webhook_basic_pass": WEBHOOK_BASIC_PASS,
+}
+D360_PROD: dict[str, Any] = {
+    **D360_SANDBOX,
     "d360_base_url": "https://waba-v2.360dialog.io",
     "d360_messages_path": "/messages",
+    "d360_webhook_signing_secret": WEBHOOK_SIGNING_SECRET,
 }
 
 

@@ -154,17 +154,18 @@ def test_sandbox_templates_match_documented_structure() -> None:
 
 
 @respx.mock
-async def test_set_webhook_basic_auth_in_production_only(client: httpx.AsyncClient) -> None:
-    prod_route = respx.post(f"{PROD}/v1/configs/webhook").respond(200, json={"url": "ok"})
-    await prod(client).set_webhook("https://h.app/webhooks/whatsapp", "u", "p")
-    assert _body(prod_route) == {
+async def test_set_webhook_sends_basic_auth_in_production_and_sandbox(client: httpx.AsyncClient) -> None:
+    expected = {
         "url": "https://h.app/webhooks/whatsapp",
         "headers": {"Authorization": "Basic " + base64.b64encode(b"u:p").decode()},
     }
+    prod_route = respx.post(f"{PROD}/v1/configs/webhook").respond(200, json={"url": "ok"})
+    await prod(client).set_webhook("https://h.app/webhooks/whatsapp", "u", "p")
+    assert _body(prod_route) == expected
 
     sandbox_route = respx.post(f"{SANDBOX}/v1/configs/webhook").respond(200, json={})
     await sandbox(client).set_webhook("https://h.app/webhooks/whatsapp", "u", "p")
-    assert _body(sandbox_route) == {"url": "https://h.app/webhooks/whatsapp"}
+    assert _body(sandbox_route) == expected
 
 
 # ---------------- produção: Marketing Messages ----------------

@@ -11,7 +11,12 @@ from app.models.enums import Provider
 
 
 class WebhookEvent(IdMixin, TimestampMixin, Base):
-    """Log imutável do corpo bruto recebido no webhook; o worker processa depois (CLAUDE.md, regra 5)."""
+    """Log imutável do evento recebido no webhook; o worker processa depois (CLAUDE.md, regra 5).
+
+    Limitação temporária: `payload` preserva o conteúdo JSON para reprocessamento, mas não a representação
+    original em bytes. `body_sha256` é calculado sobre esses bytes, e não é possível recalcular depois o HMAC
+    sobre eles. O evento só recebe HTTP 200 após commit durável.
+    """
 
     __tablename__ = "webhook_events"
     __table_args__ = (
@@ -19,7 +24,7 @@ class WebhookEvent(IdMixin, TimestampMixin, Base):
         CheckConstraint("attempts >= 0", name="attempts_non_negative"),
     )
 
-    # sha256 do corpo bruto: o mesmo POST repetido não entra duas vezes.
+    # sha256 dos bytes recebidos: deduplica só requisições byte a byte idênticas, não eventos individuais.
     body_sha256: Mapped[str] = mapped_column(String(64), unique=True)
     provider: Mapped[Provider] = mapped_column(str_enum(Provider, "provider"))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
