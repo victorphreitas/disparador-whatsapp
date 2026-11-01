@@ -30,7 +30,7 @@ _NO_FALLBACK_STATUSES = {401, 403, 429}
 # Significados documentados no sandbox (docs.360dialog.com/docs/get-started/sandbox).
 _SANDBOX_STATUS_KINDS: dict[int, tuple[ErrorKind, str]] = {
     403: (ErrorKind.RECIPIENT_FATAL, "Destinatário diferente do número cadastrado no sandbox"),
-    429: (ErrorKind.ACCOUNT_FATAL, "Cota de 200 mensagens do sandbox esgotada"),
+    429: (ErrorKind.ACCOUNT_FATAL, "Cota de 25 requisições do sandbox esgotada"),
 }
 
 

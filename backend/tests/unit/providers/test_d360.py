@@ -102,7 +102,7 @@ async def test_sandbox_send_by_bsuid_recipient(client: httpx.AsyncClient) -> Non
     [
         (401, ErrorKind.ACCOUNT_FATAL),  # chave inválida
         (403, ErrorKind.RECIPIENT_FATAL),  # destinatário diferente do número do sandbox
-        (429, ErrorKind.ACCOUNT_FATAL),  # cota de 200 mensagens esgotada: tentar de novo não adianta
+        (429, ErrorKind.ACCOUNT_FATAL),  # cota de 25 requisições esgotada: tentar de novo não adianta
     ],
 )
 @respx.mock
@@ -111,6 +111,14 @@ async def test_sandbox_documented_statuses(client: httpx.AsyncClient, status: in
     result = await sandbox(client).send_template(REQ)
     assert result.outcome is SendOutcome.REJECTED
     assert result.error is not None and result.error.kind is kind
+
+
+@respx.mock
+async def test_sandbox_quota_title_states_25_requests(client: httpx.AsyncClient) -> None:
+    respx.post(f"{SANDBOX}/v1/messages").respond(429, json={"meta": {"success": False}})
+    result = await sandbox(client).send_template(REQ)
+    assert result.error is not None
+    assert result.error.title == "Cota de 25 requisições do sandbox esgotada"
 
 
 @respx.mock

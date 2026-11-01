@@ -11,7 +11,9 @@ O que a documentação garante:
 - interactive_template_sandbox: 2 botões sub_type "quick_reply" (index 0 e 1) com parâmetro "payload".
 - Envio: POST /v1/messages, sucesso HTTP 201 com {"messages": [{"id"}], "meta": {...}} e SEM "contacts".
 - O destino pode ser "to" (telefone) ou "recipient" (BSUID).
-- Erros: 401 chave inválida, 403 destinatário diferente do seu número, 429 cota de 200 mensagens esgotada.
+- Erros: 401 chave inválida, 403 destinatário diferente do seu número, 429 cota esgotada.
+- Cota (consulta de 01/11/2026): 25 requisições à API de mensagens, incluindo as recusadas, sem renovação
+  documentada.
 
 Suposições (NÃO documentadas):
 - O texto exato dos templates não é publicado; os body_text abaixo são descritivos.

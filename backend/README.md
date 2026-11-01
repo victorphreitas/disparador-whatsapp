@@ -101,7 +101,8 @@ Uma interface (`base.py::WhatsAppProvider`) e três implementações, escolhidas
 | Timeout/queda **depois** do POST, 5xx de gateway sem erro da API, 2xx sem wamid | `unknown` | `OUTCOME_UNKNOWN` | marcar `unknown`, **nunca reenviar**; o webhook reconcilia por `biz_opaque_callback_data` |
 
 Sandbox 360dialog (sem código de erro mapeado): 403 → `RECIPIENT_FATAL` (destinatário não é o seu número),
-429 → `ACCOUNT_FATAL` (cota de 200 mensagens esgotada; tentar de novo não adianta).
+429 → `ACCOUNT_FATAL` (cota de 25 requisições à API de mensagens esgotada, incluindo as recusadas e sem renovação
+documentada; tentar de novo não adianta).
 
 ### Marketing Messages e fallback
 
@@ -153,7 +154,7 @@ WA_PROVIDER=mock make send-test ARGS="--to 5521999998888 --template convite_even
 WA_PROVIDER=meta make send-test ARGS="--to 55219XXXXXXXX --template hello_world --lang en_US"
 #    Erro 131030? Tente o número com e sem o 9º dígito (a lista guarda o wa_id).
 
-# 3) sandbox 360dialog (só para o seu número; máx. 200 mensagens). Precisa de D360_API_KEY no .env.
+# 3) sandbox 360dialog (só para o seu número; cota de 25 requisições, mesmo recusadas). Precisa de D360_API_KEY no .env.
 WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template disclaimer --lang en"
 WA_PROVIDER=d360 make send-test ARGS="--to 55219XXXXXXXX --template first_welcome_messsage --lang en --param Ana"
 ```
