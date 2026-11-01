@@ -165,6 +165,8 @@ class CampaignRecipient(IdMixin, TimestampMixin, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     deferred_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # POST autorizado pela porta do worker: o envio PODE ter saído, nunca é prova de envio. Nulo em 'sending'
+    # é reserva, com início em updated_at, e prova que o POST não começou.
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error_code: Mapped[int | None] = mapped_column(Integer)
     last_error_title: Mapped[str | None] = mapped_column(Text)

@@ -1,13 +1,22 @@
 """Envio da fila (campaign_recipients). Regras 4, 6 e 7 do CLAUDE.md; reações do Apêndice 13.1.
 
-Idempotência: UNIQUE (campanha, contato) + reivindicação com SKIP LOCKED + estado 'sending'. Uma linha
-'sending' cujo resultado se perdeu vira 'unknown' e NUNCA é reenviada. A chamada HTTP nunca acontece com
-transação aberta: reivindicar, preparar e gravar o resultado são transações curtas separadas.
+Idempotência: UNIQUE (campanha, contato) + reivindicação com SKIP LOCKED + estado 'sending'. A chamada HTTP
+nunca acontece com transação aberta: reivindicar, preparar e gravar o resultado são transações curtas
+separadas.
+
+Autorização do POST: 'sending' com locked_at nulo é só reserva (updated_at marca a reivindicação) e prova que
+o POST não começou. locked_at é gravado pela porta, com a linha travada, e o POST só começa depois do commit:
+uma linha com locked_at preenchido PODE ter saído, mesmo que a queda tenha sido antes do HTTP. Marcador e HTTP
+não são atômicos, então toda falha nesse intervalo cai no lado seguro: 'unknown', que NUNCA é reenviado.
+Enquanto locked_at estiver preenchido, nenhuma outra porta autoriza a linha e nada a devolve à fila; só o
+resultado do próprio POST o limpa, quando o provedor recusa com prova. Por isso um lote antigo em memória
+(reserva expirada e reivindicada por outro worker) não gera segundo POST nem desfaz uma autorização mais
+recente, em qualquer ordem.
 
 Porta final (_prepare): imediatamente antes de cada POST, numa transação curta, a campanha é lida com FOR
 SHARE e a linha com FOR UPDATE; status da campanha, janela, provedor, consentimento (supressão e opt-in),
 frequency cap, template (categoria, status e fingerprint) e limite de custo são conferidos de novo e locked_at
-é renovado. Uma pausa
+é gravado. Uma pausa
 ou cancelamento (UPDATE em campaigns) ou é vista pela porta ou espera ela terminar: depois que a mudança é
 observada nenhum POST novo começa; no máximo o POST que já passou pela porta termina e é gravado.
 
@@ -29,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
-from sqlalchemy import ColumnElement, Row, exists, or_, select, text, update
+from sqlalchemy import ColumnElement, Row, exists, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -70,7 +79,7 @@ from app.services.campaign_recipients import (
     issue,
     recently_marketed,
 )
-from app.services.campaign_state import transition
+from app.services.campaign_state import campaign_is_cancelled, transition
 from app.services.campaigns import check_budget_for_send, check_templates_for_send
 from app.services.contacts import add_suppression, find_suppression
 from app.services.messaging_limit import next_slot_at, used_last_24h
@@ -116,6 +125,9 @@ class _Prepared:
     request: SendTemplateRequest
     phone: str
     template_name: str
+    # Lidos sob a trava da porta: a cópia em Claimed pode ser de uma reserva antiga.
+    attempts: int
+    deferred_count: int
 
 
 # Desfecho da porta quando a linha não deve ser enviada: ação executada depois que a transação fecha.
@@ -190,8 +202,8 @@ class Sender:
                 await self._process(row)
                 processed += 1
         except BaseException:
-            # Erro inesperado/queda: o que não chegou ao POST volta para a fila; a linha cujo POST já começou
-            # fica 'sending' (o provedor pode ter aceitado) e o agendador a transforma em 'unknown'.
+            # Erro inesperado: o que não foi autorizado volta para a fila; a linha autorizada fica 'sending'
+            # (o provedor pode ter aceitado) e o agendador a transforma em 'unknown'.
             first_unsent = processed + 1 if self._post_started else processed
             await self._release_many(claimed[first_unsent:], reason="erro no worker")
             raise
@@ -245,7 +257,8 @@ class Sender:
                 .where(CampaignRecipient.id.in_(ids))
                 .values(
                     status=RecipientStatus.SENDING,
-                    locked_at=now,
+                    locked_at=None,  # reserva: só a porta autoriza o POST
+                    updated_at=now,  # início da reserva, no relógio que recover_stale compara
                     attempts=CampaignRecipient.attempts + 1,
                 )
                 .returning(
@@ -349,8 +362,12 @@ class Sender:
         if recipient is None or campaign is None:
             return None
         if recipient.status is not RecipientStatus.SENDING:
-            # Ex.: virou 'unknown' pelo agendador durante uma espera longa. Nunca enviar.
+            # Ex.: a reserva expirou durante uma espera longa e a linha voltou à fila. Nunca enviar.
             logger.warning("recipient_changed_before_send", recipient_id=row.id, status=str(recipient.status))
+            return None
+        if recipient.locked_at is not None:
+            # Lote antigo em memória: outro worker reivindicou a linha depois e já autorizou o POST.
+            logger.warning("recipient_post_already_authorized", recipient_id=row.id)
             return None
         if campaign.status is not CampaignStatus.RUNNING or not is_open(
             now, settings, campaign.send_window_start, campaign.send_window_end
@@ -375,19 +392,14 @@ class Sender:
             if recipient.template_id
             else None
         )
+        refuse = partial(self._finish, row, before_post=True)
         if contact is None or template is None:
-            return partial(
-                self._finish, row, RecipientStatus.FAILED, title="Destinatário sem contato ou template"
-            )
+            return partial(refuse, RecipientStatus.FAILED, title="Destinatário sem contato ou template")
 
         if await find_suppression(session, contact.phone_e164) is not None:
-            return partial(
-                self._finish, row, RecipientStatus.SUPPRESSED, title="Número na lista de supressão"
-            )
+            return partial(refuse, RecipientStatus.SUPPRESSED, title="Número na lista de supressão")
         if contact.opt_in_status is not OptInStatus.OPTED_IN:
-            return partial(
-                self._finish, row, RecipientStatus.SUPPRESSED, title="Contato sem opt-in no momento do envio"
-            )
+            return partial(refuse, RecipientStatus.SUPPRESSED, title="Contato sem opt-in no momento do envio")
         try:
             check_templates_for_send(campaign, {template.id: template})
         except AppError as exc:
@@ -398,8 +410,7 @@ class Sender:
             if contact.id in recent:
                 message = frequency_cap_message(days)
                 return partial(
-                    self._finish,
-                    row,
+                    refuse,
                     RecipientStatus.SKIPPED,
                     title=message,
                     validation_issue=issue(FREQUENCY_CAP, message),
@@ -414,14 +425,19 @@ class Sender:
             request = self._build_request(recipient, contact, template)
         except ValueError as exc:
             return partial(
-                self._finish,
-                row,
+                refuse,
                 RecipientStatus.FAILED,
                 title="Requisição de envio inválida",
                 detail=str(exc)[:1000],
             )
-        recipient.locked_at = now  # o prazo de 'sending' conta a partir do POST, não da reivindicação
-        return _Prepared(request=request, phone=contact.phone_e164, template_name=template.name)
+        recipient.locked_at = now  # autoriza o POST: precisa estar no banco antes de o HTTP começar
+        return _Prepared(
+            request=request,
+            phone=contact.phone_e164,
+            template_name=template.name,
+            attempts=recipient.attempts,
+            deferred_count=recipient.deferred_count,
+        )
 
     async def _release_and_pause(self, row: Claimed, exc: AppError) -> None:
         # Nesta ordem: uma queda entre as duas deixa a linha na fila, e a porta repete a recusa. Na ordem
@@ -473,16 +489,16 @@ class Sender:
         settings = self._settings
         now = self._clock()
         if kind is ErrorKind.RETRYABLE:
-            if row.attempts >= settings.max_send_attempts:
+            if prepared.attempts >= settings.max_send_attempts:
                 await self._finish(row, RecipientStatus.FAILED, error=error, endpoint=result)
                 return "failed_max_attempts"
-            next_at = now + retry_delay(settings, row.attempts, code, self._jitter())
+            next_at = now + retry_delay(settings, prepared.attempts, code, self._jitter())
             await self._finish(
                 row, RecipientStatus.QUEUED, error=error, endpoint=result, next_attempt_at=next_at
             )
             return "retry"
         if kind is ErrorKind.DEFER_24H:
-            if row.deferred_count == 0:
+            if prepared.deferred_count == 0:
                 next_at = now + timedelta(hours=settings.defer_131049_hours)
                 await self._finish(
                     row,
@@ -600,14 +616,23 @@ class Sender:
         defer: bool = False,
         suppress: bool = False,
         validation_issue: dict[str, str] | None = None,
+        before_post: bool = False,
     ) -> None:
-        """Grava o desfecho de uma linha numa transação curta (só se ela ainda estiver 'sending')."""
+        """Grava o desfecho de uma linha numa transação curta (só se ela ainda estiver 'sending').
+
+        before_post: desfecho decidido pela porta, sem POST. A transação da porta já fechou, então outro
+        worker pode ter autorizado a linha nesse meio-tempo; esse desfecho não sobrescreve a autorização.
+        """
         async with self._sessionmaker() as session, session.begin():
             recipient = await session.get(CampaignRecipient, row.id, with_for_update=True)
-            if recipient is None or recipient.status is not RecipientStatus.SENDING:
+            if (
+                recipient is None
+                or recipient.status is not RecipientStatus.SENDING
+                or (before_post and recipient.locked_at is not None)
+            ):
                 logger.warning("recipient_changed_during_send", recipient_id=row.id)
                 return
-            if status in QUEUE_STATUSES and await self._campaign_cancelled(session, row.campaign_id):
+            if status in QUEUE_STATUSES and await campaign_is_cancelled(session, row.campaign_id):
                 status = RecipientStatus.CANCELLED  # nunca reenfileira em campanha cancelada
             recipient.status = status
             if validation_issue is not None:
@@ -648,7 +673,12 @@ class Sender:
     async def _release_many(
         self, rows: list[Claimed], *, reason: str, error: ProviderError | None = None
     ) -> None:
-        """Devolve linhas reivindicadas e não enviadas para a fila (sem gastar tentativa)."""
+        """Devolve à fila, sem gastar tentativa, linhas que comprovadamente não saíram.
+
+        Sem `error`, são reservas: linha com o POST autorizado fica de fora, mesmo que seja a cópia antiga de
+        um lote que outro worker reivindicou. Com `error`, o chamador é o dono do POST e o provedor recusou
+        com prova.
+        """
         if not rows:
             return
         values: dict[str, Any] = {
@@ -662,27 +692,23 @@ class Sender:
                 "last_error_title": error.title,
                 "last_error_detail": error.details or error.message,
             }
+        released = 0
         async with self._sessionmaker() as session, session.begin():
             for campaign_id in sorted({r.campaign_id for r in rows}):
-                cancelled = await self._campaign_cancelled(session, campaign_id)
-                await session.execute(
+                cancelled = await campaign_is_cancelled(session, campaign_id)
+                result = await session.execute(
                     update(CampaignRecipient)
                     .where(
                         CampaignRecipient.id.in_([r.id for r in rows if r.campaign_id == campaign_id]),
                         CampaignRecipient.status == RecipientStatus.SENDING,
+                        true() if error is not None else CampaignRecipient.locked_at.is_(None),
                     )
                     # Campanha cancelada: a linha não volta para a fila, vira 'cancelled' como as demais.
                     .values(**(values | {"status": RecipientStatus.CANCELLED} if cancelled else values))
                     .execution_options(synchronize_session=False)
                 )
-        logger.info("recipients_released", count=len(rows), reason=reason)
-
-    async def _campaign_cancelled(self, session: AsyncSession, campaign_id: int) -> bool:
-        # FOR SHARE: serializa com o cancelamento (que trava a campanha antes de cancelar a fila).
-        status = await session.scalar(
-            select(Campaign.status).where(Campaign.id == campaign_id).with_for_update(read=True)
-        )
-        return status is CampaignStatus.CANCELLED
+                released += int(getattr(result, "rowcount", 0) or 0)
+        logger.info("recipients_released", count=released, reason=reason)
 
     async def _pause(
         self, campaign_id: int, reason: str, *, code: int | None, reason_code: str | None = None

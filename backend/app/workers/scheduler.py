@@ -3,22 +3,23 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import ColumnElement, and_, exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.models import Campaign, CampaignRecipient
 from app.models.enums import CampaignStatus, RecipientStatus
-from app.services.campaign_state import transition
+from app.services.campaign_state import campaign_is_cancelled, transition
 
 logger = get_logger(__name__)
 
 PENDING = (RecipientStatus.QUEUED, RecipientStatus.SENDING, RecipientStatus.DEFERRED)
 STALE_TITLE = "Envio interrompido: aceitação desconhecida"
 STALE_DETAIL = (
-    "A linha ficou em 'sending' além de STALE_SENDING_MINUTES (worker caiu durante o envio?). "
-    "Não é reenviada; o webhook reconcilia pelo biz_opaque_callback_data."
+    "O POST foi autorizado e nenhum resultado foi gravado em STALE_SENDING_MINUTES (worker caiu durante o "
+    "envio?). A mensagem pode ou não ter saído. Não é reenviada; o webhook reconcilia pelo "
+    "biz_opaque_callback_data."
 )
 
 
@@ -45,8 +46,15 @@ class Scheduler:
         await self.complete_finished()
 
     async def recover_stale(self, now: datetime) -> int:
-        """'sending' antiga → 'unknown'. NUNCA volta para a fila (regra 4)."""
+        """Resolve as linhas presas em 'sending'. Devolve quantas mudaram.
+
+        POST autorizado (locked_at) pode ter saído: vira 'unknown' e NUNCA volta para a fila (regra 4).
+        Reserva sem autorização prova que o POST não começou: volta para a fila.
+        """
         cutoff = now - timedelta(minutes=self._settings.stale_sending_minutes)
+        return await self._mark_unknown(cutoff) + await self._release_reservations(cutoff)
+
+    async def _mark_unknown(self, cutoff: datetime) -> int:
         async with self._sessionmaker() as session, session.begin():
             result = await session.execute(
                 update(CampaignRecipient)
@@ -64,6 +72,48 @@ class Scheduler:
         for recipient_id, campaign_id in rows:
             logger.warning("stale_sending_marked_unknown", recipient_id=recipient_id, campaign_id=campaign_id)
         return len(rows)
+
+    async def _release_reservations(self, cutoff: datetime) -> int:
+        expired = and_(
+            CampaignRecipient.status == RecipientStatus.SENDING,
+            CampaignRecipient.locked_at.is_(None),
+            CampaignRecipient.updated_at < cutoff,
+        )
+        async with self._sessionmaker() as session:
+            campaign_ids = sorted(
+                await session.scalars(select(CampaignRecipient.campaign_id).where(expired).distinct())
+            )
+        released = 0
+        for campaign_id in campaign_ids:
+            async with self._sessionmaker() as session, session.begin():
+                released += await self._release_campaign(session, campaign_id, expired)
+        return released
+
+    async def _release_campaign(
+        self, session: AsyncSession, campaign_id: int, expired: ColumnElement[bool]
+    ) -> int:
+        """Mesma ordem de travas da porta (campanha, depois linha) e o mesmo destino de Sender._release_many.
+
+        O UPDATE reavalia `expired` depois de esperar a trava da linha: se a porta autorizou primeiro, a linha
+        fica de fora; se este UPDATE vem primeiro, a porta encontra a linha fora de 'sending' e não envia.
+        """
+        cancelled = await campaign_is_cancelled(session, campaign_id)
+        status = RecipientStatus.CANCELLED if cancelled else RecipientStatus.QUEUED
+        result = await session.execute(
+            update(CampaignRecipient)
+            .where(CampaignRecipient.campaign_id == campaign_id, expired)
+            .values(status=status, attempts=CampaignRecipient.attempts - 1)
+            .returning(CampaignRecipient.id)
+        )
+        ids = list(result.scalars())
+        if ids:
+            logger.warning(
+                "stale_reservation_released",
+                campaign_id=campaign_id,
+                status=status.value,
+                recipient_ids=ids,
+            )
+        return len(ids)
 
     async def start_due(self, now: datetime) -> list[int]:
         async with self._sessionmaker() as session:

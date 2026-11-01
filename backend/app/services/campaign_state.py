@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -81,3 +82,11 @@ async def transition(
         {"from": current.value, "to": target.value, "reason": reason, **(data or {})},
     )
     await session.flush()
+
+
+async def campaign_is_cancelled(session: AsyncSession, campaign_id: int) -> bool:
+    """Chamar antes de devolver linhas à fila. FOR SHARE serializa com o cancelamento (trava a campanha)."""
+    status = await session.scalar(
+        select(Campaign.status).where(Campaign.id == campaign_id).with_for_update(read=True)
+    )
+    return status is CampaignStatus.CANCELLED

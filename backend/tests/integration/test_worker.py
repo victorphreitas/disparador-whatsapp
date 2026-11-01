@@ -1,16 +1,17 @@
 import asyncio
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from datetime import time as wall_time
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
 import respx
-from sqlalchemy import func, select
+from sqlalchemy import Select, Update, func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
@@ -39,9 +40,16 @@ from app.models.enums import (
     UserRole,
 )
 from app.providers.d360 import D360Provider
-from app.providers.errors import classify
+from app.providers.errors import classify, send_error_from_exception
 from app.providers.mock import MOCK_TEMPLATES, MockProvider
-from app.providers.types import ProviderError, ProviderTemplate, SendOutcome, SendResult, SendTemplateRequest
+from app.providers.types import (
+    ErrorKind,
+    ProviderError,
+    ProviderTemplate,
+    SendOutcome,
+    SendResult,
+    SendTemplateRequest,
+)
 from app.services import campaigns as campaign_service
 from app.services.campaign_recipients import recently_marketed
 from app.services.campaign_state import transition
@@ -51,7 +59,7 @@ from app.services.pricing import round_usd
 from app.services.templates import sync_templates, template_fingerprint
 from app.workers.run import Worker
 from app.workers.scheduler import Scheduler
-from app.workers.sender import Sender
+from app.workers.sender import Claimed, Sender
 from app.workers.status import ALERTS, HEARTBEAT, MESSAGING_LIMIT
 from tests.conftest import MakeUser
 
@@ -770,14 +778,14 @@ async def test_pause_or_cancel_during_batch(
         assert (await counts(sessionmaker, campaign.id)).get("queued") is None
 
 
-async def test_row_given_up_as_unknown_is_never_posted(
+async def test_slow_post_expires_only_the_reservations_and_each_row_goes_out_once(
     db_session: AsyncSession,
     sessionmaker: async_sessionmaker[AsyncSession],
     settings: Settings,
     owner: User,
     oferta: Template,
 ) -> None:
-    """POST muito lento: o agendador marca as linhas reivindicadas como 'unknown' no meio do lote."""
+    """POST muito lento: o agendador resolve o lote no meio, cada linha conforme o que está provado."""
     campaign = await make_campaign(db_session, owner, oferta, _phones(3))
     clock = Clock()
 
@@ -788,14 +796,11 @@ async def test_row_given_up_as_unknown_is_never_posted(
 
     provider = CountingProvider(settings, during_post=slow_post)
     await drain(Sender(sessionmaker, provider, settings, clock=clock))
-    assert sum(provider.calls.values()) == 1
     rows = sorted((await recipients_by_phone(db_session, campaign.id)).values(), key=lambda r: r.id)
-    # A 1ª teve aceitação confirmada pelo provedor → sent; as outras nunca saíram e não saem mais.
-    assert [r.status for r in rows] == [
-        RecipientStatus.SENT,
-        RecipientStatus.UNKNOWN,
-        RecipientStatus.UNKNOWN,
-    ]
+    # A 1ª estava autorizada: virou 'unknown' e o aceite do provedor a confirmou. As outras eram só reservas,
+    # que provam que o POST não começou: voltaram à fila, sem bloquear ninguém por 7 dias, e saíram uma vez.
+    assert provider.calls == {f"r:{r.id}": 1 for r in rows}
+    assert [(r.status, r.attempts) for r in rows] == [(RecipientStatus.SENT, 1)] * 3
 
 
 # ---------------- falha entre o POST e o commit ----------------
@@ -1751,16 +1756,17 @@ async def test_row_lost_in_sending_releases_the_rival_as_a_skip_never_a_post(
     clock = Clock()
     provider = CountingProvider(settings)
     sender = Sender(sessionmaker, provider, settings, clock=clock)
-    (lost,) = await sender.claim()  # a queda: a linha fica 'sending' e nenhum resultado volta
+    (lost,) = await sender.claim()  # a queda: a reserva fica em 'sending' e o POST nunca começou
 
-    assert await sender.run_once() == 0
+    assert await sender.run_once() == 0  # a rival segue retida enquanto a outra estiver em 'sending'
     clock.now = NOW + timedelta(minutes=11)
     assert await Scheduler(sessionmaker, settings, clock=clock).recover_stale(clock.now) == 1
     await drain(sender)
 
-    assert not provider.calls
+    # Sem POST iniciado não há 'unknown': a linha perdida sai uma vez e só então a rival é pulada.
+    assert provider.calls == {f"r:{lost.id}": 1}
     assert lost.campaign_id == first.id
-    assert await counts(sessionmaker, first.id) == {"unknown": 1}
+    assert await counts(sessionmaker, first.id) == {"sent": 1}
     assert await counts(sessionmaker, second.id) == {"skipped": 1}
 
 
@@ -1864,3 +1870,1187 @@ async def test_frequency_skip_does_not_change_the_24h_limit(
     assert sum(provider.calls.values()) == 1
     assert await counts(sessionmaker, second.id) == {"skipped": 1}
     assert await used_last_24h(db_session, datetime.now(UTC)) == 1
+
+
+# ---------------- recuperação de envios interrompidos (R1) ----------------
+
+ROUNDS = range(5)  # as corridas são repetidas: uma ordem que falha às vezes precisa aparecer aqui
+AFTER_STALE = NOW + timedelta(minutes=11)
+
+
+class KilledSender(Sender):
+    """SIGKILL: ao contrário do SIGTERM, nada roda depois da morte, nem a devolução à fila."""
+
+    async def _release_many(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_PAUSES: list["Pause"] = []
+
+
+class Pause:
+    """Suspende quem chamar `hit` até `resume`, com a transação aberta e as travas seguras."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+        self.resume = asyncio.Event()
+        _PAUSES.append(self)
+
+    async def hit(self) -> None:
+        self.reached.set()
+        await self.resume.wait()
+
+
+@pytest.fixture(autouse=True)
+async def _free_paused_transactions(db_session: AsyncSession) -> AsyncIterator[None]:
+    """Roda antes da limpeza do banco: um teste que falhe não deixa transação aberta travando o TRUNCATE."""
+    yield
+    for pause in _PAUSES:
+        pause.resume.set()
+    _PAUSES.clear()
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
+class PausingSession(AsyncSession):
+    """Pausa o código real logo depois de um comando, antes do commit; produção não precisa de ganchos."""
+
+    pause: Pause | None = None
+    matches: Callable[[Any], bool] = staticmethod(lambda _statement: False)
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await super().execute(statement, *args, **kwargs)
+        await self._pause_after(statement)
+        return result
+
+    async def scalar(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await super().scalar(statement, *args, **kwargs)
+        await self._pause_after(statement)
+        return result
+
+    async def _pause_after(self, statement: Any) -> None:
+        if self.pause is not None and self.matches(statement):
+            pause, type(self).pause = self.pause, None  # uma vez só: os próximos comandos seguem
+            await pause.hit()
+
+
+def _releases_reservations(statement: Any) -> bool:
+    return isinstance(statement, Update) and "locked_at IS NULL" in str(statement)
+
+
+def _reads_campaign_status(statement: Any) -> bool:
+    return isinstance(statement, Select) and "campaigns.status" in str(statement)
+
+
+def pausing(
+    sessionmaker: async_sessionmaker[AsyncSession], matches: Callable[[Any], bool] = _releases_reservations
+) -> tuple[async_sessionmaker[AsyncSession], Pause]:
+    """Sessões em conexões próprias que pausam depois do primeiro comando reconhecido por `matches`."""
+    pause = Pause()
+
+    class Paused(PausingSession):
+        pass
+
+    Paused.pause, Paused.matches = pause, staticmethod(matches)
+    return async_sessionmaker(sessionmaker.kw["bind"], class_=Paused, expire_on_commit=False), pause
+
+
+class PausingGateSender(Sender):
+    """Para na porta já decidida, com a transação aberta e a linha travada."""
+
+    def __init__(self, *args: Any, pause: Pause, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._gate_pause = pause
+
+    async def _gate(self, session: AsyncSession, row: Claimed, now: datetime) -> Any:
+        verdict = await super()._gate(session, row, now)
+        await self._gate_pause.hit()
+        return verdict
+
+
+async def wait_for_lock_wait(sessionmaker: async_sessionmaker[AsyncSession], waiting: int = 1) -> None:
+    """Espera outra sessão bloquear numa trava do PostgreSQL: é assim que a ordem das corridas fica exata."""
+    query = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with asyncio.timeout(5):
+        while True:
+            async with sessionmaker() as session:
+                if (await session.scalar(query) or 0) >= waiting:
+                    return
+            await asyncio.sleep(0.005)
+
+
+async def single_row(session: AsyncSession, campaign_id: int) -> CampaignRecipient:
+    (row,) = (await recipients_by_phone(session, campaign_id)).values()
+    return row
+
+
+async def reserve_and_expire(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    clock: Clock,
+    provider: CountingProvider,
+) -> tuple[Sender, Claimed]:
+    """Worker reivindica, para de responder e a reserva passa do prazo, ainda sem recuperação."""
+    sender = Sender(sessionmaker, provider, settings, clock=clock)
+    (row,) = await sender.claim()
+    clock.now = AFTER_STALE
+    return sender, row
+
+
+async def recover(sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, clock: Clock) -> int:
+    return await Scheduler(sessionmaker, settings, clock=clock).recover_stale(clock.now)
+
+
+# ---- onde o processo morreu ----
+
+
+async def test_death_before_claim_changes_nothing(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    clock = Clock(AFTER_STALE)
+    assert await recover(sessionmaker, settings, clock) == 0
+    assert await counts(sessionmaker, campaign.id) == {"queued": 2}
+    assert all(r.attempts == 0 for r in (await recipients_by_phone(db_session, campaign.id)).values())
+
+
+@pytest.mark.parametrize("death", ["depois-da-reivindicacao", "no-ritmo", "dentro-da-porta"])
+async def test_death_before_authorization_returns_the_row_and_it_goes_out_once(
+    death: str,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3))
+    next_attempt = (await single_or_first(db_session, campaign.id)).next_attempt_at
+    clock = Clock()
+    provider = CountingProvider(settings)
+    dead = KilledSender(sessionmaker, provider, settings, clock=clock)
+
+    async def die(*_args: object, **_kwargs: object) -> None:
+        raise ProcessDied
+
+    if death == "depois-da-reivindicacao":
+        await dead.claim()
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "app.workers.rate.TokenBucket.acquire"
+                if death == "no-ritmo"
+                else "app.workers.sender.Sender._gate",
+                die,
+            )
+            with pytest.raises(ProcessDied):
+                await dead.run_once()
+
+    rows = (await recipients_by_phone(db_session, campaign.id)).values()
+    assert {(r.status, r.locked_at, r.attempts) for r in rows} == {(RecipientStatus.SENDING, None, 1)}
+    # Dentro do prazo a reserva é respeitada: pode ser só um worker lento.
+    clock.now = NOW + timedelta(minutes=9)
+    assert await recover(sessionmaker, settings, clock) == 0
+
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, settings, clock) == 3
+    rows = (await recipients_by_phone(db_session, campaign.id)).values()
+    assert {
+        (r.status, r.locked_at, r.attempts, r.next_attempt_at, r.last_error_title, r.last_error_code)
+        for r in rows
+    } == {(RecipientStatus.QUEUED, None, 0, next_attempt, None, None)}
+    assert await recover(sessionmaker, settings, clock) == 0
+
+    assert not provider.calls
+    assert await drain(Sender(sessionmaker, provider, settings, clock=clock)) == 3
+    assert set(provider.calls.values()) == {1} and len(provider.calls) == 3
+    rows = (await recipients_by_phone(db_session, campaign.id)).values()
+    assert {(r.status, r.attempts) for r in rows} == {(RecipientStatus.SENT, 1)}
+
+
+async def single_or_first(session: AsyncSession, campaign_id: int) -> CampaignRecipient:
+    return next(iter((await recipients_by_phone(session, campaign_id)).values()))
+
+
+async def test_reservation_recovered_while_the_window_is_closed_waits_for_it(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """A janela não prende linha em 'sending': a reserva volta à fila e o POST só sai quando ela reabrir."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    await Sender(sessionmaker, provider, settings, clock=clock).claim()
+
+    clock.now = NOW + timedelta(hours=8)  # 23:00 em São Paulo
+    assert await recover(sessionmaker, settings, clock) == 1
+    worker = Sender(sessionmaker, provider, settings, clock=clock)
+    assert await drain(worker) == 0
+    assert (await single_row(db_session, campaign.id)).status is RecipientStatus.QUEUED
+    assert not provider.calls
+
+    clock.now = NOW + timedelta(hours=24)
+    assert await drain(worker) == 1
+    assert sum(provider.calls.values()) == 1
+
+
+async def test_authorization_is_committed_before_the_post_starts(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    await make_campaign(db_session, owner, oferta, _phones(1))
+    seen: list[tuple[RecipientStatus, datetime | None]] = []
+
+    async def read_from_another_session(_call: int) -> None:
+        async with sessionmaker() as session:  # outra conexão: só enxerga o que já teve commit
+            row = await session.scalar(select(CampaignRecipient))
+            assert row is not None
+            seen.append((row.status, row.locked_at))
+
+    provider = CountingProvider(settings, during_post=read_from_another_session)
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+    assert seen == [(RecipientStatus.SENDING, NOW)]
+
+
+@pytest.mark.parametrize("death", ["antes-do-http", "commit-da-porta-ambiguo"])
+async def test_death_after_authorization_is_unknown_even_without_any_post(
+    death: str,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """O marcador prova só que o POST podia começar: sem prova do contrário, a linha fica 'unknown'."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    rival = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, campaign.id))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    prepare = Sender._prepare
+
+    async def durable_then_lost(self: Sender, row: Claimed) -> None:
+        await prepare(self, row)
+        raise OSError("resposta do commit perdida")
+
+    async def never_reaches_http(_req: SendTemplateRequest) -> SendResult:
+        raise ProcessDied
+
+    with monkeypatch.context() as patch:
+        if death == "antes-do-http":
+            patch.setattr(provider, "send_template", never_reaches_http)
+            worker: Sender = KilledSender(sessionmaker, provider, settings, clock=clock)
+        else:
+            # Commit durável com erro no cliente: o worker segue vivo e tenta devolver a linha, sem efeito.
+            patch.setattr(Sender, "_prepare", durable_then_lost)
+            worker = Sender(sessionmaker, provider, settings, clock=clock)
+        with pytest.raises((ProcessDied, OSError)):
+            await worker.run_once()
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.SENDING, NOW, 1)
+
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, settings, clock) == 1
+    assert await recover(sessionmaker, settings, clock) == 0
+    assert await drain(Sender(sessionmaker, provider, settings, clock=clock)) == 1  # só a rival, pulada
+    row = await single_row(db_session, campaign.id)
+    await db_session.refresh(row)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.UNKNOWN, NOW, 1)
+    assert not provider.calls
+    assert await counts(sessionmaker, rival.id) == {"skipped": 1}  # pode ter saído: conta na frequência
+
+
+async def test_failed_authorization_commit_returns_the_row_to_the_queue(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    gate = Sender._gate
+    provider = CountingProvider(settings)
+
+    async def db_down_on_commit(self: Sender, session: AsyncSession, row: Claimed, now: datetime) -> Any:
+        await gate(self, session, row, now)
+        await session.flush()
+        raise OSError("transação desfeita")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Sender, "_gate", db_down_on_commit)
+        with pytest.raises(OSError, match="desfeita"):
+            await Sender(sessionmaker, provider, settings, clock=Clock()).run_once()
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.QUEUED, None, 0)
+    assert not provider.calls
+
+
+def network_failure(exc: httpx.HTTPError) -> SendResult:
+    error = send_error_from_exception(exc)
+    return SendResult(
+        outcome=SendOutcome.UNKNOWN if error.kind is ErrorKind.OUTCOME_UNKNOWN else SendOutcome.REJECTED,
+        endpoint_used=SendEndpoint.MOCK,
+        error=error,
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(httpx.ReadTimeout("x"), id="timeout-de-resposta"),
+        pytest.param(httpx.WriteTimeout("x"), id="timeout-de-escrita"),
+        pytest.param(httpx.ReadError("x"), id="conexao-interrompida"),
+        pytest.param(httpx.RemoteProtocolError("x"), id="protocolo-remoto"),
+    ],
+)
+async def test_network_failure_after_the_request_may_have_left_is_never_retried(
+    failure: httpx.HTTPError,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings, respond=lambda _req: network_failure(failure))
+    worker = Sender(sessionmaker, provider, settings, clock=clock)
+    assert await drain(worker) == 1
+
+    clock.now = NOW + timedelta(days=2)
+    assert await recover(sessionmaker, settings, clock) == 0
+    assert await drain(worker) == 0
+    assert sum(provider.calls.values()) == 1
+    assert (await single_row(db_session, campaign.id)).status is RecipientStatus.UNKNOWN
+
+
+async def test_connection_never_established_is_a_proven_failure_and_retries(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+
+    def fail_once(_req: SendTemplateRequest) -> SendResult | None:
+        return network_failure(httpx.ConnectError("x")) if len(provider.requests) == 1 else None
+
+    provider = CountingProvider(settings, respond=fail_once)
+    worker = Sender(sessionmaker, provider, settings, clock=clock, jitter=lambda: 0.0)
+    assert await drain(worker) == 1
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.QUEUED, None, 1)
+
+    clock.now = NOW + timedelta(seconds=31)
+    assert await drain(worker) == 1
+    await db_session.refresh(row)
+    assert (row.status, row.attempts) == (RecipientStatus.SENT, 2)
+    assert sum(provider.calls.values()) == 2  # a 1ª recusa está provada: isto não é POST duplicado
+
+
+async def test_account_fatal_releases_the_row_it_posted_and_a_late_rejection_never_undoes_unknown(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    fatal = await make_campaign(db_session, owner, oferta, _phones(1))
+    provider = CountingProvider(settings, respond=lambda _req: rejected(131031))
+    await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
+    row = await single_row(db_session, fatal.id)
+    assert (row.status, row.locked_at, row.attempts, row.last_error_code) == (
+        RecipientStatus.QUEUED,
+        None,
+        0,
+        131031,
+    )
+    assert (await campaign_status(db_session, fatal.id)).status is CampaignStatus.PAUSED
+
+    slow = await make_campaign(db_session, owner, oferta, ["5521987999999"])
+    clock = Clock()
+
+    async def expired_during_post(_call: int) -> None:
+        clock.now = AFTER_STALE
+        assert await recover(sessionmaker, settings, clock) == 1
+
+    provider = CountingProvider(
+        settings, respond=lambda _req: rejected(131031), during_post=expired_during_post
+    )
+    await drain(Sender(sessionmaker, provider, settings, clock=clock))
+    assert (await single_row(db_session, slow.id)).status is RecipientStatus.UNKNOWN
+
+
+async def test_stop_while_a_row_is_authorized_keeps_it_and_returns_only_the_reservations(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """SIGTERM no meio do POST: quem já foi autorizado termina; o resto do lote volta na hora."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3))
+    stop = asyncio.Event()
+    held = HeldPost()
+    provider = CountingProvider(settings, during_post=held)
+    worker = Sender(sessionmaker, provider, settings, clock=Clock(), stop=stop)
+    running = asyncio.create_task(worker.run_once())
+    await asyncio.wait_for(held.started.wait(), timeout=5)
+    stop.set()
+    held.release.set()
+    assert await running == 1
+    assert await counts(sessionmaker, campaign.id) == {"sent": 1, "queued": 2}
+    assert sum(provider.calls.values()) == 1
+
+
+# ---- cópia antiga do lote ----
+
+
+@pytest.mark.parametrize("old_first", [True, False], ids=["antigo-primeiro", "novo-primeiro"])
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_worker_that_lost_the_reservation_never_duplicates_the_new_holder(
+    old_first: bool,
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    old, old_row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    assert await recover(sessionmaker, settings, clock) == 1
+    new = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=clock)
+    (new_row,) = await new.claim()
+
+    steps = [old._process(old_row), new._process(new_row)]
+    for step in steps if old_first else reversed(steps):
+        await step
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts, row.locked_at) == (RecipientStatus.SENT, 1, None)
+    assert sum(provider.calls.values()) == 1
+
+
+@pytest.mark.parametrize("attempt", range(8))
+async def test_old_and_new_holder_race_at_the_gate_and_only_one_posts(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    old, old_row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    await recover(sessionmaker, settings, clock)
+    new = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=clock)
+    (new_row,) = await new.claim()
+
+    pair = [old._process(old_row), new._process(new_row)]
+    await asyncio.gather(*(pair if attempt % 2 else reversed(pair)))
+
+    assert sum(provider.calls.values()) == 1
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts) == (RecipientStatus.SENT, 1)
+
+
+async def test_old_holder_stopping_never_releases_a_post_in_flight(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Sem o filtro em _release_many, a linha voltaria à fila com o POST em andamento e sairia duas vezes."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    held = HeldPost()
+    provider = CountingProvider(settings, during_post=held)
+    old, old_row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    await recover(sessionmaker, settings, clock)
+    new = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=clock)
+    running = asyncio.create_task(new.run_once())
+    await asyncio.wait_for(held.started.wait(), timeout=5)
+
+    await old._release_many([old_row], reason="encerramento")
+    await old._process(old_row)
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.SENDING, AFTER_STALE, 1)
+
+    held.release.set()
+    await running
+    await db_session.refresh(row)
+    assert (row.status, row.attempts) == (RecipientStatus.SENT, 1)
+    assert sum(provider.calls.values()) == 1
+
+
+@pytest.mark.parametrize("refusal", ["janela-fechada", "suprimido"], ids=["devolve-a-fila", "desfecho-final"])
+async def test_gate_refusal_applied_late_never_overwrites_a_newer_authorization(
+    refusal: str,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """A recusa roda depois que a transação da porta fecha: outro worker pode autorizar nesse intervalo."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    (claimed,) = await Sender(sessionmaker, provider, settings, clock=clock).claim()
+    old_clock = Clock(NOW + timedelta(hours=8)) if refusal == "janela-fechada" else clock
+    old = Sender(sessionmaker, provider, settings, clock=old_clock)
+    if refusal == "suprimido":
+        await add_suppression(
+            db_session,
+            _phones(1)[0],
+            reason=SuppressionReason.UNDELIVERABLE,
+            source=SuppressionSource.WEBHOOK_ERROR,
+        )
+        await db_session.commit()
+    async with sessionmaker() as session, session.begin():
+        verdict = await old._gate(session, claimed, old_clock())
+    assert callable(verdict)
+    if refusal == "suprimido":  # a supressão sai do caminho para o outro worker chegar a autorizar
+        await db_session.execute(text("DELETE FROM suppressions"))
+        await db_session.commit()
+
+    new = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=clock)
+    assert await new._prepare(claimed) is not None
+    await verdict()
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.locked_at, row.attempts) == (RecipientStatus.SENDING, NOW, 1)
+
+
+async def test_result_uses_the_counters_of_the_authorization_not_of_the_old_batch(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """131049 só reagenda uma vez, ainda que o POST saia pela cópia antiga, de antes da 1ª reagenda."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings, respond=lambda _req: rejected(131049))
+    old, old_row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    await recover(sessionmaker, settings, clock)
+    worker = Sender(sessionmaker, provider, settings, clock=clock)
+    assert await drain(worker) == 1
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.deferred_count) == (RecipientStatus.DEFERRED, 1)
+
+    clock.now = AFTER_STALE + timedelta(hours=25)
+    (new_row,) = await worker.claim()
+    assert (old_row.deferred_count, new_row.deferred_count) == (0, 1)
+    await old._process(old_row)
+
+    await db_session.refresh(row)
+    assert (row.status, row.deferred_count) == (RecipientStatus.FAILED, 1)
+
+
+# ---- corridas em duas sessões do PostgreSQL, com a ordem forçada por travas reais ----
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_gate_first_blocks_recovery_and_the_authorization_wins(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    pause = Pause()
+    worker = PausingGateSender(sessionmaker, provider, settings, clock=clock, pause=pause)
+    (row,) = await worker.claim()
+    clock.now = AFTER_STALE
+
+    gate = asyncio.create_task(worker._process(row))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    recovery = asyncio.create_task(recover(create_sessionmaker(sessionmaker.kw["bind"]), settings, clock))
+    await wait_for_lock_wait(sessionmaker)
+    pause.resume.set()
+    await gate
+
+    assert await recovery == 0
+    final = await single_row(db_session, campaign.id)
+    assert (final.status, final.attempts) == (RecipientStatus.SENT, 1)
+    assert sum(provider.calls.values()) == 1
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_recovery_first_blocks_the_gate_and_no_post_starts(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker, row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    paused_sessions, pause = pausing(sessionmaker)
+
+    recovery = asyncio.create_task(recover(paused_sessions, settings, clock))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    gate = asyncio.create_task(worker._process(row))
+    await wait_for_lock_wait(sessionmaker)
+    pause.resume.set()
+    assert await recovery == 1
+    await gate
+
+    final = await single_row(db_session, campaign.id)
+    assert (final.status, final.attempts, final.locked_at) == (RecipientStatus.QUEUED, 0, None)
+    assert not provider.calls
+    assert await drain(worker) == 1
+    assert sum(provider.calls.values()) == 1
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_claim_during_uncommitted_recovery_skips_the_row_and_takes_it_afterwards(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker, _row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    paused_sessions, pause = pausing(sessionmaker)
+
+    recovery = asyncio.create_task(recover(paused_sessions, settings, clock))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    assert await asyncio.wait_for(worker.claim(), timeout=5) == []  # não bloqueia nem pega a linha
+    pause.resume.set()
+    assert await recovery == 1
+
+    (again,) = await worker.claim()
+    assert again.attempts == 1
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts, row.updated_at) == (RecipientStatus.SENDING, 1, AFTER_STALE)
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_recovery_that_read_an_expired_row_never_touches_the_new_claim(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Recuperação lenta: viu a reserva expirada, mas outra recuperação e um novo claim vieram antes."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker, _row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+    paused_sessions, pause = pausing(sessionmaker, _reads_campaign_status)  # antes do UPDATE
+
+    slow = asyncio.create_task(recover(paused_sessions, settings, clock))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    assert await recover(create_sessionmaker(sessionmaker.kw["bind"]), settings, clock) == 1
+    (claimed,) = await worker.claim()
+    pause.resume.set()
+
+    assert await slow == 0
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts) == (RecipientStatus.SENDING, claimed.attempts)
+    assert row.attempts == 1
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_release_blocked_by_the_gate_leaves_the_authorized_row_alone(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    provider = CountingProvider(settings)
+    pause = Pause()
+    worker = PausingGateSender(sessionmaker, provider, settings, clock=Clock(), pause=pause)
+    (row,) = await worker.claim()
+    stale = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=Clock())
+
+    gate = asyncio.create_task(worker._process(row))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    release = asyncio.create_task(stale._release_many([row], reason="encerramento"))
+    await wait_for_lock_wait(sessionmaker)
+    pause.resume.set()
+    await asyncio.gather(gate, release)
+
+    final = await single_row(db_session, campaign.id)
+    assert (final.status, final.attempts) == (RecipientStatus.SENT, 1)
+    assert sum(provider.calls.values()) == 1
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_release_first_blocks_the_gate_and_no_post_starts(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    provider = CountingProvider(settings)
+    worker = Sender(sessionmaker, provider, settings, clock=Clock())
+    (row,) = await worker.claim()
+    paused_sessions, pause = pausing(sessionmaker)
+    releasing = Sender(paused_sessions, provider, settings, clock=Clock())
+
+    release = asyncio.create_task(releasing._release_many([row], reason="encerramento"))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    gate = asyncio.create_task(worker._process(row))
+    await wait_for_lock_wait(sessionmaker)
+    pause.resume.set()
+    await asyncio.gather(gate, release)
+
+    final = await single_row(db_session, campaign.id)
+    assert (final.status, final.attempts, final.locked_at) == (RecipientStatus.QUEUED, 0, None)
+    assert not provider.calls
+
+
+@pytest.mark.parametrize("cancel_first", [True, False], ids=["cancelamento-primeiro", "recuperacao-primeiro"])
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_cancel_and_recovery_never_leave_the_row_in_the_queue(
+    cancel_first: bool,
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker, _row = await reserve_and_expire(sessionmaker, settings, clock, provider)
+
+    async def cancel_campaign() -> None:
+        async with create_sessionmaker(sessionmaker.kw["bind"])() as session, session.begin():
+            target = await session.get(Campaign, campaign.id)
+            assert target is not None
+            await campaign_service.cancel(session, target, user=owner)
+
+    if cancel_first:
+        async with create_sessionmaker(sessionmaker.kw["bind"])() as session:
+            target = await session.get(Campaign, campaign.id)
+            assert target is not None
+            await campaign_service.cancel(session, target, user=owner)  # travada, ainda sem commit
+            recovery = asyncio.create_task(recover(sessionmaker, settings, clock))
+            await wait_for_lock_wait(sessionmaker)
+            await session.commit()
+        assert await recovery == 1
+    else:
+        paused_sessions, pause = pausing(sessionmaker)
+        recovery = asyncio.create_task(recover(paused_sessions, settings, clock))
+        await asyncio.wait_for(pause.reached.wait(), timeout=5)
+        cancelling = asyncio.create_task(cancel_campaign())
+        await wait_for_lock_wait(sessionmaker)
+        pause.resume.set()
+        assert await recovery == 1
+        await cancelling
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts) == (RecipientStatus.CANCELLED, 0)
+    assert await drain(worker) == 0
+    assert not provider.calls
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_two_recoveries_apply_once(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """A segunda espera a trava da linha; depois do commit da primeira, a linha já não se qualifica."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    await reserve_and_expire(sessionmaker, settings, clock, CountingProvider(settings))
+    paused_sessions, pause = pausing(sessionmaker)
+
+    first = asyncio.create_task(recover(paused_sessions, settings, clock))
+    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    second = asyncio.create_task(recover(create_sessionmaker(sessionmaker.kw["bind"]), settings, clock))
+    await wait_for_lock_wait(sessionmaker)
+    pause.resume.set()
+
+    assert sorted(await asyncio.gather(first, second)) == [0, 1]
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts) == (RecipientStatus.QUEUED, 0)
+
+
+@pytest.mark.parametrize("attempt", ROUNDS)
+async def test_simultaneous_recoveries_split_batches_without_double_effects(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Duas linhas autorizadas e cinco reservas, em duas campanhas: cada uma muda exatamente uma vez."""
+    first = await make_campaign(db_session, owner, oferta, _phones(4))
+    second = await make_campaign(db_session, owner, oferta, [f"5521986{i:06d}" for i in range(3)])
+    clock = Clock()
+    worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
+    claimed = await worker.claim()
+    for row in (claimed[0], claimed[-1]):
+        assert await worker._prepare(row) is not None
+    clock.now = AFTER_STALE
+
+    results = await asyncio.gather(
+        recover(sessionmaker, settings, clock),
+        recover(create_sessionmaker(sessionmaker.kw["bind"]), settings, clock),
+    )
+
+    assert sum(results) == 7
+    state = Counter(await counts(sessionmaker, first.id)) + Counter(await counts(sessionmaker, second.id))
+    assert state == {"unknown": 2, "queued": 5}
+    rows = list((await recipients_by_phone(db_session, first.id)).values())
+    rows += (await recipients_by_phone(db_session, second.id)).values()
+    assert {(r.status, r.attempts) for r in rows} == {
+        (RecipientStatus.UNKNOWN, 1),
+        (RecipientStatus.QUEUED, 0),
+    }
+
+
+@pytest.mark.parametrize("attempt", range(8))
+async def test_workers_dying_and_recovering_at_random_never_post_a_row_twice(
+    attempt: int,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Vários workers em conexões próprias, lotes abandonados e agendador sempre correndo junto."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(15))
+    clock = Clock()
+    small = settings.model_copy(update={"worker_batch_size": 1 + attempt % 4})
+    other = create_sessionmaker(sessionmaker.kw["bind"])
+    third = create_sessionmaker(sessionmaker.kw["bind"])
+
+    async def jitter_post(_call: int) -> None:
+        await asyncio.sleep(0.001 * (attempt % 3))
+
+    provider = CountingProvider(small, during_post=jitter_post)
+    abandoned = [
+        (
+            Sender(maker, provider, small, clock=clock),
+            await Sender(maker, provider, small, clock=clock).claim(),
+        )
+        for maker in (sessionmaker, other)
+    ]
+    clock.now = AFTER_STALE
+
+    async def old_copies_wake_up() -> None:
+        for worker, rows in abandoned:
+            for row in rows:
+                await worker._process(row)
+
+    async def scheduler_keeps_running() -> None:
+        for _ in range(10):
+            await recover(third, small, clock)
+            await asyncio.sleep(0.001)
+
+    await asyncio.gather(
+        old_copies_wake_up(),
+        scheduler_keeps_running(),
+        drain(Sender(sessionmaker, provider, small, clock=clock)),
+        drain(Sender(other, provider, small, clock=clock)),
+    )
+    clock.now = AFTER_STALE + timedelta(minutes=11)
+    await recover(third, small, clock)
+    await drain(Sender(third, provider, small, clock=clock))
+
+    assert Counter(req.to for req in provider.requests) == dict.fromkeys(_phones(15), 1)
+    assert await counts(sessionmaker, campaign.id) == {"sent": 15}
+    rows = (await recipients_by_phone(db_session, campaign.id)).values()
+    assert {r.attempts for r in rows} == {1}
+
+
+# ---- frequência, orçamento, limite, tentativas e auditoria ----
+
+
+@pytest.mark.parametrize(
+    ("authorized", "rival_status"),
+    [
+        pytest.param(False, RecipientStatus.SENT, id="reserva-nao-bloqueia-7-dias"),
+        pytest.param(True, RecipientStatus.SKIPPED, id="autorizada-bloqueia"),
+    ],
+)
+async def test_frequency_blocks_only_what_may_have_gone_out(
+    authorized: bool,
+    rival_status: RecipientStatus,
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    first = await make_campaign(db_session, owner, oferta, _phones(1))
+    second = await rival_campaign(db_session, owner, oferta, await contact_ids(db_session, first.id))
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker = Sender(sessionmaker, provider, settings, clock=clock)
+    (row,) = await worker.claim()
+    if authorized:
+        assert await worker._prepare(row) is not None
+    assert await worker.run_once() == 0  # enquanto o resultado não é conhecido, a rival espera
+
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, settings, clock) == 1
+    if not authorized:  # a primeira campanha desiste: nada dela saiu, e a rival não pode ser punida
+        async with sessionmaker() as session, session.begin():
+            target = await session.get(Campaign, first.id)
+            assert target is not None
+            await campaign_service.cancel(session, target, user=owner)
+    contact = await session_contact(db_session, first.id)
+    recent = await recently_marketed(db_session, second.id, [contact], clock.now - timedelta(days=7))
+    await db_session.commit()
+    assert recent == ({contact.id} if authorized else set())
+
+    await drain(worker)
+    assert (await single_row(db_session, second.id)).status is rival_status
+    assert sum(provider.calls.values()) == (0 if authorized else 1)
+
+
+async def session_contact(session: AsyncSession, campaign_id: int) -> Contact:
+    return (
+        await session.scalars(
+            select(Contact)
+            .join(CampaignRecipient, CampaignRecipient.contact_id == Contact.id)
+            .where(CampaignRecipient.campaign_id == campaign_id)
+        )
+    ).one()
+
+
+async def test_budget_counts_a_recovered_row_once_and_is_never_exceeded(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1), budget="0.07")  # cabe 1 de 0,0625
+    clock = Clock()
+    provider = CountingProvider(settings)
+
+    async def committed() -> Decimal:
+        target = await campaign_status(db_session, campaign.id)
+        value = await campaign_service.committed_cost(db_session, target, settings)
+        await db_session.commit()
+        return value
+
+    await reserve_and_expire(sessionmaker, settings, clock, provider)
+    price = await committed()
+    assert price == Decimal("0.0625")
+    await recover(sessionmaker, settings, clock)
+    assert await committed() == 0
+
+    assert await drain(Sender(sessionmaker, provider, settings, clock=clock)) == 1
+    assert await committed() == price
+    assert sum(provider.calls.values()) == 1
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.RUNNING
+
+
+async def test_budget_keeps_counting_an_authorized_row_after_recovery(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Duas linhas, teto para uma: a autorizada que virou 'unknown' segura a outra, sem POST."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2), budget="0.07")
+    clock = Clock()
+    provider = CountingProvider(settings)
+    worker = Sender(sessionmaker, provider, settings, clock=clock)
+    first_row, second_row = await worker.claim()
+    await worker._release_many([second_row], reason="teste")
+    assert await worker._prepare(first_row) is not None
+
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, settings, clock) == 1
+    await drain(worker)
+
+    assert not provider.calls
+    assert await counts(sessionmaker, campaign.id) == {"unknown": 1, "queued": 1}
+    assert (await campaign_status(db_session, campaign.id)).status is CampaignStatus.PAUSED
+
+
+async def test_limit_frees_recovered_reservations_and_is_never_exceeded(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    limited = settings.model_copy(update={"messaging_limit_24h": 2})
+    campaign = await make_campaign(db_session, owner, oferta, _phones(3))
+    clock = Clock()
+    provider = CountingProvider(limited)
+    worker = Sender(sessionmaker, provider, limited, clock=clock)
+    assert len(await worker.claim()) == 2
+    assert await worker.claim() == []  # as reservas ocupam o limite
+
+    async def used() -> int:
+        value = await used_last_24h(db_session, clock.now, include_in_flight=True)
+        await db_session.commit()
+        return value
+
+    assert await used() == 2
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, limited, clock) == 2
+    assert await used() == 0
+
+    await drain(worker)
+    assert sum(provider.calls.values()) == 2
+    assert await used() == 2
+    assert await counts(sessionmaker, campaign.id) == {"sent": 2, "queued": 1}
+
+
+async def test_repeated_recovery_never_spends_attempts_or_counters(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Mais ciclos que MAX_SEND_ATTEMPTS: a reserva abandonada não consome tentativas nem reagendas."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
+    for _ in range(settings.max_send_attempts + 2):
+        assert len(await worker.claim()) == 1
+        clock.now += timedelta(minutes=11)
+        assert await recover(sessionmaker, settings, clock) == 1
+
+    row = await single_row(db_session, campaign.id)
+    assert (row.status, row.attempts, row.deferred_count) == (RecipientStatus.QUEUED, 0, 0)
+    assert await drain(worker) == 1
+    await db_session.refresh(row)
+    assert (row.status, row.attempts) == (RecipientStatus.SENT, 1)
+
+
+async def test_recovery_leaves_a_log_trail_and_no_campaign_audit_entry(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """audit_log registra decisões sobre a campanha; recuperar linha não muda a campanha nem seu histórico."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    clock = Clock()
+    worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
+    first_row, second_row = await worker.claim()
+    assert await worker._prepare(first_row) is not None
+    clock.now = AFTER_STALE
+
+    logger = Mock()
+    monkeypatch.setattr("app.workers.scheduler.logger", logger)
+    assert await recover(sessionmaker, settings, clock) == 2
+
+    assert (await db_session.scalar(select(func.count()).select_from(AuditLog))) == 0
+    assert [(call.args[0], call.kwargs) for call in logger.warning.call_args_list] == [
+        ("stale_sending_marked_unknown", {"recipient_id": first_row.id, "campaign_id": campaign.id}),
+        (
+            "stale_reservation_released",
+            {"campaign_id": campaign.id, "status": "queued", "recipient_ids": [second_row.id]},
+        ),
+    ]
+
+
+async def test_only_rows_with_a_proven_absence_of_post_leave_sending(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Marcador é possibilidade, nunca prova: reserva no prazo fica; 'unknown' nunca volta para a fila."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(2))
+    clock = Clock()
+    worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
+    authorized, reserved = await worker.claim()
+    assert await worker._prepare(authorized) is not None
+    await db_session.execute(
+        text("UPDATE campaign_recipients SET updated_at = :at WHERE id = :id"),
+        {"at": AFTER_STALE + timedelta(minutes=5), "id": reserved.id},
+    )
+    await db_session.commit()
+
+    clock.now = AFTER_STALE
+    assert await recover(sessionmaker, settings, clock) == 1
+    assert await counts(sessionmaker, campaign.id) == {"unknown": 1, "sending": 1}
+    clock.now = NOW + timedelta(days=30)
+    assert await recover(sessionmaker, settings, clock) == 1
+    assert await counts(sessionmaker, campaign.id) == {"unknown": 1, "queued": 1}
+
+
+async def test_authorized_row_never_returns_even_if_updated_at_looks_expired(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """updated_at vem do relógio do banco na porta: com o banco atrasado, só o marcador protege a linha."""
+    campaign = await make_campaign(db_session, owner, oferta, _phones(1))
+    clock = Clock()
+    worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
+    (row,) = await worker.claim()
+    assert await worker._prepare(row) is not None
+    await db_session.execute(
+        text("UPDATE campaign_recipients SET updated_at = :at"), {"at": NOW - timedelta(days=1)}
+    )
+    await db_session.commit()
+
+    clock.now = NOW + timedelta(minutes=9)  # o marcador ainda está no prazo
+    assert await recover(sessionmaker, settings, clock) == 0
+    assert await counts(sessionmaker, campaign.id) == {"sending": 1}
