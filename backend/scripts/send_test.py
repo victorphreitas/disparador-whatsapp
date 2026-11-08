@@ -9,6 +9,9 @@ Exemplos (dentro de backend/):
   python -m scripts.send_test --recipient BR.1234567890 --template hello_world --lang en_US  # por BSUID
 
 Sem --category, a categoria é descoberta na lista de templates do provedor (nunca presumida).
+
+Ritmo (M1b.1): com provedor real (meta ou d360), cada POST toma uma vaga do NÚMERO no Postgres, a mesma agenda
+dos workers, no último ponto antes do HTTP. Sem o banco, nada é enviado. No mock não há número real nem vaga.
 """
 
 import argparse
@@ -16,19 +19,25 @@ import asyncio
 import json
 import sys
 import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
 
 from app.core.config import Settings, get_settings
+from app.core.db import create_engine, create_sessionmaker
 from app.core.logging import mask_secrets
 from app.models.enums import ParameterFormat, SendEndpoint, TemplateCategory
 from app.providers.base import WhatsAppProvider, new_http_client
 from app.providers.factory import get_provider
 from app.providers.mock import MockProvider
 from app.providers.payload import build_marketing_messages_payload, build_template_payload, build_text_payload
+from app.providers.permits import CURRENT_PERMIT, SendPermit, send_disabled
 from app.providers.types import (
     ButtonParam,
+    ErrorKind,
     HeaderParam,
     ProviderRequestError,
     SendOutcome,
@@ -36,6 +45,36 @@ from app.providers.types import (
     SendTemplateRequest,
     SendTextRequest,
 )
+from app.workers.throughput import SharedRateLimiter
+
+Permits = Callable[[Settings], AbstractAsyncContextManager[SendPermit | None]]
+
+
+@asynccontextmanager
+async def number_permit(settings: Settings) -> AsyncIterator[SendPermit | None]:
+    """Permissão de POST na mesma agenda dos workers (send_rate_slots). Mock: sem número real, sem controle.
+
+    A vaga é tomada só no último ponto antes do HTTP (providers/permits.py), com a mesma cerca do sender.
+    """
+    if settings.wa_provider == "mock":
+        yield None
+        return
+    engine = create_engine(settings.database_url.get_secret_value())
+    try:
+        limiter = SharedRateLimiter(create_sessionmaker(engine))
+        max_lag = settings.wa_rate_max_start_lag_ms / 1000
+        yield SendPermit(
+            max_lag_seconds=max_lag,
+            acquire=partial(
+                limiter.authorize,
+                settings.sender_number_key,
+                settings.number_slot_interval,
+                settings.number_rate_per_second,
+                max_lag,
+            ),
+        )
+    finally:
+        await engine.dispose()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -80,6 +119,12 @@ def _header(args: argparse.Namespace) -> HeaderParam | None:
         if value:
             return HeaderParam(type=kind, value=value)
     return None
+
+
+REAL_SEND_REFUSED = (
+    "NÃO ENVIADO: envio real desabilitado (WA_REAL_SEND_ENABLED=false). Nada foi enviado. "
+    "Para um teste autorizado, passe WA_REAL_SEND_ENABLED=true só no ambiente deste comando."
+)
 
 
 class UsageError(Exception):
@@ -136,7 +181,10 @@ def _sent_payload(req: SendTemplateRequest | SendTextRequest, result: SendResult
     return build_template_payload(req)
 
 
-async def run(settings: Settings, args: argparse.Namespace) -> SendResult:
+async def run(settings: Settings, args: argparse.Namespace, permits: Permits | None = None) -> SendResult:
+    if not settings.real_send_allowed:
+        # T11, também para quem chama run() direto: nem o provedor é criado.
+        return send_disabled(SendEndpoint.MESSAGES)
     async with new_http_client() as client:
         provider = get_provider(settings, client)
         category: TemplateCategory | None = None
@@ -147,10 +195,15 @@ async def run(settings: Settings, args: argparse.Namespace) -> SendResult:
                 category = await resolve_category(provider, args.template, args.lang)
                 print(f"Categoria descoberta no provedor: {category}")
         req = build_request(args, category)
-        if isinstance(req, SendTemplateRequest):
-            result = await provider.send_template(req)
-        else:
-            result = await provider.send_text(req)
+        async with (permits or number_permit)(settings) as permit:
+            token = CURRENT_PERMIT.set(permit)
+            try:
+                if isinstance(req, SendTemplateRequest):
+                    result = await provider.send_template(req)
+                else:
+                    result = await provider.send_text(req)
+            finally:
+                CURRENT_PERMIT.reset(token)
         _print_json(f"payload enviado ({provider.name}, {result.endpoint_used})", _sent_payload(req, result))
         _print_json("SendResult", result.model_dump(mode="json"))
         if isinstance(provider, MockProvider):
@@ -168,6 +221,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = get_settings()
         print(f"Provedor: {settings.wa_provider} (sandbox={settings.is_sandbox})")
+        if not settings.real_send_allowed:
+            # T11: recusa antes de criar o provedor; nenhuma chamada HTTP sai (nem a lista de templates).
+            print(REAL_SEND_REFUSED, file=sys.stderr)
+            return 2
         result = asyncio.run(run(settings, args))
     except ValidationError as exc:
         print(f"Configuração ou argumentos inválidos:\n{_validation_messages(exc)}", file=sys.stderr)
@@ -182,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     error = result.error
     detail = f"{error.kind} código={error.code} {error.message or ''}" if error else "sem detalhe de erro"
+    if error is not None and error.kind is ErrorKind.SEND_DISABLED:
+        print(f"\n{REAL_SEND_REFUSED}")
+        return 2
+    if error is not None and error.kind is ErrorKind.RATE_DEFERRED:
+        print("\nNÃO ENVIADO: sem vaga de ritmo do número (banco indisponível ou parado). Nada foi enviado.")
+        return 2
     if result.outcome is SendOutcome.UNKNOWN:
         print(f"\nDESCONHECIDO: não dá para saber se foi aceita; NÃO reenvie. {detail}")
     else:

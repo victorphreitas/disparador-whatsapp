@@ -1,13 +1,31 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 from app.models.base import IdMixin, TimestampMixin, str_enum
-from app.models.enums import MessageDirection, MessageOrigin, MessageStatus, MessageType
+from app.models.enums import (
+    Correlation,
+    HistoryMessageStatus,
+    MessageDirection,
+    MessageOrigin,
+    MessageStatus,
+    MessageType,
+)
 
 
 class Conversation(IdMixin, TimestampMixin, Base):
@@ -35,7 +53,11 @@ class Conversation(IdMixin, TimestampMixin, Base):
 
 class Message(IdMixin, TimestampMixin, Base):
     __tablename__ = "messages"
-    __table_args__ = (Index("ix_messages_conversation_id_wa_timestamp", "conversation_id", "wa_timestamp"),)
+    __table_args__ = (
+        Index("ix_messages_conversation_id_wa_timestamp", "conversation_id", "wa_timestamp"),
+        Index("ix_messages_contact_id_wa_timestamp", "contact_id", "wa_timestamp"),
+        Index("ix_messages_needs_review", "id", postgresql_where=text("needs_review")),
+    )
 
     wamid: Mapped[str | None] = mapped_column(String(255), unique=True)
     conversation_id: Mapped[int] = mapped_column(
@@ -55,5 +77,28 @@ class Message(IdMixin, TimestampMixin, Base):
     status: Mapped[MessageStatus | None] = mapped_column(str_enum(MessageStatus, "status"))
     status_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     wa_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # --- M2: correlação de mensagens recebidas (D13/D15) ---
+    context_wamid: Mapped[str | None] = mapped_column(String(255))
+    correlation: Mapped[Correlation | None] = mapped_column(str_enum(Correlation, "correlation"))
+    # Correlação fraca: só a candidata, fora do funil (campaign_recipient_id fica nulo).
+    candidate_recipient_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("campaign_recipients.id", ondelete="SET NULL")
+    )
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    review_reason: Mapped[str | None] = mapped_column(String(64))
+    wa_event_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("wa_events.id", ondelete="SET NULL")
+    )
+    # --- M8.1: histórico da coexistência ---
+    # Último status conhecido no app (history_context.status). Separado de `status`: nunca o rebaixa nem o
+    # substitui (regra 6). Continua na linha se ela for promovida por um evento ao vivo.
+    history_status: Mapped[HistoryMessageStatus | None] = mapped_column(
+        str_enum(HistoryMessageStatus, "history_status")
+    )
+    history_import_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("history_imports.id", ondelete="SET NULL"), index=True
+    )
+    # Mensagens de saída: cópia do snapshot da tentativa que gerou ESTE wamid. Imutável (trigger no banco).
+    send_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages", lazy="raise")

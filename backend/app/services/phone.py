@@ -28,12 +28,12 @@ class InvalidPhone(ValueError):
 
 @dataclass(frozen=True)
 class NormalizedPhone:
-    digits: str  # ex.: 5521997436706 (DDI + DDD + número, só dígitos)
+    digits: str  # ex.: 5521987654101 (DDI + DDD + número, só dígitos)
     warnings: list[str] = field(default_factory=list)
 
 
 def normalize_phone(raw: str | None) -> NormalizedPhone:
-    """Aceita qualquer formato BR ((21) 99743-6706, 21997436706, +55 21..., 0xx21...) e internacional com +.
+    """Aceita qualquer formato BR ((21) 98765-4101, 21987654101, +55 21..., 0xx21...) e internacional com +.
 
     Erros (InvalidPhone): vazio, letras, sem DDD, inválido.
     Avisos (não bloqueiam): fixo, 9º dígito adicionado.
@@ -91,7 +91,7 @@ def canonical_br(digits: str) -> str:
 
 
 def mask_phone(phone: str | None) -> str:
-    """5521997436706 → 5521*****6706 (logs nunca levam o número inteiro)."""
+    """5521987654101 → 5521*****4101 (logs nunca levam o número inteiro)."""
     if not phone:
         return ""
     if len(phone) <= 8:

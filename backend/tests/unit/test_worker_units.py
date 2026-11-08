@@ -2,7 +2,6 @@ from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
-from app.workers.rate import TokenBucket
 from app.workers.sender import mask_phone, retry_delay
 from app.workers.window import is_open
 from tests.helpers import build_settings
@@ -14,33 +13,6 @@ SETTINGS = build_settings(
     app_timezone="America/Sao_Paulo",
     retry_base_seconds=30,
 )
-
-
-async def test_token_bucket_spaces_calls_without_burst() -> None:
-    now = [100.0]
-    waits: list[float] = []
-
-    async def fake_sleep(seconds: float) -> None:
-        waits.append(seconds)
-        now[0] += seconds
-
-    bucket = TokenBucket(10, clock=lambda: now[0], sleep=fake_sleep)
-    for _ in range(20):
-        await bucket.acquire()
-    assert waits == pytest.approx([0.1] * 19)
-    assert now[0] - 100.0 == pytest.approx(1.9)
-
-    # Depois de uma pausa longa não acumula crédito (capacidade 1).
-    now[0] += 60
-    waits.clear()
-    await bucket.acquire()
-    await bucket.acquire()
-    assert waits == pytest.approx([0.1])
-
-
-def test_token_bucket_rejects_non_positive_rate() -> None:
-    with pytest.raises(ValueError, match="positivo"):
-        TokenBucket(0)
 
 
 # 28/10/2026 é quarta-feira; São Paulo = UTC−3.
@@ -80,7 +52,7 @@ def test_campaign_window_edges_to_the_second(utc: datetime, expected: bool) -> N
 
 
 def test_mask_phone() -> None:
-    assert mask_phone("5521997436706") == "5521*****6706"
+    assert mask_phone("5521987654101") == "5521*****4101"
     assert mask_phone("16502530000") == "1650***0000"
     assert mask_phone("1234") == "****"
     assert mask_phone(None) == ""

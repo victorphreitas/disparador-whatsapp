@@ -1,0 +1,35 @@
+            t             | count 
+--------------------------+-------
+ campaigns                |     1
+ campaign_recipients      |     1
+ contacts                 |     1
+ messages                 |     4
+ suppressions             |     1
+ audit_logs               |    11
+ webhook_events           |    14
+ wa_events                |    11
+ sbx_guard_authorizations |     1
+(9 rows)
+
+ status | attempts | deferred_count | endpoint_used | pricing_category | billable | sent | delivered | lido | respondeu 
+--------+----------+----------------+---------------+------------------+----------+------+-----------+------+-----------
+ read   |        1 |              0 | messages      | utility          | t        | t    | t         | t    | t
+(1 row)
+
+ reason  | source  
+---------+---------
+ opt_out | keyword
+(1 row)
+
+           action           |   entity    | count 
+----------------------------+-------------+-------
+ auth.login                 | user        |     2
+ campaign.create            | campaign    |     1
+ campaign.recipients_upload | campaign    |     2
+ campaign.transition        | campaign    |     2
+ contact.opt_out            | contact     |     1
+ suppression.create         | suppression |     1
+ templates.sync             | template    |     1
+ user.admin_bootstrap       | user        |     1
+(8 rows)
+

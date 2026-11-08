@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import COEXISTENCE_MAX_RATE, Settings
 from app.core.errors import AppError
 from app.models import Campaign, CampaignRecipient, Template, User
 from app.models.enums import CampaignStatus, Provider, RecipientStatus, SendEndpoint, TemplateCategory
@@ -80,6 +80,18 @@ def creation_fingerprint(body: CampaignCreate) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def check_rate_for_number(settings: Settings, rate: Decimal | None) -> None:
+    """Em coexistência, nenhuma campanha é configurada acima de 20 msg/s (M1b). O worker também limita o
+    agregado do número; esta recusa só impede guardar uma configuração que nunca seria cumprida."""
+    if rate is not None and settings.wa_coexistence and rate > Decimal(str(COEXISTENCE_MAX_RATE)):
+        raise AppError(
+            "rate_above_coexistence_limit",
+            f"Com o número em coexistência, o ritmo vai até {COEXISTENCE_MAX_RATE:g} mensagens por segundo.",
+            status_code=422,
+            details={"max_rate_per_second": COEXISTENCE_MAX_RATE},
+        )
+
+
 async def create_idempotent(
     session: AsyncSession, body: CampaignCreate, *, user: User, settings: Settings, key: UUID
 ) -> tuple[Campaign, CreationOutcome]:
@@ -89,6 +101,7 @@ async def create_idempotent(
     já o enxerga (READ COMMITTED); se desfizer, esta inserção vence. O alvo é só o índice da chave: qualquer
     outra constraint continua levantando.
     """
+    check_rate_for_number(settings, body.rate_per_second)
     fingerprint = creation_fingerprint(body)
     created_id = await session.scalar(
         insert(Campaign)

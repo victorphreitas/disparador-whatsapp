@@ -4,6 +4,7 @@ Toda configuração vem daqui (CLAUDE.md, regra 1). O Settings valida tudo no bo
 um .env inválido derruba a API/worker na inicialização, nunca no meio de uma campanha.
 """
 
+import hashlib
 import re
 from datetime import time
 from decimal import Decimal
@@ -33,6 +34,14 @@ D360_PRODUCTION_HOST = "waba-v2.360dialog.io"
 _D360_BASE_URLS = {f"https://{host}": host for host in (D360_SANDBOX_HOST, D360_PRODUCTION_HOST)}
 WEBHOOK_BASIC_PASS_MIN_LENGTH = 32
 WEBHOOK_PASS_PLACEHOLDER_PREFIX = "gere-"
+# Ids da Meta são numéricos. O padrão recusa vazio, exemplo e espaço: com o canal errado, nada autentica.
+_META_ID = re.compile(r"[0-9]{5,32}")
+# Teto oficial da Meta para número em coexistência (WhatsApp Business app + API): mensagens por segundo.
+COEXISTENCE_MAX_RATE = 20.0
+# Padrão do limite do número: 1 msg/s abaixo do teto. A vaga é exata, mas o POST sai alguns ms depois dela
+# (porta do sender); com 19/s, mesmo com essa variação (< 52 ms), nenhuma janela de 1 s passa de 20 POSTs.
+DEFAULT_NUMBER_RATE = 19.0
+D360ClientType = Literal["partner", "direct"]
 
 
 class WebhookAuthProfile(StrEnum):
@@ -41,6 +50,8 @@ class WebhookAuthProfile(StrEnum):
     MOCK = "mock"
     D360_SANDBOX = "d360_sandbox"
     D360_PRODUCTION = "d360_production"
+    # Cliente direto (sem integration partner): Basic do cadastro do webhook + vínculo com o canal.
+    D360_PRODUCTION_DIRECT = "d360_production_direct"
     DISABLED = "disabled"
 
 
@@ -106,6 +117,9 @@ class Settings(BaseSettings):
     # ================= PROVEDOR WHATSAPP =================
     wa_provider: WaProvider = "mock"
     wa_business_phone: str = ""
+    # T11: trava global de envio real. Com qualquer provedor que faz HTTP (Meta ou 360dialog, inclusive o
+    # sandbox), nada sai sem WA_REAL_SEND_ENABLED=true. Ausente/vazio = false; outro valor recusa o boot.
+    wa_real_send_enabled: bool = False
 
     # --- Meta Cloud API ---
     meta_graph_base_url: str = "https://graph.facebook.com"
@@ -127,14 +141,40 @@ class Settings(BaseSettings):
     d360_mm_fallback_to_messages: bool = True
     # Códigos de erro do /marketing_messages que autorizam UM reenvio por /messages. Vazio = nunca.
     d360_mm_fallback_error_codes: CommaIntList = []
-    # Verifica x-360dialog-signature no perfil de produção.
+    # Verifica x-360dialog-signature no perfil de produção de parceiro.
     d360_webhook_signing_secret: SecretStr = SecretStr("")
+    # Tipo da conta na 360dialog. É um fato da conta, não uma escolha de segurança: "partner" exige HMAC em
+    # produção; "direct" usa o Basic do cadastro do webhook (doc Client) com o canal vinculado abaixo.
+    d360_client_type: D360ClientType = "partner"
+    # Canal dono da credencial do webhook (perfil direct): envelope de outro canal vai para quarentena.
+    d360_phone_number_id: str = ""
+    d360_waba_id: str = ""
+    # Trava explícita: o perfil direct em produção só sobe depois da confirmação do suporte da 360dialog.
+    d360_direct_webhook_confirmed: bool = False
 
     # ================= WEBHOOK =================
     webhook_public_url: str = ""
     webhook_basic_user: str = ""
     webhook_basic_pass: SecretStr = SecretStr("")
     webhook_max_body_bytes: int = Field(default=1_048_576, gt=0)
+    # Bytes originais (D11): por quantos dias ficam depois de recebidos. Provisório, a validar pelo
+    # controlador (D19). Só são apagados depois de vencidos E com o envelope processado ou descartado.
+    webhook_raw_retention_days: int = Field(default=30, ge=1)
+    # 131026 (falha técnica de entrega): dias de bloqueio de novos envios ao contato. Não é supressão nem
+    # opt-out; mensagem recebida ou entrega confirmada depois do bloqueio liberam antes.
+    undeliverable_block_days: int = Field(default=30, ge=1)
+
+    # ================= PROCESSADOR DE EVENTOS (M2) =================
+    # Desligado por padrão: ligar só em teste ou E2E isolado. Desligado, os eventos acumulam sem perda.
+    event_processor_enabled: bool = False
+    event_poll_seconds: float = Field(default=2, gt=0)
+    event_batch_size: int = Field(default=50, ge=1, le=500)
+    # Falha de processamento: backoff exponencial a partir da base; depois do máximo, quarentena.
+    event_max_attempts: int = Field(default=8, ge=1)
+    event_retry_base_seconds: float = Field(default=15, gt=0)
+    # Status sem mensagem conhecida (ex.: o sender ainda não gravou o wamid): re-casamento até virar órfão.
+    event_rematch_seconds: float = Field(default=60, gt=0)
+    event_rematch_hours: float = Field(default=48, gt=0)
     ngrok_authtoken: SecretStr = SecretStr("")
 
     # ================= MOCK =================
@@ -149,6 +189,14 @@ class Settings(BaseSettings):
 
     # ================= ENVIO =================
     send_rate_per_second: float = Field(default=2, gt=0)
+    # Limite agregado do NÚMERO remetente (M1b): somado sobre todas as campanhas e todos os workers,
+    # coordenado no Postgres (send_rate_slots). Em coexistência, nunca acima de 20 msg/s.
+    wa_coexistence: bool = True
+    wa_number_rate_limit: float = Field(default=DEFAULT_NUMBER_RATE, gt=0)
+    # Cerca de ritmo (M1b.1): tempo máximo entre o início da autorização de uma vaga do número e a chamada
+    # HTTP ao provedor. Passou disso, o POST não sai (a linha volta à fila sem gastar tentativa). As vagas
+    # são espaçadas por (1 + cerca) / limite: é o que garante ≤ limite chamadas em qualquer janela de 1 s.
+    wa_rate_max_start_lag_ms: float = Field(default=25, gt=0, le=200)
     send_window_start: time = time(9, 0)
     send_window_end: time = time(20, 0)
     send_window_days: CommaList = ["mon", "tue", "wed", "thu", "fri", "sat"]
@@ -188,6 +236,23 @@ class Settings(BaseSettings):
     @classmethod
     def _local_time(cls, value: object) -> object:
         return local_time_input(value)
+
+    @field_validator("wa_real_send_enabled", mode="before")
+    @classmethod
+    def _strict_real_send(cls, value: object) -> object:
+        """Só "true" liga (T11). "1", "yes", "on" e erros de digitação NÃO viram true: recusam o boot."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            folded = value.strip().lower()
+            if folded in ("", "false"):
+                return False
+            if folded == "true":
+                return True
+        raise ValueError(
+            "WA_REAL_SEND_ENABLED aceita só true ou false (ausente ou vazio = false). "
+            "Valor recusado: o envio real NÃO foi habilitado."
+        )
 
     @field_validator("send_window_days")
     @classmethod
@@ -233,6 +298,16 @@ class Settings(BaseSettings):
     def _validate_cross_fields(self) -> Self:
         if self.send_window_start >= self.send_window_end:
             raise ValueError("SEND_WINDOW_START deve ser anterior a SEND_WINDOW_END")
+        if self.wa_coexistence:
+            for name, value in (
+                ("WA_NUMBER_RATE_LIMIT", self.wa_number_rate_limit),
+                ("SEND_RATE_PER_SECOND", self.send_rate_per_second),
+            ):
+                if value > COEXISTENCE_MAX_RATE:
+                    raise ValueError(
+                        f"com WA_COEXISTENCE=true, {name} não pode passar de "
+                        f"{COEXISTENCE_MAX_RATE:g} mensagens por segundo (limite da Meta por número)"
+                    )
 
         required: dict[str, str | SecretStr] = {}
         if self.wa_provider == "meta":
@@ -274,10 +349,58 @@ class Settings(BaseSettings):
                 f"WA_PROVIDER=d360 exige WEBHOOK_BASIC_PASS aleatório com "
                 f"{WEBHOOK_BASIC_PASS_MIN_LENGTH}+ caracteres"
             )
-        if host == D360_PRODUCTION_HOST and _is_blank(self.d360_webhook_signing_secret):
+        if host != D360_PRODUCTION_HOST:
+            return
+        if self.d360_client_type == "direct":
+            self._validate_d360_direct()
+        elif _is_blank(self.d360_webhook_signing_secret):
             raise ValueError("a 360dialog em produção exige D360_WEBHOOK_SIGNING_SECRET")
 
+    def _validate_d360_direct(self) -> None:
+        """Cliente direto em produção: sem HMAC, a credencial forte e o canal vinculado são obrigatórios."""
+        if not _is_blank(self.d360_webhook_signing_secret):
+            raise ValueError(
+                "D360_CLIENT_TYPE=direct não usa D360_WEBHOOK_SIGNING_SECRET: deixe vazio ou use "
+                "D360_CLIENT_TYPE=partner (as duas modalidades não se misturam)"
+            )
+        channel = (("D360_PHONE_NUMBER_ID", self.d360_phone_number_id), ("D360_WABA_ID", self.d360_waba_id))
+        for name, value in channel:
+            if not _META_ID.fullmatch(value):
+                raise ValueError(f"D360_CLIENT_TYPE=direct exige {name} numérico do canal cadastrado")
+        if not self.d360_direct_webhook_confirmed:
+            raise ValueError(
+                "D360_CLIENT_TYPE=direct em produção exige D360_DIRECT_WEBHOOK_CONFIRMED=true, "
+                "só depois da confirmação do suporte da 360dialog"
+            )
+
     # ---------------- propriedades derivadas ----------------
+    @property
+    def number_rate_per_second(self) -> float:
+        """Ritmo agregado do número. Fail-closed: mesmo um Settings sem validadores respeita os 20 msg/s."""
+        rate = min(self.wa_number_rate_limit, self.send_rate_per_second)
+        return min(rate, COEXISTENCE_MAX_RATE) if self.wa_coexistence else rate
+
+    @property
+    def number_slot_interval(self) -> float:
+        """Espaço mínimo entre vagas do número (s). Chamadas caem em [autorização, autorização + cerca]; com
+        vagas espaçadas por mais que (1 + cerca)/N, qualquer janela de 1 s tem no máximo N. +2 µs cobrem o
+        arredondamento do timestamptz (microssegundos)."""
+        lag = self.wa_rate_max_start_lag_ms / 1000
+        return (1 + lag) / self.number_rate_per_second + 2e-6
+
+    @property
+    def sender_number_key(self) -> str:
+        """Identidade do número remetente para o limitador, sem segredo (chave da API só como hash)."""
+        if self.wa_provider == "meta":
+            return f"number:meta:{self.meta_phone_number_id or 'sem-id'}"
+        if self.wa_provider == "d360":
+            if self.d360_phone_number_id:
+                return f"number:d360:{self.d360_phone_number_id}"
+            # Na 360dialog a chave da API é do canal (um número): o hash a identifica sem expô-la.
+            digest = hashlib.sha256(self.d360_api_key.get_secret_value().encode()).hexdigest()[:16]
+            return f"number:d360:key-{digest}"
+        return f"number:mock:{self.wa_business_phone or 'padrao'}"
+
     @property
     def is_d360_sandbox(self) -> bool:
         return d360_known_host(self.d360_base_url) == D360_SANDBOX_HOST
@@ -289,17 +412,49 @@ class Settings(BaseSettings):
         return bool(password.strip()) and not password.startswith(WEBHOOK_PASS_PLACEHOLDER_PREFIX)
 
     @property
+    def d360_direct_is_complete(self) -> bool:
+        """As regras do boot, repetidas: Settings montado sem validadores não liga o perfil direct."""
+        return (
+            self.d360_client_type == "direct"
+            and self.d360_direct_webhook_confirmed
+            and _is_blank(self.d360_webhook_signing_secret)
+            and bool(_META_ID.fullmatch(self.d360_phone_number_id))
+            and bool(_META_ID.fullmatch(self.d360_waba_id))
+        )
+
+    @property
     def webhook_auth_profile(self) -> WebhookAuthProfile:
         """Combinação fora do contrato nunca aceita evento, mesmo com Settings montado sem validadores."""
         if self.wa_provider == "mock":
             return WebhookAuthProfile.DISABLED if self.app_env == "production" else WebhookAuthProfile.MOCK
         if self.wa_provider == "d360":
             host = d360_known_host(self.d360_base_url)
+            if host == D360_PRODUCTION_HOST and self.d360_client_type == "direct":
+                if self.d360_direct_is_complete:
+                    return WebhookAuthProfile.D360_PRODUCTION_DIRECT
+                return WebhookAuthProfile.DISABLED
             if host == D360_PRODUCTION_HOST:
                 return WebhookAuthProfile.D360_PRODUCTION
             if host == D360_SANDBOX_HOST and self.app_env != "production":
                 return WebhookAuthProfile.D360_SANDBOX
         return WebhookAuthProfile.DISABLED
+
+    @property
+    def sends_real_messages(self) -> bool:
+        """O provedor faz HTTP de envio ao WhatsApp (Meta ou 360dialog, inclusive o sandbox). Só o mock não.
+
+        Não usa `is_sandbox`: META_IS_TEST_NUMBER vem true por padrão, e um Meta de produção mal configurado
+        passaria pela trava (T11).
+        """
+        return self.wa_provider != "mock"
+
+    @property
+    def real_send_allowed(self) -> bool:
+        """T11: pode sair POST de envio? Mock sempre; provedor real só com WA_REAL_SEND_ENABLED=true.
+
+        `is True`: um Settings montado sem validadores com um valor qualquer (ex.: a string "1") não libera.
+        """
+        return not self.sends_real_messages or self.wa_real_send_enabled is True
 
     @property
     def is_sandbox(self) -> bool:

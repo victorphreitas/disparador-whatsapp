@@ -35,6 +35,10 @@ class MetaCloudProvider:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._settings.meta_access_token.get_secret_value()}"}
 
+    def _real_send_allowed(self) -> bool:
+        """T11: lido na hora de cada POST (nunca guardado)."""
+        return self._settings.wa_real_send_enabled is True
+
     def _phone_url(self, path: str) -> str:
         return f"{self._base}/{self._settings.meta_phone_number_id}/{path}"
 
@@ -47,6 +51,7 @@ class MetaCloudProvider:
                 self._headers,
                 build_marketing_messages_payload(req),
                 SendEndpoint.MARKETING_MESSAGES,
+                real_send_allowed=self._real_send_allowed,
             )
         return await post_message(
             self._client,
@@ -54,6 +59,7 @@ class MetaCloudProvider:
             self._headers,
             build_template_payload(req),
             SendEndpoint.MESSAGES,
+            real_send_allowed=self._real_send_allowed,
         )
 
     async def send_text(self, req: SendTextRequest) -> SendResult:
@@ -63,6 +69,7 @@ class MetaCloudProvider:
             self._headers,
             build_text_payload(req),
             SendEndpoint.MESSAGES,
+            real_send_allowed=self._real_send_allowed,
         )
 
     async def list_templates(self) -> list[ProviderTemplate]:

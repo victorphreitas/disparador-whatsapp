@@ -154,6 +154,10 @@ async def add_suppression(
         suppression.id,
         {"phone": suppression.phone_e164, "reason": reason, "source": source},
     )
+    # M8.2: candidatos de opt-out do histórico pendentes do mesmo número são resolvidos sem outra supressão.
+    from app.services.suppression_candidates import resolve_for_suppression  # noqa: PLC0415 (ciclo)
+
+    await resolve_for_suppression(session, suppression)
     return suppression, True
 
 

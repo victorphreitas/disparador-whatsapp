@@ -48,6 +48,11 @@ export interface LastUpload {
   /** null depois de retomar um relatório válido: o arquivo não volta, então não há o que comparar. */
   signature: string | null
   result: UploadResult
+  /**
+   * Uma validação posterior a este relatório falhou. Ele fica só para consulta: não libera a revisão, nem
+   * para o mesmo arquivo e mapeamento, até outra validação terminar com sucesso (UX-01A.2).
+   */
+  retryFailed?: boolean
 }
 
 export type Schedule = { mode: 'now' } | { mode: 'scheduled'; localDateTime: string }
@@ -144,6 +149,8 @@ export type WizardAction =
   | { type: 'UPLOAD_STARTED' }
   | { type: 'UPLOAD_DONE'; result: UploadResult; signature: string }
   | { type: 'UPLOAD_FAILED'; signature: string }
+  /** A validação parou antes do upload (ex.: 409 no PATCH dos desfechos): a lista não foi tocada. */
+  | { type: 'UPLOAD_ABORTED' }
   | { type: 'GO_TO'; step: WizardStep }
   | { type: 'SET_SCHEDULE'; schedule: Schedule }
   | { type: 'SERVER_SEEN'; campaign: ServerCampaign }
@@ -242,7 +249,7 @@ export function currentUploadKey(state: WizardState): string | null {
 /** O relatório na tela corresponde ao arquivo e ao mapeamento atuais? */
 export function isUploadCurrent(state: WizardState): boolean {
   const { lastUpload, csv } = state
-  if (!lastUpload || recipientsReview(state) === 'changed') return false
+  if (!lastUpload || lastUpload.retryFailed || recipientsReview(state) === 'changed') return false
   if (!csv) return lastUpload.signature === null
   return lastUpload.signature === currentUploadKey(state)
 }
@@ -426,17 +433,21 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
         notice: null,
       }
     case 'UPLOAD_FAILED':
-      // A falha pode ter vindo depois de gravar: outro envio pode ter trocado a lista do relatório.
+      // O upload saiu e falhou: pode ter gravado antes de falhar, e a pessoa não sabe o que valeu. O relatório
+      // anterior fica só para consulta, mesmo com o mesmo arquivo e mapeamento, até validar com sucesso.
       return {
         ...state,
         uploading: false,
-        ...(state.lastUpload && state.lastUpload.signature !== action.signature
+        ...(state.lastUpload
           ? {
-              lastUpload: { ...state.lastUpload, signature: STALE_UPLOAD },
+              lastUpload: { ...state.lastUpload, signature: STALE_UPLOAD, retryFailed: true },
               reviewedRecipientsVersion: null,
             }
           : {}),
       }
+    case 'UPLOAD_ABORTED':
+      // Nada chegou à lista: o relatório continua valendo. O conflito segue o próprio contrato.
+      return { ...state, uploading: false }
     case 'GO_TO':
       // Voltar é sempre livre; só avançar tem pré-condição.
       return action.step < state.step || canEnterStep(state, action.step)

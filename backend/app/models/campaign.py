@@ -181,5 +181,13 @@ class CampaignRecipient(IdMixin, TimestampMixin, Base):
     pricing_category: Mapped[str | None] = mapped_column(String(32))
     billable: Mapped[bool | None] = mapped_column(Boolean)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    # Entrega INFERIDA por resposta com correlação forte (D15): nunca preenche delivered_at nem muda status.
+    delivery_inferred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    delivery_inferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Horário (do evento) do desfecho automático atual: o último clique válido vence (decisão 2a).
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Snapshot da tentativa autorizada mais recente (D13): gravado na porta, antes do POST. Cada mensagem
+    # aceita leva uma cópia imutável em messages.send_snapshot; uma nova tentativa nunca altera a anterior.
+    send_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     campaign: Mapped[Campaign] = relationship(back_populates="recipients", lazy="raise")

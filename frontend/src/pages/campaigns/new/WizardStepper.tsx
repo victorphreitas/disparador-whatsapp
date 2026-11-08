@@ -4,9 +4,9 @@ import { Check } from 'lucide-react'
 import type { WizardStep } from './wizardReducer'
 
 const STEPS: readonly { step: WizardStep; title: string; detail: string }[] = [
-  { step: 1, title: 'Campanha e arquivo', detail: 'Dados, ritmo e CSV' },
-  { step: 2, title: 'Mapeamento e validação', detail: 'Colunas, template e destinatários' },
-  { step: 3, title: 'Revisão e disparo', detail: 'Preview, custo e confirmação' },
+  { step: 1, title: 'Campanha e arquivo', detail: 'Dados, horário e arquivo' },
+  { step: 2, title: 'Mapeamento e validação', detail: 'Mensagem, contatos e validação' },
+  { step: 3, title: 'Revisão e disparo', detail: 'Custo, início e confirmação' },
 ]
 
 interface WizardStepperProps {

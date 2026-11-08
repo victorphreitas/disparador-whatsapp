@@ -994,7 +994,7 @@ Prompts Claude Code · Disparador WhatsApp Pulso/Cluster · v1.1                
      "falta DDD", "fixo sem WhatsApp provável" como aviso, não erro).
          - br_variants(digits) → {com 9º dígito, sem 9º dígito} para celulares BR (55 + DDD + 9 + 8 dígitos ⇄
      55 + DDD + 8 dígitos).
-         - Testes com: (21) 99743-6706, 21997436706, +55 21 99743-6706, 5521997436706, 552197436706, número de
+         - Testes com: (21) 98765-4101, 21987654101, +55 21 98765-4101, 5521987654101, 552187654101, número de
      10 dígitos sem 9, entrada com letras.
      2) app/services/contacts.py:
          - upsert_contact(phone, name, attributes, opt_in) por phone_e164; não sobrescrever opt_out com opt_in
@@ -1160,7 +1160,7 @@ Prompts Claude Code · Disparador WhatsApp Pulso/Cluster · v1.1                
      transação aberta.
 
 
-     3) Logs estruturados por envio: campaign_id, recipient_id, to (mascarado: 5521*****6706), result, code,
+     3) Logs estruturados por envio: campaign_id, recipient_id, to (mascarado: 5521*****4101), result, code,
      latency_ms.
 
 
@@ -1230,7 +1230,7 @@ Prompts Claude Code · Disparador WhatsApp Pulso/Cluster · v1.1                
      Configurações (até F06); topo com nome do usuário, provedor ativo (badge mock/meta/d360 lido de /health;
      "SANDBOX" em destaque quando não for produção).
      6) Utilitários pt-BR: formatDateTime (America/Sao_Paulo), formatUSD, formatBRL, formatPercent, maskPhone
-     (5521*****6706 / (21) 99743-6706).
+     (5521*****4101 / (21) 98765-4101).
      7) Páginas vazias com título para cada rota. ErrorBoundary global e toasts.
      8) Makefile na raiz: fe-install, fe-dev, fe-build, fe-test já apontando para frontend/.
      9) Testes: vitest para os utilitários e para o redirecionamento do login.
@@ -1916,7 +1916,7 @@ Prompts Claude Code · Disparador WhatsApp Pulso/Cluster · v1.1                
 
  13.3 Formato do CSV de campanha (contrato com o Arede)
    Coluna                  Obrigatória                   Exemplo                Observação
-    telefone               sim                           (21) 99743-6706        Qualquer formato BR; o sistema normaliza
+    telefone               sim                           (21) 98765-4101        Qualquer formato BR; o sistema normaliza
     nome                   não                           Ana Souza              Usado nas variáveis e no inbox
     opt_in                 sim*                          sim                    *Sem opt-in = linha pulada (NO_OPT_IN)
     template               não                           convite_evento_fotos   Se vazio, usa o template fixo escolhido no

@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -59,7 +60,7 @@ from app.services.pricing import round_usd
 from app.services.templates import sync_templates, template_fingerprint
 from app.workers.run import Worker
 from app.workers.scheduler import Scheduler
-from app.workers.sender import Claimed, Sender
+from app.workers.sender import Claimed, Sender, _Prepared, _Wait
 from app.workers.status import ALERTS, HEARTBEAT, MESSAGING_LIMIT
 from tests.conftest import MakeUser
 
@@ -266,8 +267,11 @@ async def test_300_recipients_with_mock_failures(
     assert unknown.status is RecipientStatus.UNKNOWN and unknown.wamid is None
     assert all(rows[p].status is RecipientStatus.SENT and rows[p].wamid for p in phones[:296])
 
-    suppression = (await db_session.scalars(select(Suppression))).one()
-    assert (suppression.phone_e164, suppression.reason) == ("5521988880000", SuppressionReason.UNDELIVERABLE)
+    # 131026 é bloqueio técnico, não opt-out: nenhuma supressão, consentimento intacto, contato bloqueado.
+    assert (await db_session.scalars(select(Suppression))).all() == []
+    blocked = await db_session.get(Contact, failed.contact_id, populate_existing=True)
+    assert blocked is not None and blocked.delivery_block_code == 131026
+    assert blocked.delivery_blocked_until == NOW + timedelta(days=settings.undeliverable_block_days)
     # Contagem por destinatário (cada linha em exatamente um estado; soma = 300).
     assert await counts(sessionmaker, campaign.id) == {
         "sent": 296,
@@ -317,16 +321,16 @@ async def test_request_carries_callback_buttons_and_header(
         db_session,
         owner,
         convite,
-        ["5521997436706"],
+        ["5521987654101"],
         params=["Ana", "Bodytech", "sábado"],
         header="https://exemplo.com/a.jpg",
     )
     provider = CountingProvider(settings)
     await drain(Sender(sessionmaker, provider, settings, clock=Clock()))
 
-    recipient = (await recipients_by_phone(db_session, campaign.id))["5521997436706"]
+    recipient = (await recipients_by_phone(db_session, campaign.id))["5521987654101"]
     (req,) = provider.requests
-    assert req.callback_data == f"r:{recipient.id}" and req.to == "5521997436706"
+    assert req.callback_data == f"r:{recipient.id}" and req.to == "5521987654101"
     assert [(b.index, b.payload) for b in req.buttons] == [(i, f"r{recipient.id}|b{i}") for i in range(3)]
     assert req.header is not None and (req.header.type, req.header.value) == (
         "image",
@@ -610,6 +614,102 @@ async def test_second_131049_fails_and_131050_suppresses_marketing(
         SuppressionReason.MARKETING_OPT_OUT,
         SuppressionSource.WEBHOOK_ERROR,
     )
+
+
+# ---------------- 131026 (bloqueio técnico) x 131050 (preferência) ----------------
+
+
+async def campaign_for(session: AsyncSession, owner: User, template: Template, contact_id: int) -> Campaign:
+    """Nova campanha para um contato que já existe (make_campaign sempre cria contatos)."""
+    campaign = await make_campaign(session, owner, template, [])
+    session.add(
+        CampaignRecipient(
+            campaign_id=campaign.id,
+            contact_id=contact_id,
+            template_id=template.id,
+            params=OFERTA_PARAMS,
+            status=RecipientStatus.QUEUED,
+            next_attempt_at=NOW - timedelta(minutes=1),
+        )
+    )
+    await session.commit()
+    return campaign
+
+
+async def test_131026_blocks_delivery_without_touching_consent(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """131026 na resposta: FAILED, bloqueio temporário auditado, sem supressão e sem mudar opt_in. Outra
+    campanha não posta para o número enquanto o bloqueio vale; depois do prazo, posta normalmente."""
+    phone = "5521900000011"
+    first = await make_campaign(db_session, owner, oferta, [phone])
+    clock = Clock()
+    provider = CountingProvider(settings, respond=lambda req: rejected(131026))
+    await drain(Sender(sessionmaker, provider, settings, clock=clock))
+    [row] = (await recipients_by_phone(db_session, first.id)).values()
+    assert (row.status, row.last_error_code) == (RecipientStatus.FAILED, 131026)
+    contact = await db_session.get(Contact, row.contact_id, populate_existing=True)
+    assert contact is not None
+    consent_before = contact.opt_in_status
+    assert consent_before is OptInStatus.OPTED_IN
+    assert (contact.delivery_block_code, contact.delivery_blocked_at) == (131026, NOW)
+    assert (await db_session.scalars(select(Suppression))).all() == []
+    [audit] = (
+        await db_session.scalars(select(AuditLog).where(AuditLog.action == "contact.delivery_block"))
+    ).all()
+    assert audit.data is not None
+    assert audit.data["consent_changed"] is False and audit.data["origin"] == "send_response"
+    assert audit.data["recipient_id"] == row.id
+    assert not (await db_session.scalars(select(AuditLog).where(AuditLog.action.like("%suppress%")))).all()
+
+    posts = len(provider.requests)
+    second = await campaign_for(db_session, owner, oferta, contact.id)
+    await drain(Sender(sessionmaker, provider, settings, clock=clock))
+    [skipped] = (await recipients_by_phone(db_session, second.id)).values()
+    assert (skipped.status, skipped.last_error_code) == (RecipientStatus.SKIPPED, 131026)
+    assert skipped.last_error_title is not None and "bloqueado até" in skipped.last_error_title
+    assert len(provider.requests) == posts  # recusado na porta: nenhum POST
+
+    clock.now = NOW + timedelta(days=settings.undeliverable_block_days, minutes=1)
+    provider._respond = None
+    third = await campaign_for(db_session, owner, oferta, contact.id)
+    await drain(Sender(sessionmaker, provider, settings, clock=clock))
+    [sent] = (await recipients_by_phone(db_session, third.id)).values()
+    assert sent.status is RecipientStatus.SENT and len(provider.requests) == posts + 1
+    contact = await db_session.get(Contact, row.contact_id, populate_existing=True)
+    assert contact is not None and contact.opt_in_status is consent_before
+
+
+async def test_131050_suppresses_with_evidence_and_131026_does_not(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    optout_phone, undeliverable_phone = "5521900000021", "5521900000022"
+    campaign = await make_campaign(db_session, owner, oferta, [optout_phone, undeliverable_phone])
+
+    def respond(req: SendTemplateRequest) -> SendResult:
+        return rejected(131050) if req.to == optout_phone else rejected(131026)
+
+    await drain(Sender(sessionmaker, CountingProvider(settings, respond=respond), settings, clock=Clock()))
+    rows = await recipients_by_phone(db_session, campaign.id)
+    [suppression] = (await db_session.scalars(select(Suppression))).all()
+    assert (suppression.phone_e164, suppression.reason, suppression.source) == (
+        optout_phone,
+        SuppressionReason.MARKETING_OPT_OUT,
+        SuppressionSource.WEBHOOK_ERROR,
+    )
+    optout = await db_session.get(Contact, rows[optout_phone].contact_id, populate_existing=True)
+    blocked = await db_session.get(Contact, rows[undeliverable_phone].contact_id, populate_existing=True)
+    assert optout is not None and blocked is not None
+    assert optout.delivery_blocked_until is None  # 131050 não é bloqueio técnico
+    assert blocked.delivery_blocked_until is not None and blocked.opt_in_status is OptInStatus.OPTED_IN
 
 
 # ---------------- re-checagens antes do envio ----------------
@@ -918,10 +1018,14 @@ async def test_worker_heartbeat_and_graceful_stop(
     await asyncio.sleep(0.3)
     worker.stop.set()
     await asyncio.wait_for(task, timeout=5)
-    heartbeat = await status_value(db_session, HEARTBEAT)
-    assert set(heartbeat) == {"at", "pid", "version"} and heartbeat["version"] == "0.1.0"
-    count = await db_session.scalar(select(func.count()).select_from(SystemStatus))
-    assert count == 1
+    heartbeat = await status_value(db_session, HEARTBEAT)  # legado: último heartbeat de qualquer worker
+    assert {"at", "pid", "version"} <= set(heartbeat) and heartbeat["version"] == "0.1.0"
+    assert heartbeat["worker_id"] == worker.worker_id and heartbeat["pid"] == os.getpid()
+    # M3: uma chave por worker; a parada limpa marca stopped_at (o /system/status mostra "parado").
+    own = await status_value(db_session, f"worker:{worker.worker_id}")
+    assert own["stopped_at"] and own["rate"]["per_second"] == settings.number_rate_per_second
+    keys = set((await db_session.scalars(select(SystemStatus.key))).all())
+    assert keys == {HEARTBEAT, f"worker:{worker.worker_id}"}
 
 
 # ---------------- provedor da campanha ----------------
@@ -938,9 +1042,11 @@ def named(settings: Settings, name: str) -> CountingProvider:
 
 
 def d360_settings(settings: Settings, **overrides: Any) -> Settings:
+    # T11 ligada de propósito: rede simulada com respx. O padrão false tem testes próprios.
     return settings.model_copy(
         update={
             "wa_provider": "d360",
+            "wa_real_send_enabled": True,
             "d360_base_url": D360_URL,
             "d360_use_marketing_messages_api": True,
             "d360_mm_fallback_to_messages": True,
@@ -2006,6 +2112,18 @@ async def recover(sessionmaker: async_sessionmaker[AsyncSession], settings: Sett
     return await Scheduler(sessionmaker, settings, clock=clock).recover_stale(clock.now)
 
 
+async def authorize(worker: Sender, row: Claimed) -> None:
+    """Passa a linha pela porta até gravar locked_at. A vaga do número (M1b.1) pode ainda não estar livre
+    logo depois de outra autorização: _Wait não autoriza nada, então espera a vaga e refaz a porta."""
+    for _ in range(50):
+        prepared = await worker._prepare(row)
+        if not isinstance(prepared, _Wait):
+            assert isinstance(prepared, _Prepared)
+            return
+        await asyncio.sleep(prepared.seconds)
+    raise AssertionError("a vaga do número não ficou livre")
+
+
 # ---- onde o processo morreu ----
 
 
@@ -2047,7 +2165,7 @@ async def test_death_before_authorization_returns_the_row_and_it_goes_out_once(
     else:
         with monkeypatch.context() as patch:
             patch.setattr(
-                "app.workers.rate.TokenBucket.acquire"
+                "app.workers.throughput.SharedRateLimiter.acquire"
                 if death == "no-ritmo"
                 else "app.workers.sender.Sender._gate",
                 die,
@@ -2441,7 +2559,7 @@ async def test_gate_refusal_applied_late_never_overwrites_a_newer_authorization(
         await db_session.commit()
 
     new = Sender(create_sessionmaker(sessionmaker.kw["bind"]), provider, settings, clock=clock)
-    assert await new._prepare(claimed) is not None
+    await authorize(new, claimed)
     await verdict()
 
     row = await single_row(db_session, campaign.id)
@@ -2738,7 +2856,7 @@ async def test_simultaneous_recoveries_split_batches_without_double_effects(
     worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
     claimed = await worker.claim()
     for row in (claimed[0], claimed[-1]):
-        assert await worker._prepare(row) is not None
+        await authorize(worker, row)
     clock.now = AFTER_STALE
 
     results = await asyncio.gather(
@@ -2838,7 +2956,7 @@ async def test_frequency_blocks_only_what_may_have_gone_out(
     worker = Sender(sessionmaker, provider, settings, clock=clock)
     (row,) = await worker.claim()
     if authorized:
-        assert await worker._prepare(row) is not None
+        await authorize(worker, row)
     assert await worker.run_once() == 0  # enquanto o resultado não é conhecido, a rival espera
 
     clock.now = AFTER_STALE
@@ -2911,7 +3029,7 @@ async def test_budget_keeps_counting_an_authorized_row_after_recovery(
     worker = Sender(sessionmaker, provider, settings, clock=clock)
     first_row, second_row = await worker.claim()
     await worker._release_many([second_row], reason="teste")
-    assert await worker._prepare(first_row) is not None
+    await authorize(worker, first_row)
 
     clock.now = AFTER_STALE
     assert await recover(sessionmaker, settings, clock) == 1
@@ -2989,7 +3107,7 @@ async def test_recovery_leaves_a_log_trail_and_no_campaign_audit_entry(
     clock = Clock()
     worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
     first_row, second_row = await worker.claim()
-    assert await worker._prepare(first_row) is not None
+    await authorize(worker, first_row)
     clock.now = AFTER_STALE
 
     logger = Mock()
@@ -3018,7 +3136,7 @@ async def test_only_rows_with_a_proven_absence_of_post_leave_sending(
     clock = Clock()
     worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
     authorized, reserved = await worker.claim()
-    assert await worker._prepare(authorized) is not None
+    await authorize(worker, authorized)
     await db_session.execute(
         text("UPDATE campaign_recipients SET updated_at = :at WHERE id = :id"),
         {"at": AFTER_STALE + timedelta(minutes=5), "id": reserved.id},
@@ -3045,7 +3163,7 @@ async def test_authorized_row_never_returns_even_if_updated_at_looks_expired(
     clock = Clock()
     worker = Sender(sessionmaker, CountingProvider(settings), settings, clock=clock)
     (row,) = await worker.claim()
-    assert await worker._prepare(row) is not None
+    await authorize(worker, row)
     await db_session.execute(
         text("UPDATE campaign_recipients SET updated_at = :at"), {"at": NOW - timedelta(days=1)}
     )

@@ -7,3 +7,5 @@ respx>=0.23
 ruff>=0.17
 mypy>=2.4
 faker>=40.0
+pyyaml>=6.0                  # testes do empacotamento de produção leem o docker-compose.prod.yml (M7.1)
+types-PyYAML>=6.0

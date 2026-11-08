@@ -17,8 +17,14 @@ import {
 import { downloadBlob } from '@/lib/download'
 import { maskPhone } from '@/lib/format'
 
-import { isWarningCode, reasonLabel } from '../reasons'
-import { hasMultipleReasons, maskPhonesIn, type ReasonCount, splitReasons } from './report'
+import { isWarningCode, reasonHelp, reasonLabel } from '../reasons'
+import {
+  groupExclusions,
+  hasMultipleReasons,
+  maskPhonesIn,
+  type ReasonCount,
+  splitReasons,
+} from './report'
 
 const formatCount = (value: number) => value.toLocaleString('pt-BR')
 
@@ -34,22 +40,46 @@ function Stat({ label, value }: { label: string; value: number }) {
 function ReasonBars({ reasons }: { reasons: readonly ReasonCount[] }) {
   const largest = Math.max(...reasons.map(({ count }) => count))
   return (
-    <ul className="space-y-2">
-      {reasons.map(({ code, label, count }) => (
-        <li key={code} className="text-sm">
-          <div className="flex items-baseline justify-between gap-3">
-            <span>{label}</span>
-            <span className="tabular-nums">{formatCount(count)}</span>
-          </div>
-          <div className="mt-1 h-1.5 rounded-full bg-muted" aria-hidden>
-            <div
-              className="h-full rounded-full bg-primary"
-              style={{ width: `${(count / largest) * 100}%` }}
-            />
-          </div>
-        </li>
-      ))}
+    <ul className="space-y-3">
+      {reasons.map(({ code, label, count }) => {
+        const help = reasonHelp(code)
+        return (
+          <li key={code} className="text-sm">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="font-medium">{label}</span>
+              <span className="tabular-nums">{formatCount(count)}</span>
+            </div>
+            <div className="mt-1 h-1.5 rounded-full bg-muted" aria-hidden>
+              <div
+                className="h-full rounded-full bg-primary"
+                style={{ width: `${(count / largest) * 100}%` }}
+              />
+            </div>
+            {help && <p className="mt-1 text-xs text-muted-foreground">{help}</p>}
+          </li>
+        )
+      })}
     </ul>
+  )
+}
+
+function ExclusionGroup({
+  title,
+  description,
+  reasons,
+}: {
+  title: string
+  description: string
+  reasons: readonly ReasonCount[]
+}) {
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div>
+        <h3 className="text-sm font-medium">{title}</h3>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+      <ReasonBars reasons={reasons} />
+    </div>
   )
 }
 
@@ -58,7 +88,7 @@ function InvalidSample({ result }: { result: UploadResult }) {
   if (sample.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        Os detalhes por linha não ficam salvos neste navegador. Baixe os inválidos para vê-los.
+        Os detalhes por linha não ficam salvos neste navegador. Baixe as linhas excluídas para vê-las.
       </p>
     )
   }
@@ -66,8 +96,8 @@ function InvalidSample({ result }: { result: UploadResult }) {
     <div className="space-y-2">
       <h4 className="text-sm font-medium">
         {sample.length < skipped
-          ? `Primeiras ${formatCount(sample.length)} de ${formatCount(skipped)} linhas ignoradas`
-          : 'Linhas ignoradas'}
+          ? `Primeiras ${formatCount(sample.length)} de ${formatCount(skipped)} linhas que não serão enviadas`
+          : 'Linhas que não serão enviadas'}
       </h4>
       <div className="max-h-80 overflow-auto rounded-lg border">
         <Table>
@@ -111,20 +141,24 @@ export function ValidationReport({
   campaignId,
   result,
   stale,
+  retryFailed = false,
 }: {
   campaignId: number
   result: UploadResult
   stale: boolean
+  /** Uma validação posterior falhou: este resultado é anterior e fica só para consulta. */
+  retryFailed?: boolean
 }) {
   const [downloading, setDownloading] = useState(false)
-  const { errors, warnings } = splitReasons(result.by_reason)
+  const { warnings } = splitReasons(result.by_reason)
+  const exclusions = groupExclusions(result.by_reason)
 
   const handleDownload = async () => {
     setDownloading(true)
     try {
-      downloadBlob(await downloadInvalidRecipients(campaignId), `campanha_${campaignId}_invalidos.csv`)
+      downloadBlob(await downloadInvalidRecipients(campaignId), `campanha_${campaignId}_excluidos.csv`)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Não foi possível baixar os inválidos.')
+      toast.error(error instanceof Error ? error.message : 'Não foi possível baixar as linhas excluídas.')
     } finally {
       setDownloading(false)
     }
@@ -139,7 +173,19 @@ export function ValidationReport({
         </p>
       </div>
 
-      {stale && (
+      {retryFailed && (
+        // O erro já é anunciado junto do botão; aqui só se explica, sem segundo alerta.
+        <Alert role="note">
+          <CircleAlert aria-hidden />
+          <AlertTitle>Validação anterior, só para consulta</AlertTitle>
+          <AlertDescription>
+            Uma nova validação não terminou com sucesso. Estes números são da validação anterior e não liberam
+            a revisão: valide de novo para continuar.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {stale && !retryFailed && (
         <Alert variant="destructive">
           <CircleAlert aria-hidden />
           <AlertTitle>Relatório desatualizado</AlertTitle>
@@ -149,10 +195,15 @@ export function ValidationReport({
         </Alert>
       )}
 
+      <p className="text-sm">
+        <span className="font-display text-lg tabular-nums">{formatCount(result.valid)}</span> de{' '}
+        {formatCount(result.total)} {result.total === 1 ? 'linha' : 'linhas'}{' '}
+        {result.valid === 1 ? 'está pronta' : 'estão prontas'} para envio.
+      </p>
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Linhas" value={result.total} />
-        <Stat label="Válidos" value={result.valid} />
-        <Stat label="Ignorados" value={result.skipped} />
+        <Stat label="Linhas no arquivo" value={result.total} />
+        <Stat label="Prontos para envio" value={result.valid} />
+        <Stat label="Não serão enviados" value={result.skipped} />
         <Stat label="Removidos da lista anterior" value={result.removed} />
       </dl>
       <p className="text-sm text-muted-foreground">
@@ -162,25 +213,28 @@ export function ValidationReport({
           : 'Nenhuma linha da validação anterior saiu da campanha.'}
       </p>
 
-      <div>
-        <h3 className="text-sm font-medium">Consentimento e supressão</h3>
-        <dl className="mt-2 grid grid-cols-2 gap-3">
-          <Stat label={reasonLabel('NO_OPT_IN')} value={result.by_reason.NO_OPT_IN ?? 0} />
-          <Stat label={reasonLabel('SUPPRESSED')} value={result.by_reason.SUPPRESSED ?? 0} />
-        </dl>
-        <p className="mt-2 text-xs text-muted-foreground">
-          "Sem opt-in" reúne negativa no arquivo, valor desconhecido, opt-out e falta de opt-in no
-          cadastro. Negativa no arquivo e supressão não alteram o consentimento do contato.
-        </p>
-      </div>
-
-      {errors.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">Motivos de exclusão</h3>
-          <ReasonBars reasons={errors} />
+      {(exclusions.file.length > 0 || exclusions.protection.length > 0) && (
+        <div className="space-y-3">
+          <h3 className="text-sm font-medium">Por que algumas linhas não serão enviadas</h3>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {exclusions.file.length > 0 && (
+              <ExclusionGroup
+                title="Problemas no arquivo ou no mapeamento"
+                description="Corrija o arquivo ou o mapeamento e valide de novo para incluir estas linhas."
+                reasons={exclusions.file}
+              />
+            )}
+            {exclusions.protection.length > 0 && (
+              <ExclusionGroup
+                title="Proteções de contato (não é erro do arquivo)"
+                description="Regras que valem para todas as campanhas e dependem do cadastro e de envios anteriores, inclusive de testes. Corrigir o arquivo não muda estas linhas."
+                reasons={exclusions.protection}
+              />
+            )}
+          </div>
           {hasMultipleReasons(result) && (
             <p className="text-xs text-muted-foreground">
-              Uma linha pode ter mais de um motivo, por isso a soma passa do total de ignorados.
+              Uma linha pode ter mais de um motivo, por isso a soma passa do total que não será enviado.
             </p>
           )}
         </div>
@@ -205,7 +259,7 @@ export function ValidationReport({
           <InvalidSample result={result} />
           <Button variant="outline" disabled={downloading} onClick={() => void handleDownload()}>
             {downloading ? <LoaderCircle className="animate-spin" aria-hidden /> : <Download aria-hidden />}
-            Baixar inválidos
+            Baixar linhas excluídas, com o motivo
           </Button>
         </>
       )}

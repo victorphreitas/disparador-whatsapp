@@ -1,0 +1,30 @@
+# Homologação local (na máquina do Victor): override do docker-compose.prod.yml. É a MESMA pilha de produção do
+# M7.1 (mesmas imagens, T11 fixa em false, Postgres privado, migração em etapa única), com três diferenças:
+#   1. o `web` ganha a entrada do ngrok (porta 8090 no contêiner, publicada SÓ em 127.0.0.1), que aceita apenas
+#      POST /webhooks/whatsapp (infra/homolog/Caddyfile.homolog). Painel e API ficam só em 127.0.0.1;
+#   2. o banco fica num diretório escolhido (PULSO_HOMOLOG_PGDATA_DIR), para morar no volume cifrado da
+#      homologação, e não no data-root do Docker (disco sem criptografia nesta máquina);
+#   3. projeto, redes e portas próprios: não conflita com o Postgres de desenvolvimento, de testes, nem com
+#      outros projetos.
+#
+# Uso: sempre por infra/homolog/homolog.sh (ou make homolog-*), que confere disco cifrado, portas e segredos antes.
+#   docker compose -f docker-compose.prod.yml -f infra/homolog/docker-compose.homolog.yml --env-file <compose.env>
+# Regras testadas em backend/tests/unit/test_homolog_packaging.py.
+services:
+  web:
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.homolog", "--adapter", "caddyfile"]
+    volumes:
+      - ./infra/homolog/Caddyfile.homolog:/etc/caddy/Caddyfile.homolog:ro
+    environment:
+      PULSO_INGRESS_MAX_BODY: ${PULSO_INGRESS_MAX_BODY:-11MB}
+    ports:
+      # Entrada do ngrok: o agente do ngrok no host encaminha para cá. Nunca publicar fora do loopback.
+      - "127.0.0.1:${PULSO_INGRESS_PORT:-28090}:8090"
+
+volumes:
+  pgdata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PULSO_HOMOLOG_PGDATA_DIR:?defina PULSO_HOMOLOG_PGDATA_DIR (diretório no volume cifrado)}

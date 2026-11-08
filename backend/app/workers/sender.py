@@ -25,8 +25,17 @@ campanha em andamento, e contar 'sending' ali faria duas linhas se bloquearem. P
 serializada, não pega marketing de um contato que já tem marketing em 'sending' noutra campanha: a linha fica
 na fila e passa pela porta depois que o resultado da outra for conhecido.
 
-MVP: um único processo worker. O token bucket e o contador de TEMPLATE_FATAL ficam em memória; dois
-processos não duplicam envios (SKIP LOCKED + porta), mas somam o ritmo.
+Ritmo (M1b/M1b.1, D21), no Postgres (workers/throughput.py), compartilhado por workers e processos:
+- campanha: vaga reservada antes da porta (regra de produto);
+- NÚMERO: vaga tomada DENTRO da porta, depois de todas as verificações e só se já estiver livre (autorização
+  just-in-time). Sem vaga, a porta não autoriza nada, o worker espera fora da transação e refaz a porta. Com
+  vaga, a cerca de providers/permits.py confere, logo antes do HTTP, que a autorização não atrasou além de
+  WA_RATE_MAX_START_LAG_MS; atrasou, nada sai (RATE_DEFERRED) e a linha volta à fila sem gastar tentativa.
+Campanhas simultâneas não somam ritmos acima do limite do número; retentativas e o fallback da 360dialog
+também consomem vaga. Vários processos não duplicam envios (SKIP LOCKED + porta).
+
+Contadores globais (M3, workers/status.py): erros de template seguidos por campanha e 130429 repetido por
+número ficam no Postgres, somando todos os workers e processos. Nenhum contador de decisão fica em memória.
 """
 
 import asyncio
@@ -64,6 +73,7 @@ from app.models.enums import (
 )
 from app.providers.base import WhatsAppProvider
 from app.providers.errors import ERROR_TABLE
+from app.providers.permits import CURRENT_PERMIT, SendPermit
 from app.providers.types import (
     ButtonParam,
     ErrorKind,
@@ -82,19 +92,34 @@ from app.services.campaign_recipients import (
 from app.services.campaign_state import campaign_is_cancelled, transition
 from app.services.campaigns import check_budget_for_send, check_templates_for_send
 from app.services.contacts import add_suppression, find_suppression
+from app.services.delivery_blocks import UNDELIVERABLE_CODE, block_delivery, is_delivery_blocked
 from app.services.messaging_limit import next_slot_at, used_last_24h
 from app.services.phone import mask_phone
+from app.services.send_snapshot import build_send_snapshot
+from app.services.suppression_candidates import has_pending_candidate
 from app.services.templates import header_parameter_name, render_preview
-from app.workers.rate import TokenBucket
-from app.workers.status import MESSAGING_LIMIT, add_alert, set_status
+from app.workers.status import (
+    MESSAGING_LIMIT,
+    add_alert,
+    bump_template_fatal,
+    clear_template_fatal,
+    record_rate_limit_hit,
+    set_status,
+)
+from app.workers.throughput import SharedRateLimiter, campaign_key
 from app.workers.window import is_open
 
 logger = get_logger(__name__)
+
+REAL_SEND_DISABLED_REASON = "envio real desabilitado (WA_REAL_SEND_ENABLED=false)"
 
 # Advisory lock da reivindicação: dois workers não leem o mesmo "available" ao mesmo tempo.
 CLAIM_LOCK_KEY = 8_000_801
 TEMPLATE_FATAL_PAUSE_AFTER = 3
 ALERT_ON_FIRST = {132015, 132016}  # template pausado/desativado pela Meta por qualidade
+RATE_LIMIT_CODE = 130429  # a Meta limitou o ritmo do número
+RATE_LIMIT_ALERT_HITS = 3  # 130429 nesta quantidade, numa janela, gera UM alerta (em todo o sistema)
+RATE_LIMIT_ALERT_WINDOW = timedelta(minutes=5)
 JITTER_MAX_SECONDS = 10.0
 _MEDIA = {HeaderType.IMAGE: "image", HeaderType.VIDEO: "video", HeaderType.DOCUMENT: "document"}
 
@@ -128,6 +153,18 @@ class _Prepared:
     # Lidos sob a trava da porta: a cópia em Claimed pode ser de uma reserva antiga.
     attempts: int
     deferred_count: int
+    # Snapshot DESTA tentativa (D13): vai para a mensagem aceita, nunca o de outra tentativa.
+    snapshot: dict[str, Any]
+    # time.monotonic() logo antes do UPDATE que tomou a vaga do número: a cerca conta a partir daqui.
+    slot_requested_at: float
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """A porta passou, mas a vaga do número ainda não está livre: nada foi autorizado."""
+
+    seconds: float
+    requested_at: float = 0.0  # time.monotonic() logo antes do UPDATE que não conseguiu a vaga
 
 
 # Desfecho da porta quando a linha não deve ser enviada: ação executada depois que a transação fecha.
@@ -173,6 +210,7 @@ class Sender:
         clock: Callable[[], datetime] = _utcnow,
         jitter: Callable[[], float] = lambda: random.uniform(0, JITTER_MAX_SECONDS),
         stop: asyncio.Event | None = None,
+        limiter: SharedRateLimiter | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._provider = provider
@@ -180,10 +218,18 @@ class Sender:
         self._clock = clock
         self._jitter = jitter
         self._stop = stop or asyncio.Event()
-        self._buckets: dict[int, TokenBucket] = {}
-        self._template_fatal: dict[int, int] = {}
+        self._limiter = limiter or SharedRateLimiter(sessionmaker, stop=self._stop)
         self._limit_blocked = False
         self._post_started = False  # o POST da linha corrente já começou?
+        self._real_send_blocked_logged = False
+
+    def _real_send_open(self) -> bool:
+        """T11: lido na hora (nunca guardado). Registra no log só a mudança de estado, não cada ciclo."""
+        allowed = self._settings.real_send_allowed
+        if not allowed and not self._real_send_blocked_logged:
+            logger.warning("real_send_disabled", provider=self._provider.name)
+        self._real_send_blocked_logged = not allowed
+        return allowed
 
     # ---------------- ciclo ----------------
 
@@ -191,12 +237,19 @@ class Sender:
         """Um ciclo: reivindica um lote e processa linha a linha. Devolve quantas linhas foram processadas."""
         if self._stop.is_set():
             return 0
+        if not self._real_send_open():
+            # T11: com a trava fechada nada é reivindicado. A fila fica intacta (sem tentativa, sem 'sending')
+            # e o worker só volta a olhar no próximo intervalo de polling: não gira a fila à toa.
+            return 0
         claimed = await self.claim()
         processed = 0
         try:
             for row in claimed:
                 if self._stop.is_set():
                     await self._release_many(claimed[processed:], reason="encerramento")
+                    break
+                if not self._real_send_open():
+                    await self._release_many(claimed[processed:], reason=REAL_SEND_DISABLED_REASON)
                     break
                 self._post_started = False
                 await self._process(row)
@@ -295,16 +348,36 @@ class Sender:
     # ---------------- uma linha ----------------
 
     async def _process(self, row: Claimed) -> None:
-        # O ritmo vem antes da porta: depois da espera do bucket, tudo é conferido de novo e o POST sai já.
-        await self._bucket(row.campaign_id, row.rate).acquire()
-        if self._stop.is_set():
+        # O ritmo vem antes da porta: depois da espera da vaga, tudo é conferido de novo e o POST sai já.
+        # Nada fica autorizado (locked_at) durante a espera: uma queda aqui devolve a linha à fila.
+        if not await self._pace(row) or self._stop.is_set():
             await self._release_many([row], reason="encerramento")
             return
-        prepared = await self._prepare(row)
+        while True:
+            prepared = await self._prepare(row)
+            if not isinstance(prepared, _Wait):
+                break
+            # Espera a vaga do número FORA da transação e refaz a porta inteira (pausa, janela, supressão...).
+            if not await self._limiter.wait(prepared.seconds) or self._stop.is_set():
+                await self._release_many([row], reason="encerramento")
+                return
         if prepared is None:
             return
         started = time.monotonic()
         self._post_started = True
+        settings = self._settings
+        permit = SendPermit(
+            max_lag_seconds=settings.wa_rate_max_start_lag_ms / 1000,
+            acquire=partial(
+                self._limiter.authorize,
+                settings.sender_number_key,
+                settings.number_slot_interval,
+                settings.number_rate_per_second,
+                settings.wa_rate_max_start_lag_ms / 1000,
+            ),
+            granted_at=prepared.slot_requested_at,
+        )
+        token = CURRENT_PERMIT.set(permit)
         try:
             result = await self._provider.send_template(prepared.request)
         except Exception as exc:  # bug no provedor: pode ter saído → tratar como desconhecido, nunca reenviar
@@ -319,6 +392,8 @@ class Sender:
                     kind=ErrorKind.OUTCOME_UNKNOWN,
                 ),
             )
+        finally:
+            CURRENT_PERMIT.reset(token)
         latency_ms = int((time.monotonic() - started) * 1000)
         outcome = await self._record(row, prepared, result)
         code = result.error.code if result.error else None
@@ -335,25 +410,31 @@ class Sender:
     def _fallback_endpoint(self) -> SendEndpoint:
         return SendEndpoint.MOCK if self._provider.name == "mock" else SendEndpoint.MESSAGES
 
-    def _bucket(self, campaign_id: int, rate: float) -> TokenBucket:
-        bucket = self._buckets.get(campaign_id)
-        if bucket is None:
-            bucket = self._buckets[campaign_id] = TokenBucket(rate)
-        bucket.rate = rate
-        return bucket
+    async def _pace(self, row: Claimed) -> bool:
+        """Vaga da campanha (a do número é tomada na porta). False = o worker foi parado durante a espera."""
+        return await self._limiter.acquire(campaign_key(row.campaign_id), row.rate)
 
-    async def _prepare(self, row: Claimed) -> _Prepared | None:
-        """Porta final antes do POST. None = a linha não sai agora (já resolvida ou devolvida à fila)."""
+    async def _prepare(self, row: Claimed) -> _Prepared | _Wait | None:
+        """Porta final antes do POST. None = a linha não sai agora (já resolvida ou devolvida à fila);
+        _Wait = tudo certo, mas a vaga do número ainda não está livre (nada autorizado)."""
         now = self._clock()
+        started = time.monotonic()
         async with self._sessionmaker() as session, session.begin():
             verdict = await self._gate(session, row, now)
+        if isinstance(verdict, _Wait):
+            # Acorda adiantado o quanto a porta levou até o UPDATE da vaga: a próxima tentativa chega à vaga
+            # perto do instante em que ela fica livre. Só afeta a vazão; o limite é a condição atômica do
+            # banco.
+            return _Wait(max(verdict.seconds - (verdict.requested_at - started), 0.0))
         if isinstance(verdict, _Prepared):
             return verdict
         if verdict is not None:
             await verdict()  # fora da transação da porta (que segura os locks da linha e da campanha)
         return None
 
-    async def _gate(self, session: AsyncSession, row: Claimed, now: datetime) -> _Prepared | _Skip | None:
+    async def _gate(
+        self, session: AsyncSession, row: Claimed, now: datetime
+    ) -> _Prepared | _Wait | _Skip | None:
         settings = self._settings
         # FOR SHARE: um UPDATE concorrente em campaigns (pausa/cancelamento pela API) espera esta transação
         # curta terminar, ou já terminou e o novo status é visto aqui.
@@ -382,6 +463,10 @@ class Sender:
                 status_code=409,
             )
             return partial(self._release_and_pause, row, mismatch)
+        if not settings.real_send_allowed:
+            # T11, conferido de novo na porta (que é refeita depois de cada espera de vaga): antes da vaga do
+            # número e do locked_at. A linha volta à fila sem gastar tentativa.
+            return partial(self._release_many, [row], reason=REAL_SEND_DISABLED_REASON)
         contact = (
             await session.get(Contact, recipient.contact_id, with_for_update={"read": True})
             if recipient.contact_id
@@ -400,6 +485,25 @@ class Sender:
             return partial(refuse, RecipientStatus.SUPPRESSED, title="Número na lista de supressão")
         if contact.opt_in_status is not OptInStatus.OPTED_IN:
             return partial(refuse, RecipientStatus.SUPPRESSED, title="Contato sem opt-in no momento do envio")
+        if is_delivery_blocked(contact, now):
+            # 131026 recente: o número não recebe agora. Não é supressão: a linha é pulada, sem POST.
+            assert contact.delivery_blocked_until is not None
+            until = contact.delivery_blocked_until.astimezone(settings.tz).strftime("%d/%m/%Y")
+            return partial(
+                refuse,
+                RecipientStatus.SKIPPED,
+                code=contact.delivery_block_code,
+                title=(
+                    f"Número sem entrega recente (erro {contact.delivery_block_code}): bloqueado até {until}"
+                ),
+            )
+        if template.category is TemplateCategory.MARKETING and await has_pending_candidate(
+            session, contact.id
+        ):
+            # D17: opt-out encontrado no histórico bloqueia marketing até a conciliação por um analista.
+            return partial(
+                refuse, RecipientStatus.SUPPRESSED, title="Opt-out do histórico aguardando conciliação"
+            )
         try:
             check_templates_for_send(campaign, {template.id: template})
         except AppError as exc:
@@ -430,13 +534,26 @@ class Sender:
                 title="Requisição de envio inválida",
                 detail=str(exc)[:1000],
             )
+        # Último passo da porta: a vaga do número, só se já estiver livre (o lock da linha vai até o commit).
+        take = await self._limiter.try_take(
+            session,
+            settings.sender_number_key,
+            settings.number_slot_interval,
+            settings.number_rate_per_second,
+        )
+        if not take.taken:
+            return _Wait(take.wait_seconds, take.requested_at)
+        snapshot = build_send_snapshot(recipient, campaign, template, request, now)
+        recipient.send_snapshot = snapshot
         recipient.locked_at = now  # autoriza o POST: precisa estar no banco antes de o HTTP começar
         return _Prepared(
+            slot_requested_at=take.requested_at,
             request=request,
             phone=contact.phone_e164,
             template_name=template.name,
             attempts=recipient.attempts,
             deferred_count=recipient.deferred_count,
+            snapshot=snapshot,
         )
 
     async def _release_and_pause(self, row: Claimed, exc: AppError) -> None:
@@ -478,7 +595,6 @@ class Sender:
         error = result.error
         if result.outcome is SendOutcome.ACCEPTED:
             await self._mark_sent(row, prepared, result)
-            self._template_fatal.pop(row.campaign_id, None)
             return "sent"
         if result.outcome is SendOutcome.UNKNOWN or (error and error.kind is ErrorKind.OUTCOME_UNKNOWN):
             await self._finish(row, RecipientStatus.UNKNOWN, error=error, endpoint=result)
@@ -486,17 +602,30 @@ class Sender:
 
         kind = error.kind if error else ErrorKind.UNKNOWN
         code = error.code if error else None
+        if kind is ErrorKind.RATE_DEFERRED:
+            # O provedor prova que nenhum POST saiu (a cerca de ritmo estourou): volta à fila, sem tentativa.
+            await self._release_many([row], reason="vaga de ritmo expirada antes do POST", error=error)
+            return "rate_deferred"
+        if kind is ErrorKind.SEND_DISABLED:
+            # T11: a última verificação, no provedor, barrou o POST. Nada saiu: volta à fila, sem tentativa,
+            # sem supressão e sem 'unknown'. O próximo ciclo nem reivindica (run_once).
+            await self._release_many([row], reason=REAL_SEND_DISABLED_REASON, error=error)
+            return "send_disabled"
         settings = self._settings
         now = self._clock()
         if kind is ErrorKind.RETRYABLE:
             if prepared.attempts >= settings.max_send_attempts:
                 await self._finish(row, RecipientStatus.FAILED, error=error, endpoint=result)
-                return "failed_max_attempts"
-            next_at = now + retry_delay(settings, prepared.attempts, code, self._jitter())
-            await self._finish(
-                row, RecipientStatus.QUEUED, error=error, endpoint=result, next_attempt_at=next_at
-            )
-            return "retry"
+                label = "failed_max_attempts"
+            else:
+                next_at = now + retry_delay(settings, prepared.attempts, code, self._jitter())
+                await self._finish(
+                    row, RecipientStatus.QUEUED, error=error, endpoint=result, next_attempt_at=next_at
+                )
+                label = "retry"
+            if code == RATE_LIMIT_CODE:  # depois de gravar o resultado: monitorar nunca muda o envio
+                await self._record_rate_limit_hit(row.campaign_id)
+            return label
         if kind is ErrorKind.DEFER_24H:
             if prepared.deferred_count == 0:
                 next_at = now + timedelta(hours=settings.defer_131049_hours)
@@ -514,16 +643,18 @@ class Sender:
         if kind is ErrorKind.SUPPRESS_CONTACT:
             await self._finish(row, RecipientStatus.FAILED, error=error, endpoint=result, suppress=True)
             return "failed_suppressed"
+        if kind is ErrorKind.BLOCK_DELIVERY:
+            # 131026: falha técnica, não retirada de consentimento. Bloqueio temporário, sem supressão.
+            await self._finish(row, RecipientStatus.FAILED, error=error, endpoint=result, block=True)
+            return "failed_delivery_blocked"
         if kind is ErrorKind.TEMPLATE_FATAL:
             await self._finish(row, RecipientStatus.FAILED, error=error, endpoint=result)
-            count = self._template_fatal.get(row.campaign_id, 0) + 1
-            self._template_fatal[row.campaign_id] = count
+            count = await self._bump_template_fatal(row.campaign_id, now)
             if code in ALERT_ON_FIRST:
                 await self._alert(
                     row.campaign_id, f"Template {prepared.template_name}: {_describe(error)}", code
                 )
             if count >= TEMPLATE_FATAL_PAUSE_AFTER:
-                self._template_fatal.pop(row.campaign_id, None)
                 await self._pause(
                     row.campaign_id,
                     f"{count} erros de template seguidos ({_describe(error)}). Revise o template e retome.",
@@ -568,6 +699,8 @@ class Sender:
                 contact.wa_id = result.wa_id
             if template.category is TemplateCategory.MARKETING:
                 contact.last_marketing_sent_at = now
+            # Envio aceito encerra a sequência de erros de template da campanha, em todos os workers.
+            await clear_template_fatal(session, row.campaign_id)
 
             conversation_id = await self._conversation_id(session, contact.id, now)
             session.add(
@@ -581,6 +714,7 @@ class Sender:
                     type=MessageType.TEMPLATE,
                     body=render_preview(template, recipient.params, recipient.header_media_url)["body"],
                     payload=prepared.request.model_dump(mode="json"),
+                    send_snapshot=prepared.snapshot,
                     # Aceita pela API; sent/delivered/read chegam pelos webhooks (B10) e só avançam (regra 6).
                     status=MessageStatus.PENDING,
                     status_updated_at=now,
@@ -615,6 +749,7 @@ class Sender:
         next_attempt_at: datetime | None = None,
         defer: bool = False,
         suppress: bool = False,
+        block: bool = False,
         validation_issue: dict[str, str] | None = None,
         before_post: bool = False,
     ) -> None:
@@ -654,14 +789,23 @@ class Sender:
                 recipient.deferred_count += 1
             if status is RecipientStatus.FAILED:
                 recipient.failed_at = self._clock()
+            if block and recipient.contact_id is not None:
+                contact = await session.get(Contact, recipient.contact_id, with_for_update=True)
+                if contact is not None:
+                    await block_delivery(
+                        session,
+                        contact,
+                        code=error.code if error is not None and error.code else UNDELIVERABLE_CODE,
+                        at=self._clock(),
+                        days=self._settings.undeliverable_block_days,
+                        origin="send_response",
+                        recipient_id=recipient.id,
+                    )
             if suppress and recipient.contact_id is not None:
                 contact = await session.get(Contact, recipient.contact_id)
                 if contact is not None:
-                    reason = (
-                        SuppressionReason.MARKETING_OPT_OUT
-                        if error is not None and error.code == 131050
-                        else SuppressionReason.UNDELIVERABLE
-                    )
+                    # SUPPRESS_CONTACT é só o 131050 (o usuário parou o marketing desta empresa).
+                    reason = SuppressionReason.MARKETING_OPT_OUT
                     await add_suppression(
                         session,
                         contact.phone_e164,
@@ -725,6 +869,7 @@ class Sender:
                     data={"reason_code": reason_code} if reason_code else None,
                 )
             await add_alert(session, at=self._clock(), message=reason, campaign_id=campaign_id, code=code)
+            await clear_template_fatal(session, campaign_id)  # retomada começa uma sequência nova
         logger.warning(
             "campaign_paused_by_worker",
             campaign_id=campaign_id,
@@ -732,6 +877,44 @@ class Sender:
             code=code,
             reason_code=reason_code,
         )
+
+    async def _bump_template_fatal(self, campaign_id: int, now: datetime) -> int:
+        """Sequência global de erros de template da campanha. Falhou o contador: 0 (não pausa por ele)."""
+        try:
+            async with self._sessionmaker() as session, session.begin():
+                return await bump_template_fatal(session, campaign_id, now)
+        except Exception as exc:
+            logger.warning("template_fatal_count_failed", campaign_id=campaign_id, error=type(exc).__name__)
+            return 0
+
+    async def _record_rate_limit_hit(self, campaign_id: int) -> None:
+        try:
+            await self._count_rate_limit_hit(campaign_id)
+        except Exception as exc:  # o resultado do envio já foi gravado; só o alerta se perde
+            logger.warning("rate_limit_count_failed", campaign_id=campaign_id, error=type(exc).__name__)
+
+    async def _count_rate_limit_hit(self, campaign_id: int) -> None:
+        settings = self._settings
+        async with self._sessionmaker() as session, session.begin():
+            hits = await record_rate_limit_hit(
+                session,
+                settings.sender_number_key,
+                self._clock(),
+                window=RATE_LIMIT_ALERT_WINDOW,
+                threshold=RATE_LIMIT_ALERT_HITS,
+            )
+            if hits is not None:
+                minutes = int(RATE_LIMIT_ALERT_WINDOW.total_seconds() // 60)
+                message = (
+                    f"O provedor limitou o ritmo do número (130429) {hits} vezes em {minutes} minutos. "
+                    f"Ritmo efetivo configurado: {settings.number_rate_per_second:g} msg/s. "
+                    "Reduza WA_NUMBER_RATE_LIMIT se continuar."
+                )
+                await add_alert(
+                    session, at=self._clock(), message=message, campaign_id=campaign_id, code=RATE_LIMIT_CODE
+                )
+        if hits is not None:
+            logger.warning("rate_limit_repeated", hits=hits, number_key=settings.sender_number_key)
 
     async def _alert(self, campaign_id: int, message: str, code: int | None) -> None:
         async with self._sessionmaker() as session, session.begin():

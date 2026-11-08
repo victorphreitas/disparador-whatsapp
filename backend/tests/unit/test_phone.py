@@ -9,20 +9,20 @@ from app.services.phone import (
     normalize_phone,
 )
 
-CANONICAL = "5521997436706"
+CANONICAL = "5521987654101"
 
 
 @pytest.mark.parametrize(
     "raw",
     [
-        "(21) 99743-6706",
-        "21997436706",
-        "+55 21 99743-6706",
-        "5521997436706",
-        "+5521997436706",
-        "021 99743-6706",  # prefixo de longa distância
-        " 21 99743.6706 ",
-        "0 41 21 99743-6706",  # com código de operadora
+        "(21) 98765-4101",
+        "21987654101",
+        "+55 21 98765-4101",
+        "5521987654101",
+        "+5521987654101",
+        "021 98765-4101",  # prefixo de longa distância
+        " 21 98765.4101 ",
+        "0 41 21 98765-4101",  # com código de operadora
     ],
 )
 def test_formats_of_the_same_mobile(raw: str) -> None:
@@ -31,7 +31,7 @@ def test_formats_of_the_same_mobile(raw: str) -> None:
     assert result.warnings == []
 
 
-@pytest.mark.parametrize("raw", ["552197436706", "2197436706", "(21) 9743-6706"])
+@pytest.mark.parametrize("raw", ["552187654101", "2187654101", "(21) 8765-4101"])
 def test_mobile_without_ninth_digit_gets_it_added(raw: str) -> None:
     result = normalize_phone(raw)
     assert result.digits == CANONICAL
@@ -45,7 +45,7 @@ def test_ten_digit_landline_is_kept_with_warning_not_error() -> None:
 
 
 def test_ddd_55_is_not_confused_with_country_code() -> None:
-    assert normalize_phone("55 99743-6706").digits == "5555997436706"
+    assert normalize_phone("55 98765-4101").digits == "5555987654101"
 
 
 @pytest.mark.parametrize(
@@ -54,14 +54,14 @@ def test_ddd_55_is_not_confused_with_country_code() -> None:
         ("", "telefone vazio"),
         ("   ", "telefone vazio"),
         (None, "telefone vazio"),
-        ("99743-6706", "falta DDD"),
-        ("9743-6706", "falta DDD"),
+        ("98765-4101", "falta DDD"),
+        ("8765-4101", "falta DDD"),
         ("21 9974-ABCD", "telefone inválido"),  # o phonenumbers converteria letras em dígitos
         ("abc", "telefone inválido"),
-        ("21997436706 ramal 2", "telefone inválido"),
-        ("(20) 99743-6706", "telefone inválido"),  # DDD inexistente
+        ("21987654101 ramal 2", "telefone inválido"),
+        ("(20) 98765-4101", "telefone inválido"),  # DDD inexistente
         ("123", "telefone inválido"),
-        ("21#997436706", "telefone inválido"),
+        ("21#987654101", "telefone inválido"),
     ],
 )
 def test_invalid_phones(raw: str | None, message: str) -> None:
@@ -74,13 +74,13 @@ def test_international_number_with_plus() -> None:
 
 
 def test_br_variants() -> None:
-    assert br_variants("5521997436706") == {"5521997436706", "552197436706"}
-    assert br_variants("552197436706") == {"5521997436706", "552197436706"}
+    assert br_variants("5521987654101") == {"5521987654101", "552187654101"}
+    assert br_variants("552187654101") == {"5521987654101", "552187654101"}
     assert br_variants("552125551234") == {"552125551234"}  # fixo: sem variante
     assert br_variants("16502530000") == {"16502530000"}
 
 
 def test_canonical_br() -> None:
-    assert canonical_br("552197436706") == CANONICAL
+    assert canonical_br("552187654101") == CANONICAL
     assert canonical_br(CANONICAL) == CANONICAL
     assert canonical_br("552125551234") == "552125551234"

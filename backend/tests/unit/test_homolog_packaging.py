@@ -1,0 +1,142 @@
+"""Homologação local: override do compose, entrada do ngrok, modelos de config e script de operação.
+
+Só leitura de arquivos: sem Docker, rede ou banco. A validação real (pilha descartável, eventos sintéticos
+pela entrada do ngrok) é `make homolog-check` (infra/homolog/check_synthetic.py).
+"""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from dotenv import dotenv_values
+
+ROOT = Path(__file__).resolve().parents[3]
+HOMOLOG = ROOT / "infra" / "homolog"
+OVERRIDE = HOMOLOG / "docker-compose.homolog.yml"
+SYNTHETIC = HOMOLOG / "synthetic.override.yml"
+COMPOSE_ENV = HOMOLOG / "compose.env.example"
+APP_ENV = HOMOLOG / "app.env.example"
+SCRIPT = HOMOLOG / "homolog.sh"
+COMPOSE_READ_EXAMPLES = (
+    ROOT / "backend" / ".env.production.example",
+    ROOT / "infra" / "prod" / "compose.env.example",
+    COMPOSE_ENV,
+    APP_ENV,
+)
+
+
+@pytest.fixture(scope="module")
+def override() -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load(OVERRIDE.read_text())
+    return data
+
+
+def test_override_only_adds_the_loopback_ingress(override: dict[str, Any]) -> None:
+    assert set(override["services"]) == {"web"}  # T11, redes, papéis e limites vêm intactos da produção
+    web = override["services"]["web"]
+    assert web["ports"] == ["127.0.0.1:${PULSO_INGRESS_PORT:-28090}:8090"]
+    assert (
+        "environment" not in override["services"]["web"] or "WA_REAL_SEND_ENABLED" not in web["environment"]
+    )
+    assert web["command"][-3:] == ["/etc/caddy/Caddyfile.homolog", "--adapter", "caddyfile"]
+
+
+def test_database_lives_in_the_chosen_directory(override: dict[str, Any]) -> None:
+    pgdata = override["volumes"]["pgdata"]
+    assert pgdata["driver_opts"] == {
+        "type": "none",
+        "o": "bind",
+        "device": "${PULSO_HOMOLOG_PGDATA_DIR:?defina PULSO_HOMOLOG_PGDATA_DIR "
+        "(diretório no volume cifrado)}",
+    }
+
+
+def test_ingress_accepts_only_the_webhook() -> None:
+    text = (HOMOLOG / "Caddyfile.homolog").read_text()
+    assert text.startswith("# ") and "import /etc/caddy/Caddyfile" in text
+    block = text.split("http://:8090 {", 1)[1]
+    assert "method POST" in block and "path /webhooks/whatsapp" in block
+    assert block.count("reverse_proxy") == 1 and "respond 404" in block
+    policy: dict[str, Any] = yaml.safe_load((HOMOLOG / "ngrok-policy.yml").read_text())
+    rule = policy["on_http_request"][0]
+    assert rule["expressions"] == ["!(req.method == 'POST' && req.url.path == '/webhooks/whatsapp')"]
+    assert rule["actions"][0]["config"]["status_code"] == 404
+
+
+def test_synthetic_override_blackholes_every_provider_host() -> None:
+    data: dict[str, Any] = yaml.safe_load(SYNTHETIC.read_text())
+    for name in ("api", "worker", "migrate", "tools"):
+        hosts = dict(item.rsplit(":", 1) for item in data["services"][name]["extra_hosts"])
+        assert hosts["waba-v2.360dialog.io"] == "0.0.0.0", name
+        assert hosts["graph.facebook.com"] == "0.0.0.0", name
+    assert (
+        "synthetic.override.yml" in SCRIPT.read_text().split('PULSO_HOMOLOG_SYNTHETIC:-}" == "1"', 1)[1][:200]
+    )
+
+
+def test_homolog_compose_env_is_loopback_only_and_without_secrets() -> None:
+    values = dotenv_values(COMPOSE_ENV)
+    assert values["PULSO_BIND_ADDR"] == "127.0.0.1"
+    assert values["PULSO_TLS"] == "internal"
+    assert values["PULSO_PROJECT"] == "pulso-homolog"
+    for key in (
+        "POSTGRES_PASSWORD",
+        "PULSO_OWNER_PASSWORD",
+        "PULSO_APP_PASSWORD",
+        "PULSO_IMAGE_TAG",
+        "PULSO_NGROK_URL",
+    ):
+        assert values[key] in ("", None), key
+    # Redes diferentes das padrões de produção (172.30.10/20): convivem na mesma máquina.
+    assert values["PULSO_EDGE_SUBNET"] != "172.30.10.0/24"
+    assert values["PULSO_BACKEND_SUBNET"] != "172.30.20.0/24"
+
+
+def test_homolog_compose_env_documents_every_variable() -> None:
+    referenced: set[str] = set()
+    for path in (ROOT / "docker-compose.prod.yml", OVERRIDE):
+        referenced |= set(re.findall(r"\$\{([A-Z0-9_]+)", path.read_text()))
+    assert referenced <= set(dotenv_values(COMPOSE_ENV)), referenced - set(dotenv_values(COMPOSE_ENV))
+
+
+def test_homolog_app_env_keeps_every_lock_closed() -> None:
+    values = dotenv_values(APP_ENV)
+    assert values["WA_PROVIDER"] == "mock"
+    assert values["WA_REAL_SEND_ENABLED"] == "false"
+    assert values["D360_DIRECT_WEBHOOK_CONFIRMED"] == "false"
+    assert values["D360_API_KEY"] == ""
+    assert values["WA_BUSINESS_PHONE"] == ""  # o número real nunca fica em arquivo versionado
+    assert values["MOCK_EMIT_WEBHOOKS"] == "false"
+    assert values["EVENT_PROCESSOR_ENABLED"] == "false"
+    assert "DATABASE_URL" not in values
+
+
+@pytest.mark.parametrize("path", COMPOSE_READ_EXAMPLES, ids=lambda p: p.name)
+def test_empty_values_never_carry_an_inline_comment(path: Path) -> None:
+    """O env_file do Compose lê `KEY=   # texto` como o valor "# texto" (senha, segredo HMAC, códigos)."""
+    offending = [line for line in path.read_text().splitlines() if re.match(r"^[A-Z0-9_]+=\s+#", line)]
+    assert offending == []
+
+
+def test_operation_script_guards() -> None:
+    text = SCRIPT.read_text()
+    # Gate de criptografia: nunca pulado, nem com PULSO_HOMOLOG_SKIP_PREFLIGHT.
+    skip = text.split('if [[ "${PULSO_HOMOLOG_SKIP_PREFLIGHT:-}" == "1" ]]; then', 1)[1].split("fi", 1)[0]
+    assert "encryption_gate" in skip
+    # Sem criptografia, só com mock ou na validação sintética.
+    gate = text.split("encryption_gate() {", 1)[1].split("\n}\n", 1)[0]
+    assert (
+        'PULSO_HOMOLOG_ALLOW_UNENCRYPTED:-}" == "1" && ("$provider" == "mock" || "$synthetic" == "1")' in gate
+    )
+    assert "up -d --no-build --wait" in text and " down --timeout 60" in text
+    assert " down -v" not in text and "--volumes" not in text
+    # A T11 só abre no contêiner descartável do envio único, nunca no up.
+    assert text.count("-e WA_REAL_SEND_ENABLED=true") == 1  # o resto são mensagens ao operador
+    assert "run --rm --no-deps -e WA_REAL_SEND_ENABLED=true worker python -m scripts.single_send send" in text
+    # O restore nunca escreve dados restaurados em disco: Postgres descartável sem rede e em tmpfs.
+    assert "--network none" in text and "type=tmpfs,destination=/var/lib/postgresql/data" in text
+    # Backup só sai cifrado e conferido.
+    assert "pg_dump -U pulso_admin" in text and "| encrypt_to" in text and "sha256sum -c" in text
+    assert "source " not in text  # config nunca é executada

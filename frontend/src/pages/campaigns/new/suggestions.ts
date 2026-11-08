@@ -4,7 +4,8 @@ import { foldHeader } from '@/lib/csv'
 export type VariableKeyFormat = 'POSITIONAL' | 'NAMED'
 
 export interface TemplateButtons {
-  buttons: readonly { index: number; text: string }[]
+  /** `type` como vem da API (QUICK_REPLY, URL, PHONE_NUMBER). Ausente vale como resposta rápida. */
+  buttons: readonly { index: number; text: string; type?: string }[]
 }
 
 export interface ButtonSlot {
@@ -12,8 +13,27 @@ export interface ButtonSlot {
   texts: string[]
   /** null = os textos deste índice pedem desfechos diferentes: fica na heurística do webhook. */
   outcome: OutcomeType | null
-  /** Algum texto deste índice é pedido de descadastramento. */
+  /** Algum botão de resposta rápida deste índice pede descadastramento. Link e ligação não respondem. */
   optOut: boolean
+  /** Algum template tem resposta rápida neste índice: só ela volta pelo webhook e pode ser classificada. */
+  replyable: boolean
+  /** Tipos de ação externa neste índice (URL, PHONE_NUMBER): o clique não gera resposta. */
+  external: string[]
+}
+
+const EXTERNAL_ACTIONS: Record<string, { badge: string; action: string }> = {
+  URL: { badge: 'Link', action: 'abre o link aprovado no template' },
+  PHONE_NUMBER: { badge: 'Ligação', action: 'inicia uma ligação para o número aprovado no template' },
+}
+
+/** Como explicar uma ação externa; tipo desconhecido não promete nada. */
+export function externalAction(type: string) {
+  return EXTERNAL_ACTIONS[type] ?? { badge: 'Ação externa', action: 'executa uma ação fora da conversa' }
+}
+
+/** Só a resposta rápida recebe payload no envio e volta como resposta (workers/sender.py). */
+export function isQuickReply(type: string | undefined): boolean {
+  return type === undefined || type.toUpperCase() === 'QUICK_REPLY'
 }
 
 const TEMPLATE_ALIASES = ['template', 'modelo']
@@ -75,9 +95,13 @@ export function suggestOutcome(text: string): OutcomeType {
  */
 export function buildButtonSlots(templates: readonly TemplateButtons[]): ButtonSlot[] {
   const textsByIndex = new Map<number, Set<string>>()
+  const replyTexts = new Map<number, Set<string>>()
+  const externalByIndex = new Map<number, Set<string>>()
   for (const template of templates) {
-    for (const { index, text } of template.buttons) {
+    for (const { index, text, type } of template.buttons) {
       textsByIndex.set(index, (textsByIndex.get(index) ?? new Set()).add(text))
+      if (isQuickReply(type)) replyTexts.set(index, (replyTexts.get(index) ?? new Set()).add(text))
+      else externalByIndex.set(index, (externalByIndex.get(index) ?? new Set()).add((type ?? '').toUpperCase()))
     }
   }
   return [...textsByIndex.entries()]
@@ -88,8 +112,11 @@ export function buildButtonSlots(templates: readonly TemplateButtons[]): ButtonS
       return {
         index,
         texts,
+        // Texto e sugestão seguem iguais: são a assinatura dos botões e o button_outcomes já enviados.
         outcome: outcomes.size === 1 ? [...outcomes][0] : null,
-        optOut: texts.some(isOptOutButton),
+        optOut: [...(replyTexts.get(index) ?? [])].some(isOptOutButton),
+        replyable: replyTexts.has(index),
+        external: [...(externalByIndex.get(index) ?? [])],
       }
     })
 }

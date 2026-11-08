@@ -1,0 +1,11 @@
+# Política de tráfego do ngrok para a homologação (segunda barreira; a primeira é o Caddy da entrada 8090).
+# Uso: infra/homolog/homolog.sh ngrok  (passa --traffic-policy-file com este arquivo).
+# Só POST /webhooks/whatsapp chega à máquina; qualquer outro método ou caminho recebe 404 na borda do ngrok.
+on_http_request:
+  - expressions:
+      - "!(req.method == 'POST' && req.url.path == '/webhooks/whatsapp')"
+    actions:
+      - type: custom-response
+        config:
+          status_code: 404
+          content: "not found"

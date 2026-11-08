@@ -4,8 +4,9 @@ import type { Campaign, CampaignCreateBody, CampaignPatchBody, OutcomeType } fro
 
 import type { CampaignDetails, ServerCampaign } from './wizardReducer'
 
-// Limites de RatePerSecond e BudgetUsd no backend.
-const MAX_RATE = 80
+// Limites de RatePerSecond e BudgetUsd no backend. Ritmo: o teto de coexistência do número (20 msg/s, D21);
+// o backend recusa acima disso com 422. Valores menores continuam valendo.
+const MAX_RATE = 20
 const RATE_FORMAT = /^\d{1,2}([.,]\d{1,2})?$/
 const BUDGET_FORMAT = /^\d{1,10}([.,]\d{1,2})?$/
 
@@ -25,7 +26,7 @@ export const campaignDetailsSchema = z
       .refine((value) => value.trim().length > 0, 'Informe o nome da campanha.')
       .refine((value) => value.trim().length <= 200, 'Use no máximo 200 caracteres.'),
     description: z.string(),
-    ratePerSecond: z.string().refine(isRate, 'Use um número maior que 0 e até 80.'),
+    ratePerSecond: z.string().refine(isRate, 'Use um número maior que 0 e até 20.'),
     windowStart: z.string(),
     windowEnd: z.string(),
     budgetCapUsd: z

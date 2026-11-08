@@ -61,7 +61,7 @@ function digitsOf(phone: string): string {
   return phone.replace(/\D/g, '')
 }
 
-/** 5521997436706 → 5521*****6706 */
+/** 5521987654101 → 5521*****4101 */
 export function maskPhone(phone: Maybe<string>): string {
   if (!phone) return EMPTY
   const digits = digitsOf(phone)
@@ -69,7 +69,7 @@ export function maskPhone(phone: Maybe<string>): string {
   return digits.slice(0, 4) + '*'.repeat(digits.length - 8) + digits.slice(-4)
 }
 
-/** 5521997436706 → (21) 99743-6706. Número que não é BR volta só com os dígitos. */
+/** 5521987654101 → (21) 98765-4101. Número que não é BR volta só com os dígitos. */
 export function formatPhone(phone: Maybe<string>): string {
   if (!phone) return EMPTY
   const digits = digitsOf(phone)

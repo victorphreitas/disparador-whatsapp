@@ -25,14 +25,19 @@ function json(status: number, body: unknown) {
 interface ApiStub {
   me?: () => Response
   token?: () => Response
+  health?: unknown
 }
 
-function stubApi({ me = () => json(200, ADMIN), token = () => json(200, tokenBody) }: ApiStub = {}) {
+function stubApi({
+  me = () => json(200, ADMIN),
+  token = () => json(200, tokenBody),
+  health = HEALTH,
+}: ApiStub = {}) {
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const { pathname } = new URL(String(input))
     if (pathname === '/auth/token') return token()
     if (pathname === '/auth/me') return me()
-    if (pathname === '/health') return json(200, HEALTH)
+    if (pathname === '/health') return json(200, health)
     return json(404, {})
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -133,14 +138,35 @@ describe('redirecionamento do login', () => {
 })
 
 describe('layout', () => {
-  it('mostra usuário, provedor e selo SANDBOX', async () => {
+  it('mostra usuário e o provedor mock como simulação, sem selo SANDBOX', async () => {
     setToken('valido')
     stubApi()
     renderApp('/campanhas')
 
-    expect(await screen.findByText('mock')).toBeInTheDocument()
-    expect(screen.getByText('SANDBOX')).toBeInTheDocument()
+    expect(await screen.findByText('Simulação (mock)')).toBeInTheDocument()
+    expect(screen.getByText('SIMULAÇÃO')).toBeInTheDocument()
+    expect(screen.queryByText('SANDBOX')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Ana Admin' })).toBeInTheDocument()
+  })
+
+  it('360dialog no sandbox mostra o selo SANDBOX, sem SIMULAÇÃO', async () => {
+    setToken('valido')
+    stubApi({ health: { ...HEALTH, provider: 'd360', sandbox: true } })
+    renderApp('/campanhas')
+
+    expect(await screen.findByText('360dialog')).toBeInTheDocument()
+    expect(screen.getByText('SANDBOX')).toBeInTheDocument()
+    expect(screen.queryByText('SIMULAÇÃO')).not.toBeInTheDocument()
+  })
+
+  it('360dialog fora do sandbox não mostra selo de teste', async () => {
+    setToken('valido')
+    stubApi({ health: { ...HEALTH, provider: 'd360', sandbox: false } })
+    renderApp('/campanhas')
+
+    expect(await screen.findByText('360dialog')).toBeInTheDocument()
+    expect(screen.queryByText('SANDBOX')).not.toBeInTheDocument()
+    expect(screen.queryByText('SIMULAÇÃO')).not.toBeInTheDocument()
   })
 
   it('esconde itens do menu conforme o papel', async () => {

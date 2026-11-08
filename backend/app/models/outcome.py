@@ -1,6 +1,7 @@
+from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Numeric, Text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Numeric, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -28,3 +29,8 @@ class Outcome(IdMixin, TimestampMixin, Base):
     value_brl: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     note: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    # Automáticos (M2): horário do evento (vale o último clique) e o evento de origem, um desfecho por evento.
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    wa_event_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("wa_events.id", ondelete="SET NULL"), unique=True
+    )

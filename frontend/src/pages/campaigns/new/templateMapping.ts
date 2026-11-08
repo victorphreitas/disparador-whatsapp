@@ -153,27 +153,88 @@ function buttonsSignature(slots: readonly ButtonSlot[]): string {
   return JSON.stringify(slots.map(({ index, texts }) => [index, texts]))
 }
 
-/** Sugere cada desfecho; "Automático pelo texto" é a ausência da chave. */
-function suggestedOutcomes(slots: readonly ButtonSlot[]): RecipientMappingDraft['outcomes'] {
+type Outcomes = RecipientMappingDraft['outcomes']
+
+/**
+ * Sugere cada desfecho; "Automático pelo texto" é a ausência da chave. Só índices com resposta rápida: link e
+ * ligação não voltam como resposta, e um desfecho neles não teria efeito (UX-01B.2).
+ */
+function suggestedOutcomes(slots: readonly ButtonSlot[]): Outcomes {
   return Object.fromEntries(
-    slots.flatMap(({ index, outcome }) => (outcome ? [[String(index), outcome]] : [])),
+    slots.flatMap(({ index, outcome, replyable }) => (outcome && replyable ? [[String(index), outcome]] : [])),
   )
 }
 
-/** Acompanha os templates escolhidos. Idempotente: mantém o que o usuário já definiu. */
+/**
+ * Índices de botão cuja resposta volta e pode ser classificada, pelos templates que a campanha usa de fato.
+ * null quando não dá para identificá-los com segurança: template não escolhido ou fora da lista, arquivo
+ * ausente no modo coluna ou linha que cita template desconhecido. Nesses casos nada é removido.
+ */
+export function replyableIndices(
+  csv: CsvTable | null,
+  draft: RecipientMappingDraft,
+  templates: readonly Template[],
+): ReadonlySet<string> | null {
+  const { template } = draft
+  let used: readonly Template[]
+  if (template.mode === 'fixed') {
+    const found = templates.find(({ id }) => id === template.templateId)
+    if (!found) return null
+    used = [found]
+  } else {
+    if (!csv || template.column === null) return null
+    const resolved = resolveFileTemplates(csv, draft, templates)
+    if (resolved.missing.length > 0 || resolved.templates.length === 0) return null
+    used = resolved.templates
+  }
+  return new Set(buildButtonSlots(used).flatMap(({ index, replyable }) => (replyable ? [String(index)] : [])))
+}
+
+/** Desfechos de índices sem resposta rápida, em ordem. Sem identificação segura, nenhum. */
+export function inertOutcomeKeys(outcomes: Outcomes, replyable: ReadonlySet<string> | null): string[] {
+  if (!replyable) return []
+  return Object.keys(outcomes)
+    .filter((key) => !replyable.has(key))
+    .sort((a, b) => Number(a) - Number(b))
+}
+
+function withoutInertOutcomes(outcomes: Outcomes, replyable: ReadonlySet<string> | null): Outcomes {
+  const inert = new Set(inertOutcomeKeys(outcomes, replyable))
+  if (inert.size === 0) return outcomes
+  return Object.fromEntries(Object.entries(outcomes).filter(([key]) => !inert.has(key)))
+}
+
+/**
+ * Acompanha os templates escolhidos. Idempotente: mantém o que o usuário já definiu.
+ *
+ * `replyable` diz se os templates da campanha foram identificados com segurança (`replyableIndices`):
+ * - conjunto: tira desfechos sem efeito; os de resposta rápida ficam como estão;
+ * - null: não identificados (template fora da lista, linha com template desconhecido). Desfechos e assinatura
+ *   ficam como estão: a lista incompleta não pode apagar a configuração;
+ * - ausente: os `templates` recebidos são todos os da campanha.
+ */
 export function syncMapping(
   draft: RecipientMappingDraft,
   templates: readonly Template[],
   headers: readonly string[],
+  replyable?: ReadonlySet<string> | null,
 ): RecipientMappingDraft {
   const slots = buildButtonSlots(templates)
+  // Mesmo formato de sempre: mudar a assinatura trocaria as escolhas de todo rascunho pelas sugestões.
   const signature = buttonsSignature(slots)
-  return {
+  const base = {
     ...draft,
     parameterFormat: variableFormat(templates),
     variables: syncedVariables(draft, templates, headers),
     header: syncedHeader(draft, templates, headers),
-    outcomes: signature === draft.buttonsSignature ? draft.outcomes : suggestedOutcomes(slots),
+  }
+  if (replyable === null && draft.buttonsSignature !== null) return base
+  const known =
+    replyable ?? new Set(slots.flatMap(({ index, replyable: reply }) => (reply ? [String(index)] : [])))
+  return {
+    ...base,
+    outcomes:
+      signature === draft.buttonsSignature ? withoutInertOutcomes(draft.outcomes, known) : suggestedOutcomes(slots),
     buttonsSignature: signature,
   }
 }
@@ -196,24 +257,52 @@ export interface LivePreviewInput {
   }
 }
 
-/** O que a 1ª linha manda para POST /templates/{id}/preview. Quem monta a mensagem é o backend. */
-export function firstRowPreview(
-  csv: Pick<CsvContents, 'headers' | 'rows'>,
+/** Por que uma linha não tem prévia: cada caso pede uma ação diferente. */
+export type RowPreview =
+  | { kind: 'ready'; input: LivePreviewInput }
+  /** Modo único sem template escolhido. */
+  | { kind: 'choose_template' }
+  /** Modo coluna sem a coluna do template. */
+  | { kind: 'choose_column' }
+  /** A linha cita um template que não está entre os disponíveis. */
+  | { kind: 'missing_template'; label: string }
+  /** Célula vazia e nenhum template padrão. */
+  | { kind: 'no_template' }
+  | { kind: 'no_row' }
+
+/** O que a linha `index` manda para POST /templates/{id}/preview. Quem monta a mensagem é o backend. */
+export function rowPreview(
+  csv: CsvTable,
   draft: RecipientMappingDraft,
   templates: readonly Template[],
-): LivePreviewInput | null {
-  const row = csv.rows[0]
-  if (!row) return null
-  const { template } = templateForRow(row, csv, draft, templates)
-  if (!template) return null
+  index: number,
+): RowPreview {
+  const row = csv.allRows[index]
+  if (!row) return { kind: 'no_row' }
+  const { template, label } = templateForRow(row, csv, draft, templates)
+  if (!template) {
+    if (draft.template.mode === 'fixed') return { kind: 'choose_template' }
+    if (draft.template.column === null) return { kind: 'choose_column' }
+    return label ? { kind: 'missing_template', label } : { kind: 'no_template' }
+  }
 
   const value = (key: string) => sourceValue(draft.variables[key], csv.headers, row)
   const params =
     template.parameter_format === 'NAMED'
       ? Object.fromEntries(template.body_param_names.map((name) => [name, value(name)]))
-      : Array.from({ length: template.body_param_count }, (_, index) => value(String(index + 1)))
+      : Array.from({ length: template.body_param_count }, (_, position) => value(String(position + 1)))
   const header = sourceValue(draft.header, csv.headers, row)
-  return { template, body: { params, header_value: header || null } }
+  return { kind: 'ready', input: { template, body: { params, header_value: header || null } } }
+}
+
+/** A 1ª linha da amostra; mantido para quem só precisa dela. */
+export function firstRowPreview(
+  csv: Pick<CsvContents, 'headers' | 'rows'>,
+  draft: RecipientMappingDraft,
+  templates: readonly Template[],
+): LivePreviewInput | null {
+  const preview = rowPreview({ headers: csv.headers, allRows: csv.rows }, draft, templates, 0)
+  return preview.kind === 'ready' ? preview.input : null
 }
 
 /** O que falta para poder validar. Só o que a tela consegue saber; o resto é com o backend. */

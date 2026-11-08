@@ -1,5 +1,6 @@
 import {
   buildButtonSlots,
+  isQuickReply,
   isOptOutButton,
   suggestMediaColumn,
   suggestOutcome,
@@ -76,10 +77,55 @@ describe('desfecho sugerido', () => {
 describe('botões por índice', () => {
   it('um template: desfecho de cada botão e opt-out identificado', () => {
     expect(buildButtonSlots([buttons('Quero', 'Agora não', 'Parar promoções')])).toEqual([
-      { index: 0, texts: ['Quero'], outcome: 'interest', optOut: false },
-      { index: 1, texts: ['Agora não'], outcome: 'rejection', optOut: false },
-      { index: 2, texts: ['Parar promoções'], outcome: 'opt_out', optOut: true },
+      { index: 0, texts: ['Quero'], outcome: 'interest', optOut: false, replyable: true, external: [] },
+      { index: 1, texts: ['Agora não'], outcome: 'rejection', optOut: false, replyable: true, external: [] },
+      { index: 2, texts: ['Parar promoções'], outcome: 'opt_out', optOut: true, replyable: true, external: [] },
     ])
+  })
+
+  describe('por tipo de botão (UX-01B.1)', () => {
+    const typed = (...items: [string, string][]) => ({
+      buttons: items.map(([type, text], index) => ({ index, type, text })),
+    })
+
+    it('só resposta rápida: todos classificáveis', () => {
+      const slots = buildButtonSlots([typed(['QUICK_REPLY', 'Quero'], ['QUICK_REPLY', 'Parar promoções'])])
+      expect(slots.map(({ replyable, external, optOut }) => ({ replyable, external, optOut }))).toEqual([
+        { replyable: true, external: [], optOut: false },
+        { replyable: true, external: [], optOut: true },
+      ])
+    })
+
+    it('só URL ou só telefone: ação externa, sem opt-out mesmo com palavra de descadastro', () => {
+      expect(buildButtonSlots([typed(['URL', 'Sair do site'])])[0]).toMatchObject({
+        replyable: false,
+        external: ['URL'],
+        optOut: false,
+      })
+      expect(buildButtonSlots([typed(['PHONE_NUMBER', 'Ligar'])])[0]).toMatchObject({
+        replyable: false,
+        external: ['PHONE_NUMBER'],
+      })
+    })
+
+    it('misto no mesmo índice entre templates: classificável, avisando a ação externa', () => {
+      const slots = buildButtonSlots([typed(['QUICK_REPLY', 'Quero']), typed(['URL', 'Ver site'])])
+      expect(slots[0]).toMatchObject({ replyable: true, external: ['URL'], texts: ['Quero', 'Ver site'] })
+    })
+
+    it('o tipo não muda texto nem sugestão, que formam a assinatura e o button_outcomes já enviados', () => {
+      const untyped = buildButtonSlots([buttons('Quero', 'Ver site')])
+      const withTypes = buildButtonSlots([typed(['QUICK_REPLY', 'Quero'], ['URL', 'Ver site'])])
+      expect(withTypes.map(({ index, texts, outcome }) => ({ index, texts, outcome }))).toEqual(
+        untyped.map(({ index, texts, outcome }) => ({ index, texts, outcome })),
+      )
+    })
+
+    it('tipo em minúsculas também é resposta rápida', () => {
+      expect(isQuickReply('quick_reply')).toBe(true)
+      expect(isQuickReply('URL')).toBe(false)
+      expect(isQuickReply(undefined)).toBe(true)
+    })
   })
 
   it('templates com o mesmo sentido no índice mantêm a sugestão', () => {

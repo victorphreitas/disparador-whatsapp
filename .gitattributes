@@ -1,0 +1,4 @@
+# PDFs são binários: sem diff textual nem checagem de espaços em branco.
+*.pdf binary
+# Saídas do psql guardadas como evidência: o espaço no fim da linha faz parte da tabela e não se edita evidência.
+docs/auditoria/evidencias_sandbox_*/*.txt -whitespace

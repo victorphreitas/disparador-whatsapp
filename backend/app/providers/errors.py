@@ -35,8 +35,9 @@ ERROR_TABLE: dict[int, ErrorRule] = {
         K.DEFER_24H, "A Meta não entregou para preservar o engajamento (limite de marketing por usuário)"
     ),
     # ---- SUPPRESS_CONTACT ----
+    # ---- BLOCK_DELIVERY (técnico, não é retirada de consentimento) ----
     131026: ErrorRule(
-        K.SUPPRESS_CONTACT, "Mensagem não entregável (sem WhatsApp, app antigo ou termos não aceitos)"
+        K.BLOCK_DELIVERY, "Mensagem não entregável (sem WhatsApp, app antigo ou termos não aceitos)"
     ),
     131050: ErrorRule(K.SUPPRESS_CONTACT, "Usuário parou de receber marketing desta empresa"),
     # ---- RECIPIENT_FATAL ----

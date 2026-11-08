@@ -1,19 +1,23 @@
 """Worker: python -m app.workers.run (make worker).
 
-Laços (asyncio.TaskGroup): agendador (5 s), envio (WORKER_POLL_SECONDS), eventos (placeholder do B10) e
-heartbeat (15 s). SIGINT/SIGTERM: termina o envio em curso, devolve à fila o que foi reivindicado e não
-enviado, e sai.
+Laços (asyncio.TaskGroup): agendador (5 s), envio (WORKER_POLL_SECONDS), eventos (EVENT_POLL_SECONDS, só com
+EVENT_PROCESSOR_ENABLED=true; ver app/webhooks/processor.py) e heartbeat (15 s). SIGINT/SIGTERM: termina o
+envio em curso, devolve à fila o que foi reivindicado e não enviado, e sai.
 
-MVP: rode UM único processo worker. O token bucket e o contador de erros de template são em memória (não
-distribuídos); dois processos não duplicam envios, mas somam o ritmo.
+Vários workers e processos podem rodar juntos: a fila (SKIP LOCKED + porta) não duplica envios, o ritmo do
+número é coordenado no Postgres (send_rate_slots) e os contadores de decisão também (workers/status.py). Cada
+worker publica o próprio heartbeat (`worker:<id>`, relógio do banco) com a configuração de ritmo que ESTE
+processo usa; o /system/status mostra todos e avisa quando divergem.
 """
 
 import asyncio
 import contextlib
 import os
 import signal
+import socket
+import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -23,15 +27,14 @@ from app.core.db import create_engine, create_sessionmaker
 from app.core.logging import configure_logging, get_logger
 from app.providers.base import WhatsAppProvider, new_http_client
 from app.providers.factory import get_provider
+from app.webhooks.processor import EventProcessor
 from app.workers.scheduler import Scheduler
 from app.workers.sender import Sender
-from app.workers.status import HEARTBEAT, set_status
+from app.workers.status import HEARTBEAT_SECONDS, mark_worker_stopped, write_heartbeat
 
 logger = get_logger(__name__)
 
 SCHEDULER_SECONDS = 5.0
-HEARTBEAT_SECONDS = 15.0
-EVENT_LOOP_SECONDS = 30.0
 
 
 class Worker:
@@ -48,16 +51,28 @@ class Worker:
         self._settings = settings
         self.scheduler = Scheduler(sessionmaker, settings)
         self.sender = Sender(sessionmaker, provider, settings, stop=self.stop)
+        self.events = EventProcessor(sessionmaker, settings)
+        self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
     async def run(self) -> None:
         logger.info(
-            "worker_started", pid=os.getpid(), version=__version__, provider=self._settings.wa_provider
+            "worker_started",
+            pid=os.getpid(),
+            version=__version__,
+            provider=self._settings.wa_provider,
+            real_send_allowed=self._settings.real_send_allowed,
         )
         async with asyncio.TaskGroup() as group:
             group.create_task(self._loop("scheduler", self.scheduler.run_once, SCHEDULER_SECONDS))
             group.create_task(self._loop("sender", self._send, self._settings.worker_poll_seconds))
-            group.create_task(self._loop("events", self._events, EVENT_LOOP_SECONDS))
+            if self._settings.event_processor_enabled:
+                group.create_task(self._loop("events", self._events, self._settings.event_poll_seconds))
+            else:
+                logger.info("event_processor_disabled")
             group.create_task(self._loop("heartbeat", self.heartbeat, HEARTBEAT_SECONDS))
+        with contextlib.suppress(Exception):  # parada limpa: o status mostra "parado", não "sem sinal"
+            async with self._sessionmaker() as session, session.begin():
+                await mark_worker_stopped(session, self.worker_id)
         logger.info("worker_stopped")
 
     async def _loop(self, name: str, step: Callable[[], Awaitable[object]], interval: float) -> None:
@@ -75,15 +90,35 @@ class Worker:
             pass
 
     async def _events(self) -> None:
-        logger.debug("event_loop_placeholder", note="processamento de webhooks entra no B10")
+        # Fila cheia: emenda lotes sem esperar o intervalo. Re-casamento e retenção rodam a cada ciclo.
+        while not self.stop.is_set() and await self.events.tick() >= self._settings.event_batch_size:
+            pass
+
+    def heartbeat_info(self) -> dict[str, Any]:
+        settings = self._settings
+        return {
+            "pid": os.getpid(),
+            "host": socket.gethostname(),
+            "version": __version__,
+            "provider": settings.wa_provider,
+            "event_processor": settings.event_processor_enabled,
+            # T11: a configuração EFETIVA deste worker (a da API pode ser outra).
+            "real_send": {
+                "real_provider": settings.sends_real_messages,
+                "enabled": settings.wa_real_send_enabled is True,
+                "allowed": settings.real_send_allowed,
+            },
+            "rate": {
+                "number_key": settings.sender_number_key,
+                "per_second": settings.number_rate_per_second,
+                "coexistence": settings.wa_coexistence,
+                "max_start_lag_ms": settings.wa_rate_max_start_lag_ms,
+            },
+        }
 
     async def heartbeat(self) -> None:
         async with self._sessionmaker() as session, session.begin():
-            await set_status(
-                session,
-                HEARTBEAT,
-                {"at": datetime.now(UTC).isoformat(), "pid": os.getpid(), "version": __version__},
-            )
+            await write_heartbeat(session, self.worker_id, self.heartbeat_info())
 
 
 async def main() -> None:

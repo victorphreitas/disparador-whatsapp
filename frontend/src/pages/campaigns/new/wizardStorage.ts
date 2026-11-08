@@ -33,6 +33,7 @@ function toSnapshot(state: WizardState): WizardSnapshot {
       // Recarregar não pode transformar relatório vencido, ou com envio em andamento, em válido.
       signature: isUploadCurrent(state) && !state.uploading ? null : STALE_UPLOAD,
       result: { ...lastUpload.result, sample_invalid: [] },
+      ...(lastUpload.retryFailed ? { retryFailed: true } : {}),
     },
   }
 }
@@ -57,8 +58,9 @@ function fromStorage(snapshot: WizardSnapshot): WizardSnapshot {
     baseConfigVersion: versionOrNull(snapshot.baseConfigVersion),
     savedOutcomes: isOutcomes(snapshot.savedOutcomes) ? snapshot.savedOutcomes : null,
     refusedSchedule: typeof snapshot.refusedSchedule === 'string' ? snapshot.refusedSchedule : null,
+    // Falha registrada também vence a assinatura guardada: armazenamento adulterado não libera a revisão.
     lastUpload:
-      snapshot.lastUpload && reviewedRecipientsVersion === null
+      snapshot.lastUpload && (reviewedRecipientsVersion === null || snapshot.lastUpload.retryFailed === true)
         ? { ...snapshot.lastUpload, signature: STALE_UPLOAD }
         : snapshot.lastUpload,
   }

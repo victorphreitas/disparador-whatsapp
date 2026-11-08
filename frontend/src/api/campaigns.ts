@@ -22,6 +22,7 @@ export type CampaignStatus = components['schemas']['CampaignStatus']
 export type Recipient = components['schemas']['RecipientOut']
 export type RecipientStatus = components['schemas']['RecipientStatus']
 export type FailureGroup = components['schemas']['FailureGroupOut']
+export type Funnel = components['schemas']['FunnelOut']
 
 type CampaignFilters = NonNullable<operations['list_campaigns_campaigns_get']['parameters']['query']>
 type RecipientFilters = NonNullable<
@@ -127,21 +128,44 @@ export function useCampaignFailures(campaignId: number, live: boolean) {
   })
 }
 
-export function usePauseCampaign() {
+/** Funil real (M3): o servidor calcula tudo; a tela só mostra, com os denominadores que ele informa. */
+export function useCampaignFunnel(campaignId: number, live: boolean) {
+  return useQuery({
+    queryKey: [...CAMPAIGNS_KEY, campaignId, 'funnel'],
+    queryFn: ({ signal }) =>
+      api.get('/campaigns/{campaign_id}/funnel', { path: { campaign_id: campaignId }, signal }),
+    refetchInterval: live ? env.pollIntervalMs : false,
+  })
+}
+
+/** `silent`: a tela trata o erro (sem o toast global). */
+export interface CampaignActionOptions {
+  silent?: boolean
+}
+
+/** A resposta da transição é o estado real: entra no cache antes do GET, para a tela não mostrar ação velha. */
+function storeCampaign(queryClient: QueryClient, campaign: Campaign): void {
+  queryClient.setQueryData(campaignKey(campaign.id), campaign)
+  void queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY })
+}
+
+export function usePauseCampaign({ silent = false }: CampaignActionOptions = {}) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (campaignId: number) =>
       api.post('/campaigns/{campaign_id}/pause', { path: { campaign_id: campaignId } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    onSuccess: (campaign) => storeCampaign(queryClient, campaign),
+    meta: { silent },
   })
 }
 
-export function useResumeCampaign() {
+export function useResumeCampaign({ silent = false }: CampaignActionOptions = {}) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (campaignId: number) =>
       api.post('/campaigns/{campaign_id}/resume', { path: { campaign_id: campaignId } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    onSuccess: (campaign) => storeCampaign(queryClient, campaign),
+    meta: { silent },
   })
 }
 
@@ -259,13 +283,14 @@ export function useStartCampaign() {
   })
 }
 
-export function useCancelCampaign() {
+export function useCancelCampaign({ silent = false }: CampaignActionOptions = {}) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (campaignId: number) =>
       api.post('/campaigns/{campaign_id}/cancel', { path: { campaign_id: campaignId } }),
     // Sem esperar o GET: quem chamou sai da tela antes de a campanha aparecer cancelada nela.
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: CAMPAIGNS_KEY }),
+    onSuccess: (campaign) => storeCampaign(queryClient, campaign),
+    meta: { silent },
   })
 }
 

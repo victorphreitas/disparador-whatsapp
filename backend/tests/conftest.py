@@ -19,6 +19,7 @@ from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import User
 from app.models.enums import UserRole
+from scripts import test_db
 
 
 @pytest.fixture(scope="session")
@@ -32,7 +33,27 @@ def test_settings() -> Settings:
         pytest.exit(
             f"TEST_DATABASE_URL deve apontar para um banco *_test (atual: {database!r})", returncode=2
         )
-    return settings.model_copy(update={"app_env": "test", "database_url": settings.test_database_url})
+    # O fixture `engine` apaga o schema public: só roda no banco temporário criado por scripts/test_db.py.
+    problems = test_db.name_problems(database, test_db.protected_databases())
+    if problems:
+        pytest.exit(
+            "Banco de testes recusado: "
+            + " ".join(problems)
+            + " Rode `make test` (banco temporário isolado).",
+            returncode=2,
+        )
+    # Ritmo do número (M1b) liberado nos testes em geral, para a suíte não ficar lenta: os testes do limitador
+    # (test_throughput.py) ligam a coexistência e os limites reais explicitamente.
+    return settings.model_copy(
+        update={
+            "app_env": "test",
+            "database_url": settings.test_database_url,
+            "wa_coexistence": False,
+            "wa_number_rate_limit": 100_000.0,
+            # Cerca de ritmo (M1b.1) larga nos testes em geral: hooks lentos de teste não viram RATE_DEFERRED.
+            "wa_rate_max_start_lag_ms": 60_000.0,
+        }
+    )
 
 
 @pytest.fixture(scope="session")
@@ -53,8 +74,22 @@ async def run_alembic(config: Config, action: str, revision: str) -> None:
 @pytest.fixture(scope="session")
 async def engine(test_settings: Settings, alembic_config: Config) -> AsyncIterator[AsyncEngine]:
     engine = create_engine(test_settings.database_url.get_secret_value())
+    expected = make_url(test_settings.database_url.get_secret_value()).database
     # Schema sempre do zero, aplicado pelas migrações (o mesmo caminho da produção).
     async with engine.begin() as conn:
+        # A conexão efetiva, não a URL, decide: o banco precisa ser o esperado e ter o marcador da criação.
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT current_database() AS name, shobj_description(oid, 'pg_database') AS marker "
+                    "FROM pg_database WHERE datname = current_database()"
+                )
+            )
+        ).one()
+        if row.name != expected or row.marker != test_db.MARKER:
+            pytest.exit(
+                f"Banco {row.name!r} sem o marcador de banco temporário: nada foi apagado.", returncode=2
+            )
         await conn.execute(text("DROP SCHEMA public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
     await run_alembic(alembic_config, "upgrade", "head")

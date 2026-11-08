@@ -17,9 +17,24 @@ dist/
 .env
 .env.*
 !.env.example
+!.env.production.example
 .e2e/
+# Variáveis do compose de produção preenchidas (o modelo compose.env.example vai para o git).
+infra/prod/*.env
 
 # ---------- Diversos ----------
 .DS_Store
 *.log
 backend/var/
+
+# Material confidencial mantido só localmente (decisão de 07/11/2026; caminhos exatos, sem curinga):
+# transcrições da reunião com a cliente e o diagnóstico original com falas e nomes (versionado: 02_DIAGNOSTICO_TECNICO.md).
+/docs/pulso-contexto/01_TRANSCRICAO_REUNIAO.md
+/docs/pulso-contexto/01b_TRANSCRICAO_BRUTA.md
+/docs/pulso-contexto/02_DIAGNOSTICO_DO_VIDEO.md
+# Guia antigo em PDF, substituído pela v2 (Pulso_360dialog_Guia_Completo_Sandbox_Producao_v2.pdf).
+/docs/auditoria/Pulso_360dialog_Guia_Completo_Sandbox_Producao (1).pdf
+# Evidência com hostname da máquina e PID.
+/docs/auditoria/evidencias_sandbox_20261106/system_status_final.json
+# Cópia duplicada da skill; a versionada é .claude/skills/pulso-ux-ui/SKILL.md.
+/skills/pulso-ux-ui/SKILL.md

@@ -1,8 +1,9 @@
-import { ArrowLeft, Send } from 'lucide-react'
+import { ArrowLeft, CircleAlert, Send } from 'lucide-react'
 import { type Dispatch, useRef, useState } from 'react'
 
 import {
   type Campaign,
+  type OutcomeType,
   useCampaign,
   useCampaignEstimate,
   useCancelCampaign,
@@ -10,6 +11,7 @@ import {
 import { useApprovedTemplates } from '@/api/templates'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ListError, ListSkeleton } from '@/components/ListStates'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 import { toServerCampaign } from '../campaignDetails'
@@ -20,6 +22,8 @@ import { ScheduleField } from '../review/ScheduleField'
 import { StartDialog } from '../review/StartDialog'
 import { currentSchedule, startBlockReason, templateNames } from '../review/startChecks'
 import { useStartFlow } from '../review/useStartFlow'
+import { SECTION_IDS, type SectionId } from '../sectionFocus'
+import { inertOutcomeKeys, replyableIndices } from '../templateMapping'
 import type { WizardAction, WizardState } from '../wizardReducer'
 
 export function ReviewStep({
@@ -27,11 +31,14 @@ export function ReviewStep({
   dispatch,
   onStarted,
   onDiscarded,
+  onEdit = (step) => dispatch({ type: 'GO_TO', step }),
 }: {
   state: WizardState
   dispatch: Dispatch<WizardAction>
   onStarted: (campaign: Campaign) => void
   onDiscarded: () => void
+  /** Volta a uma etapa anterior, levando o foco ao campo ou à seção indicada. */
+  onEdit?: (step: 1 | 2, target?: SectionId) => void
 }) {
   const { campaignId, server, csv, mapping, lastUpload } = state
   const campaign = useCampaign(campaignId)
@@ -40,6 +47,11 @@ export function ReviewStep({
     server && { recipients: server.recipientsVersion, config: server.configVersion },
   )
   const templates = useApprovedTemplates(campaign.data?.wa_provider)
+  // Sem a lista ou sem o arquivo no modo coluna, null: nada é marcado como sem efeito.
+  const replyable = templates.data ? replyableIndices(csv, mapping, templates.data) : null
+  const inert = campaign.data
+    ? inertOutcomeKeys(campaign.data.button_outcomes as Record<string, OutcomeType>, replyable)
+    : []
   const cancel = useCancelCampaign()
   const [discarding, setDiscarding] = useState(false)
   const reviewButton = useRef<HTMLButtonElement>(null)
@@ -72,10 +84,31 @@ export function ReviewStep({
       {campaign.isError && <ListError error={campaign.error} onRetry={() => campaign.refetch()} />}
       {campaign.data && (
         <>
+          {inert.length > 0 && (
+            <Alert>
+              <CircleAlert aria-hidden />
+              <AlertTitle>Desfechos sem efeito na configuração</AlertTitle>
+              <AlertDescription>
+                <p>
+                  {inert.map((index) => `Botão ${Number(index) + 1}`).join(', ')}{' '}
+                  {inert.length === 1 ? 'não é resposta rápida' : 'não são respostas rápidas'}: o clique não volta
+                  como resposta, e o desfecho gravado não tem efeito. Para removê-lo, volte ao mapeamento e valide
+                  os destinatários de novo.
+                </p>
+                <Button variant="outline" size="sm" className="mt-2" onClick={() => onEdit(2, SECTION_IDS.buttons)}>
+                  Ajustar desfechos
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
           <ConfigReview
             campaign={toServerCampaign(campaign.data)}
             state={state}
             dispatch={dispatch}
+            replyable={replyable}
+            onEdit={(field) =>
+              field === 'buttons' ? onEdit(2, SECTION_IDS.buttons) : onEdit(1, SECTION_IDS[field])
+            }
           />
           <CostSummary
             estimate={estimate.data}
@@ -83,10 +116,14 @@ export function ReviewStep({
             loading={estimate.isFetching}
             skipped={lastUpload?.result.skipped ?? 0}
             onRetry={() => void estimate.refetch()}
-            onAdjust={() => dispatch({ type: 'GO_TO', step: 1 })}
+            onAdjust={() => onEdit(1, SECTION_IDS.budget)}
           />
           <ScheduleField state={state} dispatch={dispatch} />
-          <RecipientPreview campaignId={campaign.data.id} total={campaign.data.counts.draft ?? 0} />
+          <RecipientPreview
+            campaignId={campaign.data.id}
+            total={campaign.data.counts.draft ?? 0}
+            onEditMessage={() => onEdit(2, SECTION_IDS.message)}
+          />
         </>
       )}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -117,6 +154,7 @@ export function ReviewStep({
           server={server}
           estimate={estimate.data}
           templates={templateNames(mapping, csv, templates.data ?? [])}
+          replyable={replyable}
           scheduledAt={schedule.scheduledAt}
           reason={flow.check === 'failed' ? 'Não foi possível conferir a campanha agora.' : reason}
           checking={flow.check === 'checking'}

@@ -38,6 +38,7 @@ export function StartDialog({
   server,
   estimate,
   templates,
+  replyable = null,
   scheduledAt,
   reason,
   checking,
@@ -50,6 +51,8 @@ export function StartDialog({
   server: ServerCampaign
   estimate: Estimate | undefined
   templates: string
+  /** Índices com resposta rápida, quando os templates foram identificados. */
+  replyable?: ReadonlySet<string> | null
   scheduledAt: string | undefined
   /** Por que não pode confirmar agora; null libera. */
   reason: string | null
@@ -64,7 +67,10 @@ export function StartDialog({
   const count = estimate?.valid ?? 0
   const action = scheduledAt ? 'Agendar' : 'Disparar'
   const canConfirm = !reason && !checking && !starting && isNameConfirmed(typed, campaign.name)
-  const optOut = Object.values(server.outcomes).includes('opt_out')
+  // Só resposta rápida descadastra pelo botão. Sem identificar os templates, vale o aviso de sempre.
+  const optOut = Object.entries(server.outcomes).some(
+    ([index, outcome]) => outcome === 'opt_out' && (replyable === null || replyable.has(index)),
+  )
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -116,7 +122,7 @@ export function StartDialog({
             }
           />
         </dl>
-        <ConfigValues details={server.details} outcomes={server.outcomes} />
+        <ConfigValues details={server.details} outcomes={server.outcomes} replyable={replyable} />
         {optOut && (
           <p className="text-sm">Quem tocar em um botão com desfecho Opt-out é descadastrado.</p>
         )}

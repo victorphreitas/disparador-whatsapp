@@ -1,5 +1,5 @@
 import { Download, Users } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -31,13 +31,12 @@ import { downloadBlob } from '@/lib/download'
 import { formatDateTime, maskPhone } from '@/lib/format'
 
 import { nextAttemptLabel } from './campaignProgress'
-import { RECIPIENT_STATUS_LABELS } from './labels'
+import { ALL_RECIPIENT_STATUSES as ALL, RECIPIENT_STATUS_LABELS } from './labels'
 
 const PAGE_SIZE = 50
-const ALL = 'all'
 
 const TIMES: readonly { key: keyof Recipient; label: string }[] = [
-  { key: 'sent_at', label: 'Enviada' },
+  { key: 'sent_at', label: 'Aceita' },
   { key: 'delivered_at', label: 'Entregue' },
   { key: 'read_at', label: 'Lida' },
   { key: 'failed_at', label: 'Falhou' },
@@ -71,9 +70,23 @@ function RecipientError({ recipient }: { recipient: Recipient }) {
   )
 }
 
-export function RecipientsTab({ campaignId, live }: { campaignId: number; live: boolean }) {
-  const [status, setStatus] = useState(ALL)
-  const [page, setPage] = useState(1)
+/** O filtro fica com a página de detalhe: o atalho "Ver destinatários adiados" também o muda. */
+export function RecipientsTab({
+  campaignId,
+  live,
+  status,
+  onStatusChange,
+}: {
+  campaignId: number
+  live: boolean
+  /** `ALL_RECIPIENT_STATUSES` ou um status de destinatário. */
+  status: string
+  onStatusChange: (status: string) => void
+}) {
+  // A página volta para 1 sempre que o filtro muda, venha ele do seletor ou do atalho.
+  const [paging, setPaging] = useState({ status, page: 1 })
+  const page = paging.status === status ? paging.page : 1
+  const setPage = useCallback((next: number) => setPaging({ status, page: next }), [status])
   const [exporting, setExporting] = useState(false)
   const filter = status === ALL ? undefined : (status as RecipientStatus)
   const recipients = useRecipients(campaignId, { status: filter, page, page_size: PAGE_SIZE }, live)
@@ -96,10 +109,7 @@ export function RecipientsTab({ campaignId, live }: { campaignId: number; live: 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Select
           value={status}
-          onValueChange={(value) => {
-            setStatus(value)
-            setPage(1)
-          }}
+          onValueChange={onStatusChange}
         >
           <SelectTrigger aria-label="Filtrar destinatários por status" className="w-48">
             <SelectValue />

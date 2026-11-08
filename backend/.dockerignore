@@ -1,0 +1,13 @@
+# Contexto de build da imagem do backend: só o que roda em produção. Nada de segredo, venv, cache ou teste.
+*
+!alembic.ini
+!alembic/
+!app/
+!scripts/
+!docker/
+!requirements.txt
+!requirements.lock.txt
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*

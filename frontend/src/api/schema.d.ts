@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/webhooks/whatsapp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Receive Whatsapp Webhook */
+        post: operations["receive_whatsapp_webhook_webhooks_whatsapp_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/token": {
         parameters: {
             query?: never;
@@ -385,6 +402,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/campaigns/{campaign_id}/funnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Campaign Funnel
+         * @description Funil real (M3): denominadores explícitos; inferidas, fracas e vendas manuais fora das taxas.
+         */
+        get: operations["campaign_funnel_campaigns__campaign_id__funnel_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns/{campaign_id}/preview": {
         parameters: {
             query?: never;
@@ -487,10 +524,231 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/webhook-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List */
+        get: operations["list__admin_webhook_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/webhook-events/{event_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detail */
+        get: operations["detail_admin_webhook_events__event_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/webhook-events/{event_id}/requeue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Requeue */
+        post: operations["requeue_admin_webhook_events__event_id__requeue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/webhook-events/{event_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss */
+        post: operations["dismiss_admin_webhook_events__event_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/history-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List */
+        get: operations["list__admin_history_imports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/history-imports/{import_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detail */
+        get: operations["detail_admin_history_imports__import_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/history-imports/{import_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Events */
+        get: operations["events_admin_history_imports__import_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/history-imports/{import_id}/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Conversations
+         * @description M8.7 (HS5): reconciliação técnica por conversa. Sem telefone, texto, nome ou wamid.
+         */
+        get: operations["conversations_admin_history_imports__import_id__conversations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/suppression-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List */
+        get: operations["list__suppression_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/suppression-candidates/{candidate_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm */
+        post: operations["confirm_suppression_candidates__candidate_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/suppression-candidates/{candidate_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss */
+        post: operations["dismiss_suppression_candidates__candidate_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Status
+         * @description Estado global, lido do banco: vale com qualquer número de workers e processos.
+         */
+        get: operations["system_status_system_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AlertOut */
+        AlertOut: {
+            /** At */
+            at: string | null;
+            /** Campaign Id */
+            campaign_id: number | null;
+            /** Code */
+            code: number | null;
+            /** Message */
+            message: string;
+        };
         /** Body_import_csv_contacts_import_post */
         Body_import_csv_contacts_import_post: {
             /**
@@ -690,6 +948,27 @@ export interface components {
          * @enum {string}
          */
         CampaignStatus: "draft" | "scheduled" | "running" | "paused" | "completed" | "cancelled";
+        /**
+         * CandidateAutoResolution
+         * @description Resolução AUTOMÁTICA de um candidato de opt-out (M8.1; aplicada no M8.2).
+         *
+         *     Nulo = pendente ou decisão humana.
+         *
+         *     Reaproveita os estados existentes: `direction_out` acompanha `dismissed` (a mensagem era do negócio);
+         *     `already_suppressed` acompanha `confirmed` (o contato já tem supressão independente; nada é duplicado).
+         * @enum {string}
+         */
+        CandidateAutoResolution: "direction_out" | "already_suppressed";
+        /**
+         * CandidateRule
+         * @enum {string}
+         */
+        CandidateRule: "button" | "keyword";
+        /**
+         * CandidateStatus
+         * @enum {string}
+         */
+        CandidateStatus: "pending" | "confirmed" | "dismissed";
         /** CategoryEstimate */
         CategoryEstimate: {
             /** Count */
@@ -701,6 +980,24 @@ export interface components {
             cost_usd_expected: string;
             /** Cost Usd Max */
             cost_usd_max: string;
+        };
+        /** Checkpoint */
+        Checkpoint: {
+            /** Chunk Ordinal */
+            chunk_ordinal: number;
+            /** Item Offset */
+            item_offset: number;
+            /** Item Count */
+            item_count: number;
+        };
+        /** ContactBlocks */
+        ContactBlocks: {
+            /** Touched */
+            touched: number;
+            /** Blocks */
+            blocks: {
+                [key: string]: number;
+            };
         };
         /** ContactOut */
         ContactOut: {
@@ -766,6 +1063,51 @@ export interface components {
             /** Opt In */
             opt_in?: boolean | null;
         };
+        /** ConversationReconciliation */
+        ConversationReconciliation: {
+            /** Thread Ref */
+            thread_ref: string;
+            /** Contact Id */
+            contact_id: number | null;
+            /** Conversation Id */
+            conversation_id: number | null;
+            /** Assessment */
+            assessment: string;
+            technical: components["schemas"]["ReconciliationTechnical"];
+            /** Unprovable */
+            unprovable: string[];
+            file: components["schemas"]["ReconciliationFile"];
+            rows: components["schemas"]["ReconciliationRows"];
+            media: components["schemas"]["MediaCounts"];
+            boundary: components["schemas"]["ReconciliationBoundary"];
+        };
+        /** DeliveredStage */
+        DeliveredStage: {
+            /** Count */
+            count: number;
+            /**
+             * Of
+             * @enum {string}
+             */
+            of: "eligible" | "accepted" | "delivered" | "replied";
+            /** Rate */
+            rate: number | null;
+            /**
+             * Confirmed Only
+             * @default true
+             * @constant
+             */
+            confirmed_only: true;
+        };
+        /** DeliveryInferred */
+        DeliveryInferred: {
+            /** Count */
+            count: number;
+            /** Replies */
+            replies: number;
+            /** Note */
+            note: string;
+        };
         /** EstimateOut */
         EstimateOut: {
             /** Valid */
@@ -784,11 +1126,33 @@ export interface components {
             cost_brl_expected: string;
             /** Surcharge Note */
             surcharge_note: string | null;
-            messaging_limit: components["schemas"]["MessagingLimitOut"];
+            messaging_limit: components["schemas"]["app__schemas__campaigns__MessagingLimitOut"];
             /** Budget Cap Usd */
             budget_cap_usd: string | null;
             /** Budget Ok */
             budget_ok: boolean;
+        };
+        /**
+         * EventState
+         * @enum {string}
+         */
+        EventState: "pending" | "quarantined" | "dismissed";
+        /** Excluded */
+        Excluded: {
+            /** Skipped */
+            skipped: number;
+            /** Suppressed */
+            suppressed: number;
+        };
+        /** FailureEntry */
+        FailureEntry: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Code */
+            code: string | null;
         };
         /** FailureGroupOut */
         FailureGroupOut: {
@@ -802,6 +1166,81 @@ export interface components {
             count: number;
             /** Recommended Action Pt */
             recommended_action_pt: string;
+        };
+        /** Failures */
+        Failures: {
+            /** Count */
+            count: number;
+            /** History */
+            history: components["schemas"]["FailureEntry"][];
+        };
+        /** FunnelCost */
+        FunnelCost: {
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "USD";
+            /** Estimated */
+            estimated: string;
+            /** Estimated Label */
+            estimated_label: string;
+            /** Unpriced */
+            unpriced: number;
+            /** Per Delivered */
+            per_delivered: string | null;
+            /** Per Reply */
+            per_reply: string | null;
+            /** Per Interest */
+            per_interest: string | null;
+            /** Actual */
+            actual: null;
+            /**
+             * Actual Status
+             * @constant
+             */
+            actual_status: "pending_d9";
+            /** Billable Reported */
+            billable_reported: number;
+        };
+        /** FunnelOut */
+        FunnelOut: {
+            /** Campaign Id */
+            campaign_id: number;
+            /** Provider */
+            provider: string;
+            /** Simulated */
+            simulated: boolean;
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /** Eligible */
+            eligible: number;
+            stages: components["schemas"]["FunnelStages"];
+            read_min: components["schemas"]["ReadMin"];
+            delivery_inferred: components["schemas"]["DeliveryInferred"];
+            weakly_related_replies: components["schemas"]["WeakReplies"];
+            needs_review: components["schemas"]["NeedsReview"];
+            manual_sales: components["schemas"]["ManualSales"];
+            not_accepted: components["schemas"]["NotAccepted"];
+            not_delivered: components["schemas"]["NotDelivered"];
+            excluded: components["schemas"]["Excluded"];
+            cost: components["schemas"]["FunnelCost"];
+        };
+        /** FunnelStages */
+        FunnelStages: {
+            accepted: components["schemas"]["Stage"];
+            delivered: components["schemas"]["DeliveredStage"];
+            replied: components["schemas"]["Stage"];
+            interest: components["schemas"]["InterestStage"];
+            rejection: components["schemas"]["Stage"];
+            opt_out: components["schemas"]["Stage"];
+            photos: components["schemas"]["Stage"];
+            other: components["schemas"]["Stage"];
+            no_outcome: components["schemas"]["Stage"];
+            no_reply: components["schemas"]["Stage"];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -838,6 +1277,135 @@ export interface components {
              */
             db: "ok" | "erro";
         };
+        /**
+         * HistoryEventOrigin
+         * @description De onde veio o evento histórico. Nenhum dos dois é um webhook AO VIVO.
+         * @enum {string}
+         */
+        HistoryEventOrigin: "history_file" | "history_webhook";
+        /** HistoryEventOut */
+        HistoryEventOut: {
+            /** Id */
+            id: number;
+            origin: components["schemas"]["HistoryEventOrigin"];
+            /** Import Id */
+            import_id: number;
+            /** Chunk Id */
+            chunk_id: number | null;
+            /** Chunk Ordinal */
+            chunk_ordinal: number | null;
+            /** Webhook Event Id */
+            webhook_event_id: number | null;
+            kind: components["schemas"]["WaEventKind"];
+            result: components["schemas"]["WaEventResult"];
+            /** Category */
+            category: string | null;
+            /** Detail */
+            detail: string | null;
+            /** Occurred At */
+            occurred_at: string | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Message Id */
+            message_id: number | null;
+            /** Wamid Ref */
+            wamid_ref: string | null;
+        };
+        /** HistoryImportOut */
+        HistoryImportOut: {
+            /** Id */
+            id: number;
+            source: components["schemas"]["HistorySource"];
+            status: components["schemas"]["HistoryImportStatus"];
+            provider_status: components["schemas"]["HistoryProviderStatus"];
+            /** Error Code */
+            error_code: string | null;
+            /** Chunk Count */
+            chunk_count: number | null;
+            /** Message Count */
+            message_count: number | null;
+            /** Progress Max */
+            progress_max: number | null;
+            /** File Sha256 */
+            file_sha256: string | null;
+            /** File Bytes */
+            file_bytes: number | null;
+            /** Onboarded At */
+            onboarded_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+        };
+        /** HistoryImportReport */
+        HistoryImportReport: {
+            /** Import Id */
+            import_id: number;
+            source: components["schemas"]["HistorySource"];
+            status: components["schemas"]["HistoryImportStatus"];
+            /** Error Code */
+            error_code: string | null;
+            /** File Sha256 */
+            file_sha256: string | null;
+            /** Onboarded At */
+            onboarded_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            technical: components["schemas"]["TechnicalCompleteness"];
+            provider: components["schemas"]["ProviderCompleteness"];
+            provider_status: components["schemas"]["HistoryProviderStatus"];
+            media: components["schemas"]["MediaCounts"];
+            opt_out_candidates: components["schemas"]["OptOutCandidates"];
+            contacts: components["schemas"]["ContactBlocks"];
+            /** Excluded By Design */
+            excluded_by_design: string[];
+        };
+        /**
+         * HistoryImportStatus
+         * @description Processamento técnico da importação (completude técnica, §3.7 A do PLANO_M8_HISTORICO).
+         * @enum {string}
+         */
+        HistoryImportStatus: "received" | "validated" | "applying" | "applied" | "reconciled" | "failed" | "aborted";
+        /**
+         * HistoryProviderStatus
+         * @description O que o PROVEDOR entregou (completude do histórico, §3.7 B). Independe do status técnico.
+         * @enum {string}
+         */
+        HistoryProviderStatus: "unknown" | "complete" | "incomplete" | "declined" | "unavailable";
+        /** HistoryReconciliation */
+        HistoryReconciliation: {
+            /** Import Id */
+            import_id: number;
+            status: components["schemas"]["HistoryImportStatus"];
+            /** Source */
+            source: string;
+            provider: components["schemas"]["ReconciliationProvider"];
+            summary: components["schemas"]["ReconciliationSummary"];
+            /** Total */
+            total: number;
+            /** Conversations */
+            conversations: components["schemas"]["ConversationReconciliation"][];
+        };
+        /**
+         * HistorySource
+         * @enum {string}
+         */
+        HistorySource: "hub_file" | "webhook" | "synthetic_file";
         /** ImportIssue */
         ImportIssue: {
             /** Row */
@@ -881,6 +1449,20 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** InterestStage */
+        InterestStage: {
+            /** Count */
+            count: number;
+            /**
+             * Of
+             * @enum {string}
+             */
+            of: "eligible" | "accepted" | "delivered" | "replied";
+            /** Rate */
+            rate: number | null;
+            /** Over Replied */
+            over_replied: number | null;
+        };
         /** InvalidRow */
         InvalidRow: {
             /** Row */
@@ -890,22 +1472,112 @@ export interface components {
             /** Errors */
             errors: components["schemas"]["ValidationIssue"][];
         };
-        /** MessagingLimitOut */
-        MessagingLimitOut: {
-            /** Limit */
-            limit: number;
-            /** Used Last 24H */
-            used_last_24h: number;
-            /** Available Now */
-            available_now: number;
-            /** Days Needed */
-            days_needed: number;
+        /** Justification */
+        Justification: {
+            /** Reason */
+            reason: string;
+        };
+        /** ManualSales */
+        ManualSales: {
+            /** Count */
+            count: number;
+            /** Value Brl */
+            value_brl: string;
+            /** Note */
+            note: string;
+        };
+        /**
+         * MediaCounts
+         * @description M8.5: mídias das mensagens NOVAS da importação, pela descrição gravada (nunca há download).
+         */
+        MediaCounts: {
+            /** Referenced */
+            referenced: number;
+            /** Unavailable Placeholder */
+            unavailable_placeholder: number;
+            /** Unavailable No Media Id */
+            unavailable_no_media_id: number;
+            /** Unknown Type */
+            unknown_type: number;
+        };
+        /** NeedsReview */
+        NeedsReview: {
+            /** Count */
+            count: number;
+        };
+        /**
+         * NotAccepted
+         * @description Elegíveis sem wamid: nunca entram como enviadas.
+         */
+        NotAccepted: {
+            /** Failed */
+            failed: number;
+            /** Unknown */
+            unknown: number;
+            /** Waiting */
+            waiting: number;
+            /** Cancelled */
+            cancelled: number;
+        };
+        /**
+         * NotDelivered
+         * @description Aceitas sem entrega confirmada.
+         */
+        NotDelivered: {
+            /** Failed */
+            failed: number;
+            /** Rescheduled */
+            rescheduled: number;
+            /** Pending */
+            pending: number;
+        };
+        /** NumberSlotOut */
+        NumberSlotOut: {
+            /** Key */
+            key: string;
+            /**
+             * Next Slot At
+             * Format: date-time
+             */
+            next_slot_at: string;
+            /** Last Rate */
+            last_rate: number;
+        };
+        /** OfDuplicateLive */
+        OfDuplicateLive: {
+            /** Needs Review */
+            needs_review: number;
+        };
+        /**
+         * OfNew
+         * @description Subconjuntos de `new`: não somam com a partição e podem se sobrepor.
+         */
+        OfNew: {
+            /** Direction Unknown */
+            direction_unknown: number;
+            /** Needs Review */
+            needs_review: number;
+            /** Direction Unknown Now */
+            direction_unknown_now: number;
         };
         /**
          * OptInStatus
          * @enum {string}
          */
         OptInStatus: "unknown" | "opted_in" | "opted_out";
+        /** OptOutCandidates */
+        OptOutCandidates: {
+            /** Pending */
+            pending: number;
+            /** Confirmed By Person */
+            confirmed_by_person: number;
+            /** Dismissed By Person */
+            dismissed_by_person: number;
+            /** Auto Already Suppressed */
+            auto_already_suppressed: number;
+            /** Auto Direction Out */
+            auto_direction_out: number;
+        };
         /** OptOutIn */
         OptOutIn: {
             /** Note */
@@ -925,6 +1597,19 @@ export interface components {
         PauseIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** PhaseReport */
+        PhaseReport: {
+            /** Chunks */
+            chunks: number;
+            /** Chunk Orders */
+            chunk_orders: number[];
+            /** Without Order */
+            without_order: number;
+            /** Gaps Suspected */
+            gaps_suspected: number[];
+            /** Order Conflicts */
+            order_conflicts: number[];
         };
         /** PreviewHeader */
         PreviewHeader: {
@@ -979,6 +1664,150 @@ export interface components {
          * @enum {string}
          */
         Provider: "mock" | "meta" | "d360";
+        /** ProviderCompleteness */
+        ProviderCompleteness: {
+            state: components["schemas"]["HistoryProviderStatus"];
+            /** Final */
+            final: boolean;
+            /** Chunks */
+            chunks: number;
+            /** Chunks With Messages */
+            chunks_with_messages: number;
+            /** Progress Max */
+            progress_max: number | null;
+            /** Progress 100 Seen */
+            progress_100_seen: boolean;
+            /** Declined Chunks */
+            declined_chunks: number;
+            /** Provider Errors */
+            provider_errors: number;
+            /** Phases */
+            phases: {
+                [key: string]: components["schemas"]["PhaseReport"];
+            };
+            /** Chunks Without Phase */
+            chunks_without_phase: number;
+            /** Phases Without Chunks */
+            phases_without_chunks: number[];
+            /** Alerts */
+            alerts: string[];
+        };
+        /**
+         * QuarantineReason
+         * @description Por que um webhook_events saiu da fila sem ser processado. Cada motivo tem recuperação própria.
+         * @enum {string}
+         */
+        QuarantineReason: "channel_mismatch" | "invalid_format" | "processing_failed";
+        /** QueueOut */
+        QueueOut: {
+            /** Ready */
+            ready: number;
+            /** Scheduled */
+            scheduled: number;
+            /** Reserved */
+            reserved: number;
+            /** Authorized */
+            authorized: number;
+            /** Unknown */
+            unknown: number;
+            /** Oldest Ready Seconds */
+            oldest_ready_seconds: number | null;
+        };
+        /** RateApiConfig */
+        RateApiConfig: {
+            /** Number Key */
+            number_key: string;
+            /** Per Second */
+            per_second: number;
+            /** Coexistence */
+            coexistence: boolean;
+            /** Coexistence Max Per Second */
+            coexistence_max_per_second: number;
+            /** Max Start Lag Ms */
+            max_start_lag_ms: number;
+            /** Slot Interval Ms */
+            slot_interval_ms: number;
+            /** Max Effective Per Second */
+            max_effective_per_second: number;
+        };
+        /** RateLimitHitsOut */
+        RateLimitHitsOut: {
+            /** Key */
+            key: string;
+            /** Count */
+            count: number;
+            /** Window Start */
+            window_start: string | null;
+            /** Last At */
+            last_at: string | null;
+            /** Alerted */
+            alerted: boolean;
+        };
+        /** RateOut */
+        RateOut: {
+            api_config: components["schemas"]["RateApiConfig"];
+            /** Number Slots */
+            number_slots: components["schemas"]["NumberSlotOut"][];
+            /** Rate Limit Hits */
+            rate_limit_hits: components["schemas"]["RateLimitHitsOut"][];
+        };
+        /** ReadMin */
+        ReadMin: {
+            /** Count */
+            count: number;
+            /**
+             * Of
+             * @enum {string}
+             */
+            of: "eligible" | "accepted" | "delivered" | "replied";
+            /** Rate */
+            rate: number | null;
+            /**
+             * Indicative
+             * @default true
+             * @constant
+             */
+            indicative: true;
+        };
+        /**
+         * RealSendApiConfig
+         * @description Configuração deste processo da API: não prova o que os workers fazem (ver `workers`).
+         */
+        RealSendApiConfig: {
+            /** Provider */
+            provider: string;
+            /** Real Provider */
+            real_provider: boolean;
+            /** Enabled */
+            enabled: boolean;
+            /** Allowed */
+            allowed: boolean;
+        };
+        /** RealSendOut */
+        RealSendOut: {
+            api_config: components["schemas"]["RealSendApiConfig"];
+            workers: components["schemas"]["RealSendWorkers"];
+            /** Held Ready */
+            held_ready: number;
+            /** Warning */
+            warning: string | null;
+        };
+        /**
+         * RealSendWorkers
+         * @description Configuração EFETIVA dos workers ativos, do heartbeat de cada um.
+         */
+        RealSendWorkers: {
+            /** Active */
+            active: number;
+            /** Allowed */
+            allowed: number;
+            /** Blocked */
+            blocked: number;
+            /** Unknown */
+            unknown: number;
+            /** Consistent */
+            consistent: boolean;
+        };
         /** RecipientContact */
         RecipientContact: {
             /** Id */
@@ -1051,11 +1880,105 @@ export interface components {
          * @enum {string}
          */
         RecipientStatus: "draft" | "skipped" | "queued" | "sending" | "sent" | "delivered" | "read" | "failed" | "deferred" | "suppressed" | "cancelled" | "unknown";
+        /** ReconciliationBoundary */
+        ReconciliationBoundary: {
+            /** First Live After At */
+            first_live_after_at: string | null;
+            /** Gap Seconds */
+            gap_seconds: number | null;
+        };
+        /** ReconciliationFile */
+        ReconciliationFile: {
+            /** Items */
+            items: number;
+            /** Valid */
+            valid: number;
+            /** Invalid */
+            invalid: number;
+            /** Repeated In File */
+            repeated_in_file: number;
+            /** First At */
+            first_at: string | null;
+            /** Last At */
+            last_at: string | null;
+        };
+        /** ReconciliationProvider */
+        ReconciliationProvider: {
+            /** Scope */
+            scope: string;
+            /** State */
+            state: string;
+            /** Final */
+            final: boolean;
+        };
+        /** ReconciliationRows */
+        ReconciliationRows: {
+            /** Found */
+            found: number;
+            /** Missing */
+            missing: number;
+            /** By Origin */
+            by_origin: {
+                [key: string]: number;
+            };
+            /** Imported Here */
+            imported_here: number;
+            /** From Other Import */
+            from_other_import: number;
+            /** Overlap With Live */
+            overlap_with_live: number;
+            /** Direction Unknown */
+            direction_unknown: number;
+            /** Needs Review */
+            needs_review: {
+                [key: string]: number;
+            };
+        };
+        /** ReconciliationSummary */
+        ReconciliationSummary: {
+            /** Conversations */
+            conversations: number;
+            /** Assessment */
+            assessment: {
+                [key: string]: number;
+            };
+            /** Technical Consistent */
+            technical_consistent: number;
+            /** Unprovable */
+            unprovable: {
+                [key: string]: number;
+            };
+            /** Messages */
+            messages: {
+                [key: string]: number;
+            };
+            /** Rows Missing */
+            rows_missing: number;
+        };
+        /** ReconciliationTechnical */
+        ReconciliationTechnical: {
+            /** Consistent */
+            consistent: boolean;
+            /** Problems */
+            problems: string[];
+        };
         /**
          * SendEndpoint
          * @enum {string}
          */
         SendEndpoint: "messages" | "marketing_messages" | "mock";
+        /** Stage */
+        Stage: {
+            /** Count */
+            count: number;
+            /**
+             * Of
+             * @enum {string}
+             */
+            of: "eligible" | "accepted" | "delivered" | "replied";
+            /** Rate */
+            rate: number | null;
+        };
         /** StartIn */
         StartIn: {
             /**
@@ -1073,6 +1996,33 @@ export interface components {
              * @description Vazio = começar agora
              */
             scheduled_at?: string | null;
+        };
+        /** SuppressionCandidateOut */
+        SuppressionCandidateOut: {
+            /** Id */
+            id: number;
+            /** Contact Id */
+            contact_id: number;
+            /** Message Id */
+            message_id: number | null;
+            /** Occurred At */
+            occurred_at: string | null;
+            rule: components["schemas"]["CandidateRule"];
+            status: components["schemas"]["CandidateStatus"];
+            /** Decided By */
+            decided_by: number | null;
+            /** Decided At */
+            decided_at: string | null;
+            /** Reason */
+            reason: string | null;
+            auto_resolution: components["schemas"]["CandidateAutoResolution"] | null;
+            /** History Import Id */
+            history_import_id: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** SuppressionIn */
         SuppressionIn: {
@@ -1123,6 +2073,83 @@ export interface components {
          * @enum {string}
          */
         SuppressionSource: "button" | "keyword" | "webhook_error" | "manual" | "import";
+        /** SystemStatusOut */
+        SystemStatusOut: {
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /**
+             * Scope
+             * @default global
+             * @constant
+             */
+            scope: "global";
+            workers: components["schemas"]["WorkersOut"];
+            webhook: components["schemas"]["WebhookOut"];
+            queue: components["schemas"]["QueueOut"];
+            /** Events */
+            events: {
+                [key: string]: unknown;
+            };
+            messaging_limit: components["schemas"]["app__schemas__system__MessagingLimitOut"];
+            rate: components["schemas"]["RateOut"];
+            real_send: components["schemas"]["RealSendOut"];
+            /** Template Fatal */
+            template_fatal: components["schemas"]["TemplateFatalOut"][];
+            /** Alerts */
+            alerts: components["schemas"]["AlertOut"][];
+        };
+        /** TechnicalChunks */
+        TechnicalChunks: {
+            /** Registered */
+            registered: number;
+            /** Applied */
+            applied: number;
+            /** Invalid */
+            invalid: number;
+            /** Pending */
+            pending: number;
+            /** Partially Applied */
+            partially_applied: number;
+        };
+        /** TechnicalCompleteness */
+        TechnicalCompleteness: {
+            /** State */
+            state: string;
+            /** Complete */
+            complete: boolean;
+            /** Content */
+            content: string;
+            messages: components["schemas"]["TechnicalMessages"];
+            of_new: components["schemas"]["OfNew"];
+            of_duplicate_live: components["schemas"]["OfDuplicateLive"];
+            chunks: components["schemas"]["TechnicalChunks"];
+            checkpoint: components["schemas"]["Checkpoint"] | null;
+            failures: components["schemas"]["Failures"];
+            verification: components["schemas"]["Verification"];
+        };
+        /**
+         * TechnicalMessages
+         * @description Partição exata: received = new + duplicate_live + duplicate_import + invalid + unprocessed.
+         */
+        TechnicalMessages: {
+            /** Received */
+            received: number;
+            /** Processed */
+            processed: number;
+            /** New */
+            new: number;
+            /** Duplicate Live */
+            duplicate_live: number;
+            /** Duplicate Import */
+            duplicate_import: number;
+            /** Invalid */
+            invalid: number;
+            /** Unprocessed */
+            unprocessed: number;
+        };
         /** TemplateButtonOut */
         TemplateButtonOut: {
             /** Index */
@@ -1177,6 +2204,15 @@ export interface components {
              * @description Problemas que impedem o envio (status, recursos não suportados)
              */
             issues: string[];
+        };
+        /** TemplateFatalOut */
+        TemplateFatalOut: {
+            /** Campaign Id */
+            campaign_id: number;
+            /** Count */
+            count: number;
+            /** Last At */
+            last_at: string | null;
         };
         /** TemplateOut */
         TemplateOut: {
@@ -1333,6 +2369,218 @@ export interface components {
              */
             level: "error" | "warning";
         };
+        /** Verification */
+        Verification: {
+            /** New Events */
+            new_events: number;
+            /** New Message Rows */
+            new_message_rows: number;
+            /** Duplicate Live Events */
+            duplicate_live_events: number;
+            /** Invalid Events */
+            invalid_events: number;
+            /** Consistent */
+            consistent: boolean;
+        };
+        /**
+         * WaEventKind
+         * @enum {string}
+         */
+        WaEventKind: "status" | "inbound" | "echo" | "history" | "provider_error" | "template_status" | "state_sync" | "invalid" | "unknown";
+        /** WaEventOut */
+        WaEventOut: {
+            /** Id */
+            id: number;
+            kind: components["schemas"]["WaEventKind"];
+            result: components["schemas"]["WaEventResult"];
+            /** Detail */
+            detail: string | null;
+            /** Occurred At */
+            occurred_at: string | null;
+            /** Campaign Recipient Id */
+            campaign_recipient_id: number | null;
+            /** Rematch Attempts */
+            rematch_attempts: number;
+        };
+        /**
+         * WaEventResult
+         * @enum {string}
+         */
+        WaEventResult: "applied" | "recorded" | "ignored_regression" | "unmatched" | "orphan" | "conflict" | "needs_review" | "invalid";
+        /** WeakReplies */
+        WeakReplies: {
+            /** Count */
+            count: number;
+            /** Recipients */
+            recipients: number;
+            /** Note */
+            note: string;
+        };
+        /** WebhookEventDetail */
+        WebhookEventDetail: {
+            /** Id */
+            id: number;
+            /** Provider */
+            provider: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /** Processed At */
+            processed_at: string | null;
+            /** Attempts */
+            attempts: number;
+            /** Error */
+            error: string | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Quarantined At */
+            quarantined_at: string | null;
+            quarantine_reason: components["schemas"]["QuarantineReason"] | null;
+            /** Quarantine Detail */
+            quarantine_detail: string | null;
+            /** Dismissed At */
+            dismissed_at: string | null;
+            /**
+             * Carries History
+             * @default false
+             */
+            carries_history: boolean;
+            /** Body Sha256 */
+            body_sha256: string;
+            /** Raw Present */
+            raw_present: boolean;
+            /** Raw Sha256 Ok */
+            raw_sha256_ok: boolean | null;
+            /** Raw Expires At */
+            raw_expires_at: string | null;
+            /** Channel Ok */
+            channel_ok: boolean | null;
+            /** Wa Events */
+            wa_events: components["schemas"]["WaEventOut"][];
+        };
+        /** WebhookEventOut */
+        WebhookEventOut: {
+            /** Id */
+            id: number;
+            /** Provider */
+            provider: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /** Processed At */
+            processed_at: string | null;
+            /** Attempts */
+            attempts: number;
+            /** Error */
+            error: string | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Quarantined At */
+            quarantined_at: string | null;
+            quarantine_reason: components["schemas"]["QuarantineReason"] | null;
+            /** Quarantine Detail */
+            quarantine_detail: string | null;
+            /** Dismissed At */
+            dismissed_at: string | null;
+            /**
+             * Carries History
+             * @default false
+             */
+            carries_history: boolean;
+        };
+        /** WebhookOut */
+        WebhookOut: {
+            /** Last Received At */
+            last_received_at: string | null;
+            /** Age Seconds */
+            age_seconds: number | null;
+        };
+        /** WorkerOut */
+        WorkerOut: {
+            /** Worker Id */
+            worker_id: string;
+            /** Host */
+            host: string | null;
+            /** Pid */
+            pid: number | null;
+            /** Version */
+            version: string | null;
+            /** Provider */
+            provider: string | null;
+            /** Event Processor */
+            event_processor: boolean | null;
+            rate: components["schemas"]["WorkerRate"];
+            real_send: components["schemas"]["WorkerRealSend"];
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Age Seconds */
+            age_seconds: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "silent" | "stopped";
+        };
+        /** WorkerRate */
+        WorkerRate: {
+            /** Number Key */
+            number_key?: string | null;
+            /** Per Second */
+            per_second?: number | null;
+            /** Coexistence */
+            coexistence?: boolean | null;
+            /** Max Start Lag Ms */
+            max_start_lag_ms?: number | null;
+        };
+        /**
+         * WorkerRealSend
+         * @description T11, do heartbeat do worker. Tudo None = worker antigo, sem o campo (tratado como desconhecido).
+         */
+        WorkerRealSend: {
+            /** Real Provider */
+            real_provider?: boolean | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Allowed */
+            allowed?: boolean | null;
+        };
+        /** WorkersOut */
+        WorkersOut: {
+            /** Active */
+            active: number;
+            /** Silent After Seconds */
+            silent_after_seconds: number;
+            /** Rate Config Consistent */
+            rate_config_consistent: boolean;
+            /** Items */
+            items: components["schemas"]["WorkerOut"][];
+        };
+        /** MessagingLimitOut */
+        app__schemas__campaigns__MessagingLimitOut: {
+            /** Limit */
+            limit: number;
+            /** Used Last 24H */
+            used_last_24h: number;
+            /** Available Now */
+            available_now: number;
+            /** Days Needed */
+            days_needed: number;
+        };
+        /** MessagingLimitOut */
+        app__schemas__system__MessagingLimitOut: {
+            /** Used Last 24H */
+            used_last_24h: number;
+            /** Limit */
+            limit: number;
+            /** Last Worker Check */
+            last_worker_check: {
+                [key: string]: unknown;
+            } | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -1358,6 +2606,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
+                };
+            };
+        };
+    };
+    receive_whatsapp_webhook_webhooks_whatsapp_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -2198,6 +3466,37 @@ export interface operations {
             };
         };
     };
+    campaign_funnel_campaigns__campaign_id__funnel_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunnelOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_recipient_campaigns__campaign_id__preview_get: {
         parameters: {
             query?: {
@@ -2392,6 +3691,395 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list__admin_webhook_events_get: {
+        parameters: {
+            query?: {
+                state?: components["schemas"]["EventState"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEventOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    detail_admin_webhook_events__event_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEventDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    requeue_admin_webhook_events__event_id__requeue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Justification"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEventOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_admin_webhook_events__event_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Justification"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEventOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list__admin_history_imports_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                before_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryImportOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    detail_admin_history_imports__import_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryImportReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    events_admin_history_imports__import_id__events_get: {
+        parameters: {
+            query?: {
+                kind?: components["schemas"]["WaEventKind"] | null;
+                category?: string | null;
+                after_id?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryEventOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    conversations_admin_history_imports__import_id__conversations_get: {
+        parameters: {
+            query?: {
+                attention_only?: boolean;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryReconciliation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list__suppression_candidates_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["CandidateStatus"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuppressionCandidateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_suppression_candidates__candidate_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Justification"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuppressionCandidateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_suppression_candidates__candidate_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Justification"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuppressionCandidateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    system_status_system_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemStatusOut"];
                 };
             };
         };

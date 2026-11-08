@@ -1,5 +1,6 @@
 """Interface única dos provedores WhatsApp + utilitários HTTP compartilhados."""
 
+from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -12,6 +13,7 @@ from app.models.enums import (
     TemplateStatus,
 )
 from app.providers.errors import error_from_exception, parse_error, send_error_from_exception
+from app.providers.permits import not_sent, permit_post, send_disabled
 from app.providers.types import (
     ErrorKind,
     InvalidProviderTemplate,
@@ -80,6 +82,8 @@ async def post_message(
     headers: dict[str, str],
     payload: dict[str, Any],
     endpoint: SendEndpoint,
+    *,
+    real_send_allowed: Callable[[], bool],
 ) -> SendResult:
     """POST de envio na Cloud API. Nunca levanta exceção e NUNCA reenvia.
 
@@ -91,6 +95,15 @@ async def post_message(
     - 5xx sem erro estruturado (502/504 de gateway, HTML) → UNKNOWN.
     - Exceção: conexão não estabelecida → REJECTED/RETRYABLE; depois do envio → UNKNOWN.
     """
+    # T11: a trava global de envio real é conferida antes da cerca (não gasta vaga à toa) e de novo depois
+    # dela, porque a cerca pode esperar uma vaga (fallback, send_test). É lida na hora, nunca guardada.
+    if not real_send_allowed():
+        return send_disabled(endpoint)
+    # Último ponto antes do HTTP: a cerca de ritmo do número (M1b.1). Sem permissão, nada sai.
+    if not await permit_post():
+        return not_sent(endpoint)
+    if not real_send_allowed():
+        return send_disabled(endpoint)
     try:
         response = await client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as exc:

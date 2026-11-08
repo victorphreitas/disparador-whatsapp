@@ -52,9 +52,9 @@ describe('formatPercent', () => {
 
 describe('telefones', () => {
   it('mascara o miolo', () => {
-    expect(maskPhone('5521997436706')).toBe('5521*****6706')
-    expect(maskPhone('552197436706')).toBe('5521****6706')
-    expect(maskPhone('+55 (21) 99743-6706')).toBe('5521*****6706')
+    expect(maskPhone('5521987654101')).toBe('5521*****4101')
+    expect(maskPhone('552187654101')).toBe('5521****4101')
+    expect(maskPhone('+55 (21) 98765-4101')).toBe('5521*****4101')
   })
 
   it('não vaza número curto', () => {
@@ -62,7 +62,7 @@ describe('telefones', () => {
   })
 
   it('formata celular e fixo BR', () => {
-    expect(formatPhone('5521997436706')).toBe('(21) 99743-6706')
+    expect(formatPhone('5521987654101')).toBe('(21) 98765-4101')
     expect(formatPhone('552133334444')).toBe('(21) 3333-4444')
   })
 

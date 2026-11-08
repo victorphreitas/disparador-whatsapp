@@ -1,0 +1,19 @@
+# SÓ para a validação sintética (infra/homolog/check_synthetic.py), nunca na homologação real.
+# Garante que nenhuma chamada sai para a 360dialog ou para a Meta, mesmo com WA_PROVIDER=d360 e uma chave fictícia:
+# os hosts dos provedores resolvem para 0.0.0.0 dentro dos contêineres (conexão recusada na hora).
+x-blackhole: &blackhole
+  - "waba-v2.360dialog.io:0.0.0.0"
+  - "waba-sandbox.360dialog.io:0.0.0.0"
+  - "hub.360dialog.io:0.0.0.0"
+  - "hub.360dialog.com:0.0.0.0"
+  - "graph.facebook.com:0.0.0.0"
+
+services:
+  api:
+    extra_hosts: *blackhole
+  worker:
+    extra_hosts: *blackhole
+  migrate:
+    extra_hosts: *blackhole
+  tools:
+    extra_hosts: *blackhole

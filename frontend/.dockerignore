@@ -1,0 +1,9 @@
+# Contexto de build do frontend: código e lockfile. Nada de node_modules, build anterior ou .env local.
+node_modules
+dist
+coverage
+playwright-report
+test-results
+.env
+.env.*
+*.log

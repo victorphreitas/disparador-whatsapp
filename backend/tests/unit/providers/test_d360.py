@@ -236,7 +236,7 @@ NO_FALLBACK_CASES = [
     case("403 com código listado", 403, R, ErrorKind.ACCOUNT_FATAL, **api_error(NOT_ONBOARDED)),
     case("429 com código listado", 429, R, ErrorKind.RETRYABLE, **api_error(NOT_ONBOARDED)),
     case("429 throughput", 429, R, ErrorKind.RETRYABLE, **api_error(130429)),
-    case("mapeado 131026", 400, R, ErrorKind.SUPPRESS_CONTACT, **api_error(131026)),
+    case("mapeado 131026", 400, R, ErrorKind.BLOCK_DELIVERY, **api_error(131026)),
     case("mapeado 132001", 400, R, ErrorKind.TEMPLATE_FATAL, **api_error(132001)),
     case("502 de gateway", 502, U, ErrorKind.OUTCOME_UNKNOWN, text="<html>Bad Gateway</html>"),
     case("500 com erro da API", 500, R, ErrorKind.RETRYABLE, **api_error(131000)),

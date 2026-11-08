@@ -77,8 +77,8 @@ export function CostSummary({
       {!error && estimate && limit && (
         <>
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
-            <Fact label="Destinatários válidos">{estimate.valid.toLocaleString('pt-BR')}</Fact>
-            <Fact label="Ignorados na validação">{skipped.toLocaleString('pt-BR')}</Fact>
+            <Fact label="Prontos para envio">{estimate.valid.toLocaleString('pt-BR')}</Fact>
+            <Fact label="Não serão enviados">{skipped.toLocaleString('pt-BR')}</Fact>
             <Fact label="Entregas esperadas">
               {estimate.expected_delivered.toLocaleString('pt-BR')}
             </Fact>
@@ -120,7 +120,7 @@ export function CostSummary({
           )}
           <p className="text-xs text-muted-foreground">
             Estimativa pela tabela de preços do sistema, não é o valor cobrado. O custo real só é
-            conhecido depois do envio.
+            conhecido depois do envio. Os mesmos preços estimados valem para o teto durante o envio.
           </p>
         </>
       )}

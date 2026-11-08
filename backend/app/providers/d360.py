@@ -13,6 +13,7 @@ from app.providers.d360_sandbox_templates import D360_SANDBOX_TEMPLATES
 from app.providers.errors import ERROR_TABLE
 from app.providers.payload import build_marketing_messages_payload, build_template_payload, build_text_payload
 from app.providers.types import (
+    NOT_STARTED_KINDS,
     ErrorKind,
     ProviderRequestError,
     ProviderTemplate,
@@ -50,6 +51,10 @@ class D360Provider:
     def _headers(self) -> dict[str, str]:
         return {"D360-API-KEY": self._settings.d360_api_key.get_secret_value()}
 
+    def _real_send_allowed(self) -> bool:
+        """T11: lido na hora de cada POST, inclusive o do fallback (nunca guardado). Vale no sandbox."""
+        return self._settings.wa_real_send_enabled is True
+
     @property
     def _messages_url(self) -> str:
         return f"{self._base}{self._settings.d360_messages_path}"
@@ -62,7 +67,9 @@ class D360Provider:
         )
 
     async def _post(self, url: str, payload: dict[str, Any], endpoint: SendEndpoint) -> SendResult:
-        result = await post_message(self._client, url, self._headers, payload, endpoint)
+        result = await post_message(
+            self._client, url, self._headers, payload, endpoint, real_send_allowed=self._real_send_allowed
+        )
         return self._apply_sandbox_semantics(result) if self.is_sandbox else result
 
     def _apply_sandbox_semantics(self, result: SendResult) -> SendResult:
@@ -96,7 +103,35 @@ class D360Provider:
             code=result.error.code if result.error else None,
         )
         # UMA única vez por /messages; o custo deste envio terá +7% (D360_MARKETING_SURCHARGE_PCT).
-        return await self._post(self._messages_url, build_template_payload(req), SendEndpoint.MESSAGES)
+        # É um 2º POST: passa de novo pela cerca de ritmo e consome outra vaga do número (M1b.1).
+        fallback = await self._post(self._messages_url, build_template_payload(req), SendEndpoint.MESSAGES)
+        if fallback.error is not None and fallback.error.kind in NOT_STARTED_KINDS:
+            # O 2º POST não começou (sem vaga do número: worker parando ou limitador indisponível; ou a trava
+            # de envio real, T11) e o 1º foi recusado com prova: nada saiu. A linha volta à fila sem gastar
+            # tentativa (mesmo tipo do 2º). Devolver a recusa do 1º faria um código que só pedia o fallback
+            # virar falha definitiva.
+            first = result.error
+            reason = (
+                "foi bloqueado pela trava de envio real (WA_REAL_SEND_ENABLED=false)"
+                if fallback.error.kind is ErrorKind.SEND_DISABLED
+                else "ficou sem vaga de ritmo"
+            )
+            return fallback.model_copy(
+                update={
+                    "http_status": result.http_status,
+                    "endpoint_used": result.endpoint_used,
+                    "error": fallback.error.model_copy(
+                        update={
+                            "title": f"Envio não concluído: o fallback para /messages {reason}",
+                            "message": (
+                                f"/marketing_messages recusou com o código {first.code if first else None}; "
+                                "/messages não foi chamado"
+                            ),
+                        }
+                    ),
+                }
+            )
+        return fallback
 
     def _should_fallback(self, result: SendResult) -> bool:
         """Fallback só com condições EXPLÍCITAS (a 360dialog não documenta os códigos de erro do MM).

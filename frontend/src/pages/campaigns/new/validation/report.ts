@@ -1,7 +1,7 @@
 import type { UploadResult } from '@/api/campaigns'
 import { maskPhone } from '@/lib/format'
 
-import { isWarningCode, reasonLabel } from '../reasons'
+import { isProtectionCode, isWarningCode, reasonLabel } from '../reasons'
 
 export interface ReasonCount {
   code: string
@@ -23,6 +23,18 @@ export function splitReasons(byReason: UploadResult['by_reason']) {
   return {
     errors: toReasons(entries.filter(([code]) => !isWarningCode(code))),
     warnings: toReasons(entries.filter(([code]) => isWarningCode(code))),
+  }
+}
+
+/**
+ * Separa as exclusões em problemas do arquivo (ou do mapeamento) e proteções de contato, que dependem do
+ * cadastro e de campanhas anteriores. Código desconhecido conta como problema do arquivo.
+ */
+export function groupExclusions(byReason: UploadResult['by_reason']) {
+  const { errors } = splitReasons(byReason)
+  return {
+    file: errors.filter(({ code }) => !isProtectionCode(code)),
+    protection: errors.filter(({ code }) => isProtectionCode(code)),
   }
 }
 

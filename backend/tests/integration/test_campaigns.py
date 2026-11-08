@@ -192,7 +192,7 @@ async def _sent_elsewhere(
     await session.commit()
 
 
-VALID_ROW = "21997436706;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;academia"
+VALID_ROW = "21987654101;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;academia"
 
 
 # ---------------- CRUD e permissões ----------------
@@ -283,10 +283,10 @@ async def test_every_validation_rule(
     campaign_id = await _create(client, headers)
     lines = [
         VALID_ROW,  # 2 válida
-        "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",  # 3
+        "8765-4101;Sem DDD;sim;oferta_produto;;a;b;c;;",  # 3
         "21988887777;Bia;não;oferta_produto;;a;b;c;;",  # 4
         "21911112222;Supr;sim;oferta_produto;;a;b;c;;",  # 5
-        "552197436706;Ana de novo;sim;oferta_produto;;a;b;c;;",  # 6 mesma Ana sem o 9
+        "552187654101;Ana de novo;sim;oferta_produto;;a;b;c;;",  # 6 mesma Ana sem o 9
         "21977776666;Caio;sim;nao_existe;;a;b;c;;",  # 7
         "21966665555;Duda;sim;promo_pendente;;Duda;;;;",  # 8
         "21944443333;Edu;sim;reativacao_cliente;;Edu;sobrando;;;",  # 9
@@ -333,11 +333,11 @@ async def test_every_validation_rule(
     assert len(recipients) == 14  # a duplicada vira linha de relatório, sem contato
     by_row = {r.row_number: r for r in recipients}
     duplicate = by_row[6]
-    assert (duplicate.contact_id, duplicate.template_id, duplicate.raw_phone) == (None, None, "552197436706")
+    assert (duplicate.contact_id, duplicate.template_id, duplicate.raw_phone) == (None, None, "552187654101")
     assert duplicate.status is RecipientStatus.SKIPPED
     assert {row for row, r in by_row.items() if r.status is RecipientStatus.DRAFT} == {2, 12, 14, 15}
     invalid_phone = by_row[3]
-    assert invalid_phone.contact_id is None and invalid_phone.raw_phone == "9743-6706"
+    assert invalid_phone.contact_id is None and invalid_phone.raw_phone == "8765-4101"
     assert by_row[7].template_id is None and by_row[7].contact_id is not None
     assert by_row[2].params == ["Ana", "JBL Flip", "sexta"]
     juca = by_row[14]
@@ -360,7 +360,7 @@ async def test_every_validation_rule(
             )
 
     # O contato do CSV foi criado/atualizado pelo B06 (atributos, opt-in).
-    ana = (await db_session.scalars(select(Contact).where(Contact.phone_e164 == "5521997436706"))).one()
+    ana = (await db_session.scalars(select(Contact).where(Contact.phone_e164 == "5521987654101"))).one()
     assert ana.attributes == {"segmento": "academia"} and ana.opt_in_status is OptInStatus.OPTED_IN
 
 
@@ -370,7 +370,7 @@ async def test_upload_is_idempotent_and_updates_draft_or_skipped_rows(
     campaign_id = await _create(client, headers)
     lines = [
         VALID_ROW,
-        "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",
+        "8765-4101;Sem DDD;sim;oferta_produto;;a;b;c;;",
         "21988887777;Bia;;oferta_produto;;a;b;c;;",
     ]
     first = (await _upload(client, headers, campaign_id, lines)).json()
@@ -391,7 +391,7 @@ async def test_upload_is_idempotent_and_updates_draft_or_skipped_rows(
 async def test_named_template_with_fixed_mapping_and_header_text(
     client: AsyncClient, db_session: AsyncSession, headers: dict[str, str], templates: dict[str, Template]
 ) -> None:
-    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=True, source="s")
     await db_session.commit()
     campaign_id = await _create(client, headers)
     mapping = {
@@ -403,7 +403,7 @@ async def test_named_template_with_fixed_mapping_and_header_text(
     }
     body = (
         await _upload(
-            client, headers, campaign_id, ["21997436706;Ana;123"], mapping, header="telefone;nome;pedido"
+            client, headers, campaign_id, ["21987654101;Ana;123"], mapping, header="telefone;nome;pedido"
         )
     ).json()
     assert body["valid"] == 1, body
@@ -418,7 +418,7 @@ async def test_named_template_with_fixed_mapping_and_header_text(
     wrong = {**mapping, "params": {"mode": "positional", "columns": ["nome"]}}
     body = (
         await _upload(
-            client, headers, campaign_id, ["21997436706;Ana;123"], wrong, header="telefone;nome;pedido"
+            client, headers, campaign_id, ["21987654101;Ana;123"], wrong, header="telefone;nome;pedido"
         )
     ).json()
     assert body["by_reason"] == {"PARAM_COUNT_MISMATCH": 1}
@@ -459,7 +459,7 @@ async def test_list_export_and_preview(
         campaign_id,
         [
             VALID_ROW,
-            "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",
+            "8765-4101;Sem DDD;sim;oferta_produto;;a;b;c;;",
             "21977776666;Caio;sim;nao_existe;;a;b;c;;",
         ],
     )
@@ -470,8 +470,8 @@ async def test_list_export_and_preview(
     assert listing["total"] == 2
     found = (await client.get(f"/campaigns/{campaign_id}/recipients?q=Caio", headers=headers)).json()
     assert [item["contact"]["name"] for item in found["items"]] == ["Caio"]
-    by_raw = (await client.get(f"/campaigns/{campaign_id}/recipients?q=9743-6706", headers=headers)).json()
-    assert {item["raw_phone"] for item in by_raw["items"]} >= {"9743-6706"}
+    by_raw = (await client.get(f"/campaigns/{campaign_id}/recipients?q=8765-4101", headers=headers)).json()
+    assert {item["raw_phone"] for item in by_raw["items"]} >= {"8765-4101"}
 
     export = await client.get(f"/campaigns/{campaign_id}/recipients/export.csv", headers=headers)
     assert export.status_code == 200 and export.headers["content-type"].startswith("text/csv")
@@ -479,7 +479,7 @@ async def test_list_export_and_preview(
     assert text.startswith("﻿linha;telefone;nome;codigos;motivos\r\n")
     rows = text.strip().split("\r\n")[1:]
     assert rows == [
-        "3;9743-6706;;INVALID_PHONE;Telefone inválido: falta DDD.",
+        "3;8765-4101;;INVALID_PHONE;Telefone inválido: falta DDD.",
         "4;21977776666;Caio;TEMPLATE_NOT_FOUND;Template 'nao_existe' (pt_BR) não encontrado.",
     ]
 
@@ -626,7 +626,7 @@ async def test_start_now_queues_valid_rows_and_locks_the_draft(
     templates: dict[str, Template],
 ) -> None:
     campaign_id = await _create(client, headers, budget_cap_usd="1")
-    await _upload(client, headers, campaign_id, [VALID_ROW, "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;"])
+    await _upload(client, headers, campaign_id, [VALID_ROW, "8765-4101;Sem DDD;sim;oferta_produto;;a;b;c;;"])
     before = datetime.now(UTC)
     response = await _start(client, headers, campaign_id)
     assert response.status_code == 200, response.text
@@ -739,7 +739,8 @@ async def test_recipients_expose_progress_and_error_in_portuguese(
     assert items[0]["sent_at"].startswith("2026-10-30T14:31")
     assert items[1]["last_error_code"] == 131026
     assert items[1]["error_title_pt"].startswith("Mensagem não entregável")
-    assert "suprimido" in items[1]["error_action_pt"]
+    assert "bloqueados" in items[1]["error_action_pt"]  # 131026 é bloqueio técnico, não supressão
+    assert "consentimento do contato não muda" in items[1]["error_action_pt"]
 
 
 async def test_failures_are_grouped_by_code_with_portuguese_texts(
@@ -881,11 +882,11 @@ async def test_example_csv_from_docs(
 # ---------------- precedência do opt-in do arquivo sobre o cadastro ----------------
 
 
-def _opt_in_row(value: str, phone: str = "21997436706") -> str:
+def _opt_in_row(value: str, phone: str = "21987654101") -> str:
     return f"{phone};Ana;{value};oferta_produto;;Ana;JBL Flip;sexta;;"
 
 
-async def _contact(session: AsyncSession, phone: str = "5521997436706") -> Contact | None:
+async def _contact(session: AsyncSession, phone: str = "5521987654101") -> Contact | None:
     return (
         await session.scalars(
             select(Contact).where(Contact.phone_e164 == phone).execution_options(populate_existing=True)
@@ -913,7 +914,7 @@ async def test_refusal_blocks_the_row_and_keeps_the_previous_consent(
     headers: dict[str, str],
     templates: dict[str, Template],
 ) -> None:
-    before = (await upsert_contact(db_session, "21997436706", opt_in=True, source="origem")).contact
+    before = (await upsert_contact(db_session, "21987654101", opt_in=True, source="origem")).contact
     opt_in_at = before.opt_in_at
     await db_session.commit()
     campaign_id = await _create(client, headers)
@@ -952,7 +953,7 @@ async def test_positive_value_makes_the_row_eligible(  # C
     templates: dict[str, Template],
 ) -> None:
     if prior:
-        await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+        await upsert_contact(db_session, "21987654101", opt_in=True, source="s")
         await db_session.commit()
     campaign_id = await _create(client, headers)
 
@@ -983,7 +984,7 @@ async def test_unmapped_opt_in_column_keeps_consulting_the_registry(  # E
     headers: dict[str, str],
     templates: dict[str, Template],
 ) -> None:
-    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=prior or None, source="s")
     await db_session.commit()
     campaign_id = await _create(client, headers)
     mapping = {**MAPPING, "opt_in_col": None}
@@ -1002,7 +1003,7 @@ async def test_suppression_beats_a_positive_value(  # F
     headers: dict[str, str],
     templates: dict[str, Template],
 ) -> None:
-    change = await upsert_contact(db_session, "21997436706", opt_in=registered or None, source="s")
+    change = await upsert_contact(db_session, "21987654101", opt_in=registered or None, source="s")
     if not registered:
         change.contact.opt_in_status = OptInStatus.OPTED_OUT
     await add_suppression(
@@ -1032,7 +1033,7 @@ async def test_empty_cell_never_authorizes_and_keeps_the_registry(  # G
     templates: dict[str, Template],
 ) -> None:
     """Vazio é falta de informação: não concede nem revoga. Vale o que o cadastro já tinha."""
-    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=prior or None, source="s")
     await db_session.commit()
     campaign_id = await _create(client, headers)
 
@@ -1056,7 +1057,7 @@ async def test_opt_in_values_keep_the_normalization(  # H
     headers: dict[str, str],
     templates: dict[str, Template],
 ) -> None:
-    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=True, source="s")
     await db_session.commit()
     campaign_id = await _create(client, headers)
 
@@ -1079,11 +1080,11 @@ async def test_repeated_phone_with_a_refusal_never_passes(
     headers: dict[str, str],
     templates: dict[str, Template],
 ) -> None:
-    await upsert_contact(db_session, "21997436706", opt_in=prior or None, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=prior or None, source="s")
     await db_session.commit()
     campaign_id = await _create(client, headers)
     # A segunda linha é o mesmo número, sem o 9º dígito.
-    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552197436706")]
+    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552187654101")]
 
     body = (await _upload(client, headers, campaign_id, lines)).json()
 
@@ -1097,13 +1098,13 @@ async def test_repeated_phone_with_a_refusal_never_passes(
 async def test_contact_import_still_downgrades_on_explicit_no(
     client: AsyncClient, db_session: AsyncSession, headers: dict[str, str]
 ) -> None:
-    await upsert_contact(db_session, "21997436706", opt_in=True, source="s")
+    await upsert_contact(db_session, "21987654101", opt_in=True, source="s")
     await db_session.commit()
 
     response = await client.post(
         "/contacts/import",
         headers=headers,
-        files={"file": ("c.csv", b"telefone;opt_in\n21997436706;nao\n", "text/csv")},
+        files={"file": ("c.csv", b"telefone;opt_in\n21987654101;nao\n", "text/csv")},
         data={"mapping": json.dumps({"phone_col": "telefone", "opt_in_col": "opt_in"})},
     )
 
@@ -1119,7 +1120,7 @@ async def _suppress(
     session: AsyncSession, *, opt_in: bool | None = None, status: OptInStatus | None = None
 ) -> tuple[OptInStatus, datetime | None, str | None]:
     """Contato suprimido no estado pedido. Devolve os campos de consentimento, para comparar depois."""
-    contact = (await upsert_contact(session, "21997436706", opt_in=opt_in, source="origem")).contact
+    contact = (await upsert_contact(session, "21987654101", opt_in=opt_in, source="origem")).contact
     if status is not None:
         contact.opt_in_status = status
     await add_suppression(
@@ -1171,12 +1172,12 @@ async def test_suppressed_number_without_contact_does_not_gain_consent(
 ) -> None:
     # Supressão gravada no número com 9º dígito; o arquivo traz a variante sem ele.
     await add_suppression(
-        db_session, "5521997436706", reason=SuppressionReason.MANUAL, source=SuppressionSource.MANUAL
+        db_session, "5521987654101", reason=SuppressionReason.MANUAL, source=SuppressionSource.MANUAL
     )
     await db_session.commit()
     campaign_id = await _create(client, headers)
 
-    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim", "552197436706")])).json()
+    body = (await _upload(client, headers, campaign_id, [_opt_in_row("sim", "552187654101")])).json()
 
     assert body["by_reason"] == {"NO_OPT_IN": 1, "SUPPRESSED": 1}
     contact = await _contact(db_session)
@@ -1201,7 +1202,7 @@ async def test_repeated_suppressed_phone_keeps_consent(
 ) -> None:
     before = await _suppress(db_session, opt_in=opt_in)
     campaign_id = await _create(client, headers)
-    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552197436706")]
+    lines = [_opt_in_row(values[0]), _opt_in_row(values[1], "552187654101")]
 
     body = (await _upload(client, headers, campaign_id, lines)).json()
 
@@ -1302,7 +1303,7 @@ async def test_contact_import_of_a_suppressed_contact_is_unchanged(
     response = await client.post(
         "/contacts/import",
         headers=headers,
-        files={"file": ("c.csv", b"telefone;opt_in\n21997436706;sim\n", "text/csv")},
+        files={"file": ("c.csv", b"telefone;opt_in\n21987654101;sim\n", "text/csv")},
         data={"mapping": json.dumps({"phone_col": "telefone", "opt_in_col": "opt_in"})},
     )
 
@@ -1331,8 +1332,8 @@ async def test_duplicate_phone_with_conflicting_opt_in_never_stays_pending(
         (before,) = await _recipients(db_session, campaign_id)
         assert before.status is RecipientStatus.DRAFT
 
-    yes = "21997436706;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;"
-    no = "552197436706;Ana;não;oferta_produto;;Ana;JBL Flip;sexta;;"  # mesmo número, sem o 9º dígito
+    yes = "21987654101;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;"
+    no = "552187654101;Ana;não;oferta_produto;;Ana;JBL Flip;sexta;;"  # mesmo número, sem o 9º dígito
     lines = [yes, no] if order == "sim_then_nao" else [no, yes]
     body = (await _upload(client, headers, campaign_id, lines)).json()
     assert (body["total"], body["valid"], body["skipped"]) == (2, 0, 2)
@@ -1345,7 +1346,7 @@ async def test_duplicate_phone_with_conflicting_opt_in_never_stays_pending(
     contact = (
         await db_session.scalars(
             select(Contact)
-            .where(Contact.phone_e164 == "5521997436706")
+            .where(Contact.phone_e164 == "5521987654101")
             .execution_options(populate_existing=True)
         )
     ).one()
@@ -1379,9 +1380,9 @@ async def test_start_queue_invariants(
             VALID_ROW,
             "21955556666;Hugo;sim;oferta_produto;;Hugo;b;c;;",
             "21912342222;Lia;sim;reativacao_cliente;;Lia;;;;",
-            "552197436706;Ana de novo;sim;oferta_produto;;a;b;c;;",  # duplicada
+            "552187654101;Ana de novo;sim;oferta_produto;;a;b;c;;",  # duplicada
             "21988887777;Bia;não;oferta_produto;;a;b;c;;",  # sem opt-in
-            "9743-6706;Sem DDD;sim;oferta_produto;;a;b;c;;",  # sem contato
+            "8765-4101;Sem DDD;sim;oferta_produto;;a;b;c;;",  # sem contato
         ],
     )
     before = {r.id: r.status for r in await _recipients(db_session, campaign_id)}
@@ -1903,7 +1904,7 @@ async def test_authentication_category_is_blocked(
 ) -> None:
     campaign_id = await _create(client, headers)
     body = (
-        await _upload(client, headers, campaign_id, ["21997436706;Ana;sim;codigo_acesso;;123456;;;;"])
+        await _upload(client, headers, campaign_id, ["21987654101;Ana;sim;codigo_acesso;;123456;;;;"])
     ).json()
     assert body["valid"] == 0 and body["by_reason"] == {"TEMPLATE_CATEGORY_UNSUPPORTED": 1}
     message = body["sample_invalid"][0]["errors"][0]["message"]
@@ -1985,12 +1986,12 @@ async def test_upload_and_get_return_the_same_version(
         pytest.param([VALID_ROW], [HUGO_ROW], id="mesma_quantidade_outros_contatos"),
         pytest.param(
             [VALID_ROW],
-            ["21997436706;Ana;sim;oferta_produto;;Ana;JBL Boombox;sexta;;academia"],
+            ["21987654101;Ana;sim;oferta_produto;;Ana;JBL Boombox;sexta;;academia"],
             id="mesmo_contato_outra_mensagem",
         ),
         pytest.param(
             [VALID_ROW],
-            ["21997436706;Ana;sim;reativacao_cliente;;Ana;;;;academia"],
+            ["21987654101;Ana;sim;reativacao_cliente;;Ana;;;;academia"],
             id="mesmo_contato_outro_template",
         ),
     ],
@@ -2018,7 +2019,7 @@ async def test_replace_with_another_list_changes_the_version(
         pytest.param([HUGO_ROW, VALID_ROW], id="outra_ordem"),
         pytest.param([VALID_ROW, HUGO_ROW, BAD_PHONE_ROW], id="so_mais_uma_linha_ignorada"),
         pytest.param(
-            ["(21) 99743-6706;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;academia", HUGO_ROW],
+            ["(21) 98765-4101;Ana;sim;oferta_produto;;Ana;JBL Flip;sexta;;academia", HUGO_ROW],
             id="mesmo_telefone_em_outro_formato",
         ),
     ],

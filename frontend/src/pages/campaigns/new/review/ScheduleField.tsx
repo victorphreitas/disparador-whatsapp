@@ -9,7 +9,48 @@ import type { WizardAction, WizardState } from '../wizardReducer'
 import { currentSchedule, isOutsideWindow } from './startChecks'
 
 export const NOT_INSTANT =
-  'Iniciar não envia tudo de uma vez: as mensagens saem aos poucos, no ritmo configurado, respeitando a janela de envio e o limite de 24 horas.'
+  'Iniciar não envia tudo de uma vez: as mensagens saem aos poucos, no ritmo configurado, respeitando o horário permitido e o limite de 24 horas.'
+
+/** Os quatro conceitos de tempo que costumam se confundir, com a semântica do backend. */
+function TimeConcepts({ state }: { state: WizardState }) {
+  const { windowStart = '', windowEnd = '' } = state.server?.details ?? {}
+  const window = windowStart ? `entre ${windowStart} e ${windowEnd}` : 'no horário padrão do sistema'
+  return (
+    <div className="rounded-md border bg-muted/40 p-3">
+      <h3 className="text-sm font-medium">Como o tempo funciona nesta campanha</h3>
+      <dl className="mt-2 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="font-medium">Início</dt>
+          <dd className="text-muted-foreground">
+            Quando a campanha começa: agora ou na data agendada abaixo. Acontece uma vez.
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">Horário permitido</dt>
+          <dd className="text-muted-foreground">
+            As mensagens pendentes só saem {window}, horário de São Paulo, nos dias de envio do
+            sistema. Fora dele, aguardam.
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">Novas tentativas</dt>
+          <dd className="text-muted-foreground">
+            Se o WhatsApp recusar uma mensagem temporariamente, o sistema tenta de novo só para aquele
+            contato, mais tarde (em alguns casos, depois de 24 horas). A campanha continua em andamento
+            enquanto houver tentativas pendentes.
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">Recorrência</dt>
+          <dd className="text-muted-foreground">
+            Não existe: a campanha não se repete em outros dias. Para enviar de novo, crie outra
+            campanha.
+          </dd>
+        </div>
+      </dl>
+    </div>
+  )
+}
 
 function WindowNotice({ state }: { state: WizardState }) {
   const { schedule, server } = state
@@ -20,13 +61,13 @@ function WindowNotice({ state }: { state: WizardState }) {
     return (
       <p role="status" className="text-sm text-amber-800">
         {schedule.mode === 'scheduled' ? 'Esse horário está' : 'Agora está'} fora da janela de envio (
-        {windowStart} às {windowEnd}). A campanha inicia, mas as mensagens aguardam a janela abrir.
+        {windowStart} às {windowEnd}). A campanha inicia, mas as mensagens aguardam o horário permitido.
       </p>
     )
   }
   return (
     <p className="text-sm text-muted-foreground">
-      Fora da janela ou dos dias de envio, as mensagens aguardam a abertura seguinte.
+      Fora do horário permitido ou dos dias de envio, as mensagens aguardam a abertura seguinte.
     </p>
   )
 }
@@ -70,7 +111,7 @@ export function ScheduleField({
             checked={!scheduled}
             onChange={() => setMode('now')}
           />
-          Enviar agora
+          Iniciar agora
         </label>
         <label className="flex items-center gap-2">
           <input
@@ -80,7 +121,7 @@ export function ScheduleField({
             checked={scheduled}
             onChange={() => setMode('scheduled')}
           />
-          Agendar
+          Agendar início
         </label>
       </fieldset>
       {scheduled && (
@@ -111,11 +152,13 @@ export function ScheduleField({
       {check.scheduledAt && (
         <p className="text-sm">
           Início em {formatDateTime(check.scheduledAt)}, horário de São Paulo, seja qual for o fuso
-          deste computador.
+          deste computador. A partir daí, as mensagens saem aos poucos, só no horário permitido, até a
+          lista acabar.
         </p>
       )}
       <WindowNotice state={state} />
       <p className="text-sm text-muted-foreground">{NOT_INSTANT}</p>
+      <TimeConcepts state={state} />
     </section>
   )
 }

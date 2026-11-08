@@ -1,7 +1,7 @@
 import type { UploadResult } from '@/api/campaigns'
 
-import { isWarningCode, reasonLabel } from '../reasons'
-import { hasMultipleReasons, maskPhonesIn, splitReasons } from './report'
+import { isProtectionCode, isWarningCode, reasonHelp, reasonLabel } from '../reasons'
+import { groupExclusions, hasMultipleReasons, maskPhonesIn, splitReasons } from './report'
 
 const CODES = [
   'INVALID_PHONE',
@@ -60,10 +60,41 @@ describe('motivos', () => {
   })
 })
 
+describe('agrupamento das exclusões', () => {
+  it('opt-in, supressão e frequência são proteções de contato; o resto é do arquivo', () => {
+    expect(CODES.filter(isProtectionCode)).toEqual(['NO_OPT_IN', 'SUPPRESSED', 'FREQUENCY_CAP'])
+  })
+
+  it('todo motivo que impede o envio tem explicação', () => {
+    for (const code of CODES.filter((code) => !isWarningCode(code))) {
+      expect(reasonHelp(code)).toEqual(expect.any(String))
+    }
+    expect(reasonHelp('CODIGO_NOVO')).toBeNull()
+  })
+
+  it('separa os grupos, ignora avisos e zeros, e manda código novo para o arquivo', () => {
+    const { file, protection } = groupExclusions({
+      FREQUENCY_CAP: 6,
+      SUPPRESSED: 1,
+      INVALID_PHONE: 1,
+      CODIGO_NOVO: 2,
+      PARAM_SANITIZED: 3,
+      NO_OPT_IN: 0,
+    })
+
+    expect(protection.map(({ code }) => code)).toEqual(['FREQUENCY_CAP', 'SUPPRESSED'])
+    expect(file.map(({ code }) => code)).toEqual(['CODIGO_NOVO', 'INVALID_PHONE'])
+  })
+
+  it('a explicação da frequência não promete o número de dias', () => {
+    expect(reasonHelp('FREQUENCY_CAP')).not.toMatch(/\d/)
+  })
+})
+
 describe('maskPhonesIn', () => {
   it('mascara telefone repetido na mensagem', () => {
-    expect(maskPhonesIn("opt-in inválido: '5521997436706'.")).toBe("opt-in inválido: '5521*****6706'.")
-    expect(maskPhonesIn("opt-in inválido: '(21) 99743-6706'.")).not.toContain('99743')
+    expect(maskPhonesIn("opt-in inválido: '5521987654101'.")).toBe("opt-in inválido: '5521*****4101'.")
+    expect(maskPhonesIn("opt-in inválido: '(21) 98765-4101'.")).not.toContain('99743')
   })
 
   it('não mexe em texto comum', () => {

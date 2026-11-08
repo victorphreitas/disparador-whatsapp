@@ -1,7 +1,7 @@
 import type { Campaign, Recipient, RecipientStatus } from '@/api/campaigns'
 import { formatDateTime, formatPercent } from '@/lib/format'
 
-import { CAMPAIGN_STATUS_BADGES } from './labels'
+import { campaignStatusBadge } from './labels'
 
 export type RecipientCounts = Record<string, number>
 
@@ -74,7 +74,8 @@ export function summarizeProgress(counts: RecipientCounts): ProgressSummary {
   }
 }
 
-export type CampaignFacts = Pick<Campaign, 'status' | 'counts' | 'scheduled_at' | 'pause_reason'>
+export type CampaignFacts = Pick<Campaign, 'status' | 'counts' | 'scheduled_at' | 'pause_reason'> &
+  Partial<Pick<Campaign, 'wa_provider'>>
 
 export interface CampaignOverview extends ProgressSummary {
   skipped: number
@@ -88,10 +89,19 @@ export interface CampaignOverview extends ProgressSummary {
   unclassified: number
   stateLabel: string
   stateDetail: string | null
+  /** Por que a campanha está como está, só com o que os contadores e o contrato garantem. */
+  stateExplanation: string | null
+  /** Retomada (ou pausada) antes do início agendado: as linhas só ficam elegíveis em `scheduled_at`. */
+  waitingForSchedule: boolean
+  /** Entregues ao contato: 'delivered' e 'read' (o status só avança, então lida já foi entregue). */
+  delivered: number
+  read: number
+  /** Aceitas e ainda sem confirmação de entrega. */
+  acceptedOnly: number
 }
 
 type StateFacts = Pick<CampaignFacts, 'status' | 'scheduled_at'> &
-  Pick<CampaignOverview, 'valid' | 'failed' | 'deferred' | 'notSent' | 'unclassified'> & {
+  Pick<CampaignOverview, 'valid' | 'failed' | 'deferred' | 'notSent' | 'unclassified' | 'waitingForSchedule'> & {
     counts: RecipientCounts
   }
 
@@ -102,12 +112,15 @@ type StateFacts = Pick<CampaignFacts, 'status' | 'scheduled_at'> &
 function operationalState(facts: StateFacts): string {
   const { counts } = facts
   const unknown = counts.unknown ?? 0
-  const base = CAMPAIGN_STATUS_BADGES[facts.status].label
+  const base = campaignStatusBadge(facts.status).label
   switch (facts.status) {
     case 'scheduled':
       return facts.scheduled_at ? `Agendada para ${formatDateTime(facts.scheduled_at)}` : base
     case 'running':
       if ((counts.sending ?? 0) > 0) return 'Enviando mensagens'
+      if (facts.waitingForSchedule && facts.scheduled_at) {
+        return `Retomada · aguardando o início agendado para ${formatDateTime(facts.scheduled_at)}`
+      }
       if ((counts.queued ?? 0) > 0) return 'Na fila para envio'
       if ((counts.draft ?? 0) > 0 || facts.unclassified > 0) return base
       return facts.deferred > 0 ? 'Aguardando próxima tentativa' : 'Finalizando'
@@ -127,11 +140,82 @@ function operationalState(facts: StateFacts): string {
   }
 }
 
+const plural = (value: number, singular: string, many: string) => (value === 1 ? singular : many)
+
+/**
+ * Explica a espera sem inventar dados: a API não dá a próxima data agregada, nem diz se o worker está fora da
+ * janela ou no limite diário. Por isso as causas possíveis aparecem como possíveis.
+ */
+function stateExplanation(facts: StateFacts & { pending: number }): string | null {
+  const { counts, deferred } = facts
+  const sending = counts.sending ?? 0
+  const queued = counts.queued ?? 0
+  const unknown = counts.unknown ?? 0
+  const deferredText =
+    deferred > 0
+      ? `${countOf(deferred, 'mensagem adiada', 'mensagens adiadas')} pelo WhatsApp por limite do contato: o sistema tenta de novo uma única vez, depois de pelo menos 24 horas. A data de cada uma está na lista de destinatários adiados.`
+      : null
+  switch (facts.status) {
+    case 'draft':
+      return 'Ainda não iniciada: nenhuma mensagem foi enviada.'
+    case 'scheduled':
+      return facts.scheduled_at
+        ? `O envio começa em ${formatDateTime(facts.scheduled_at)}, horário de São Paulo, e depois segue só dentro do horário permitido de cada dia. É um envio único: a campanha não se repete.`
+        : null
+    case 'running': {
+      if (facts.waitingForSchedule) {
+        return 'A campanha foi retomada antes do início agendado: as mensagens só ficam elegíveis a partir desse horário. Retomar não antecipa o início, e a campanha não se repete.'
+      }
+      if (sending > 0 || queued > 0) {
+        const queue =
+          'As mensagens na fila saem no ritmo configurado e só dentro do horário permitido do dia. Também podem aguardar o limite diário de contatos ou uma nova tentativa depois de um erro temporário.'
+        return deferredText ? `${queue} Além delas, ${deferredText}` : queue
+      }
+      if (deferred > 0) {
+        return `A fila está vazia, mas a campanha continua em andamento: ${deferredText} Ela termina quando essas tentativas acabarem.`
+      }
+      return null
+    }
+    case 'paused':
+      return facts.waitingForSchedule && facts.scheduled_at
+        ? `Ao retomar, o envio só começa no início agendado, ${formatDateTime(facts.scheduled_at)}.`
+        : facts.pending + deferred > 0
+          ? `Nada sai enquanto estiver pausada: ${countOf(facts.pending + deferred, 'mensagem aguarda', 'mensagens aguardam')} a retomada.`
+          : null
+    case 'completed': {
+      const parts: string[] = []
+      if (facts.failed > 0) {
+        parts.push(`${countOf(facts.failed, 'falha definitiva', 'falhas definitivas')}: não serão reenviadas. Veja a aba Falhas.`)
+      }
+      if (unknown > 0) {
+        parts.push(
+          `${countOf(unknown, 'envio', 'envios')} com resultado desconhecido: o provedor pode ter aceitado. Não ${plural(unknown, 'será reenviado', 'serão reenviados')}; a confirmação depende do webhook.`,
+        )
+      }
+      if (facts.valid === 0) parts.push('Nenhum destinatário válido: nada foi enviado.')
+      return parts.length > 0 ? parts.join(' ') : null
+    }
+    case 'cancelled':
+      return facts.notSent > 0
+        ? `${countOf(facts.notSent, 'mensagem não foi enviada e não será', 'mensagens não foram enviadas e não serão')}.`
+        : null
+    default:
+      return 'A tela não reconhece este status da campanha: os contadores abaixo são os do servidor.'
+  }
+}
+
 /** Indicadores da campanha. Lista e detalhe usam esta função, para nunca divergirem. */
-export function describeCampaign(campaign: CampaignFacts): CampaignOverview {
+export function describeCampaign(campaign: CampaignFacts, now = Date.now()): CampaignOverview {
   const counts = campaign.counts ?? {}
   const summary = summarizeProgress(counts)
   const processed = totalOf(counts, PROCESSED_STATUSES)
+  // O resume sempre volta a 'running', mesmo antes de scheduled_at; as linhas seguem com next_attempt_at nele.
+  const waitingForSchedule =
+    (campaign.status === 'running' || campaign.status === 'paused') &&
+    campaign.scheduled_at !== null &&
+    new Date(campaign.scheduled_at).getTime() > now &&
+    processed === 0 &&
+    (counts.sending ?? 0) === 0
   const facts = {
     valid: summary.valid,
     failed: summary.failed,
@@ -142,20 +226,21 @@ export function describeCampaign(campaign: CampaignFacts): CampaignOverview {
       counts,
       Object.keys(counts).filter((status) => !KNOWN_STATUSES.includes(status)),
     ),
+    waitingForSchedule,
   }
+  const stateFacts = { ...facts, counts, status: campaign.status, scheduled_at: campaign.scheduled_at }
   return {
     ...summary,
     ...facts,
     skipped: counts.skipped ?? 0,
     processed,
     processedPercent: summary.valid > 0 ? (processed / summary.valid) * 100 : 0,
-    stateLabel: operationalState({
-      ...facts,
-      counts,
-      status: campaign.status,
-      scheduled_at: campaign.scheduled_at,
-    }),
+    stateLabel: operationalState(stateFacts),
     stateDetail: campaign.status === 'paused' ? campaign.pause_reason : null,
+    stateExplanation: stateExplanation(stateFacts),
+    delivered: (counts.delivered ?? 0) + (counts.read ?? 0),
+    read: counts.read ?? 0,
+    acceptedOnly: counts.sent ?? 0,
   }
 }
 

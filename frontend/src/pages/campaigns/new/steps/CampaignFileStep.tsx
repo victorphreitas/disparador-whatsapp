@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Download, FileCheck, LoaderCircle } from 'lucide-react'
-import { type Dispatch, useEffect, useRef, useState } from 'react'
+import { type Dispatch, useEffect, useId, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 
 import {
@@ -41,6 +41,7 @@ import {
 } from '../campaignDetails'
 import { mappedColumns } from '../recipientMapping'
 import { ConfigConflict } from '../review/ConfigConflict'
+import { SECTION_IDS, useFocusTarget } from '../sectionFocus'
 import { useConfigResolution } from '../useConfigResolution'
 import {
   type CampaignDetails,
@@ -58,6 +59,9 @@ interface StepProps {
   dispatch: Dispatch<WizardAction>
   userId: number
   onDiscardCreation: () => void
+  /** Campo pedido pelo "Alterar" da revisão. */
+  focusTarget?: string | null
+  onFocused?: () => void
 }
 
 function TextField({
@@ -90,8 +94,15 @@ function TextField({
   )
 }
 
-export function CampaignFileStep({ state, dispatch, userId, onDiscardCreation }: StepProps) {
-  const { campaignId, creationKey, csv, savedDetails, server, baseConfigVersion } = state
+export function CampaignFileStep({
+  state,
+  dispatch,
+  userId,
+  onDiscardCreation,
+  focusTarget = null,
+  onFocused = () => undefined,
+}: StepProps) {
+  const { campaignId, creationKey, csv, savedDetails, server, baseConfigVersion, lastUpload } = state
   const form = useForm<CampaignDetails>({
     resolver: zodResolver(campaignDetailsSchema),
     defaultValues: state.details,
@@ -112,6 +123,8 @@ export function CampaignFileStep({ state, dispatch, userId, onDiscardCreation }:
   const noWindow = !values.windowStart && !values.windowEnd
   // O PATCH em andamento também muda o servidor antes de `savedDetails`: isso não é conflito.
   const conflict = hasConfigConflict(state) && !pending
+  const windowHelpId = useId()
+  useFocusTarget(focusTarget, true, onFocused)
 
   useEffect(() => {
     dispatch({ type: 'SET_DETAILS', details: { ...state.details, ...values } })
@@ -256,32 +269,45 @@ export function CampaignFileStep({ state, dispatch, userId, onDiscardCreation }:
               <TextField form={form} name="name" label="Nome" maxLength={200} />
               <TextField form={form} name="description" label="Descrição" />
               <div className="grid gap-4 sm:grid-cols-2">
-                <TextField
-                  form={form}
-                  name="ratePerSecond"
-                  label="Ritmo (mensagens por segundo)"
-                  inputMode="decimal"
-                  placeholder={SYSTEM_DEFAULT}
-                  description="O ritmo nunca passa do limite global."
-                />
-                <TextField
-                  form={form}
-                  name="budgetCapUsd"
-                  label="Teto de orçamento (US$)"
-                  inputMode="decimal"
-                  placeholder="Sem teto"
-                />
+                <div id={SECTION_IDS.rate} className="scroll-mt-20">
+                  <TextField
+                    form={form}
+                    name="ratePerSecond"
+                    label="Ritmo (mensagens por segundo)"
+                    inputMode="decimal"
+                    placeholder={SYSTEM_DEFAULT}
+                    description="Até 20 por segundo. O ritmo nunca passa do limite global do número."
+                  />
+                </div>
+                <div id={SECTION_IDS.budget} className="scroll-mt-20">
+                  <TextField
+                    form={form}
+                    name="budgetCapUsd"
+                    label="Teto de orçamento (US$)"
+                    inputMode="decimal"
+                    placeholder="Sem teto"
+                    description="Conta pela tabela de preços do sistema, não pela fatura. Se o custo estimado for passar do teto, a campanha pausa."
+                  />
+                </div>
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <TextField
-                  form={form}
-                  name="windowStart"
-                  label="Início da janela de envio"
-                  type="time"
-                  description={noWindow ? SYSTEM_DEFAULT : undefined}
-                />
-                <TextField form={form} name="windowEnd" label="Fim da janela de envio" type="time" />
-              </div>
+              <fieldset id={SECTION_IDS.window} className="scroll-mt-20 space-y-3" aria-describedby={windowHelpId}>
+                <legend className="text-sm font-medium">Horário permitido para envio</legend>
+                <p id={windowHelpId} className="text-xs text-muted-foreground">
+                  Faixa diária, no horário de São Paulo, em que as mensagens pendentes podem sair, nos dias
+                  de envio do sistema. Não define o início da campanha (escolhido na revisão) e não faz a
+                  campanha se repetir.
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    form={form}
+                    name="windowStart"
+                    label="Enviar a partir de"
+                    type="time"
+                    description={noWindow ? SYSTEM_DEFAULT : undefined}
+                  />
+                  <TextField form={form} name="windowEnd" label="Enviar até" type="time" />
+                </div>
+              </fieldset>
             </div>
 
             <div className="min-w-0 space-y-3 rounded-lg border bg-card p-4">
@@ -298,8 +324,20 @@ export function CampaignFileStep({ state, dispatch, userId, onDiscardCreation }:
                 <Alert>
                   <FileCheck aria-hidden />
                   <AlertDescription>
-                    O arquivo não fica salvo. Escolha-o de novo para continuar; o mapeamento é
-                    reaproveitado.
+                    {lastUpload?.retryFailed ? (
+                      <>
+                        <p>
+                          O arquivo não fica salvo. Escolha-o de novo para continuar; o mapeamento é
+                          reaproveitado.
+                        </p>
+                        <p>
+                          A última validação não terminou com sucesso: depois de escolher o arquivo, valide os
+                          destinatários de novo para chegar à revisão.
+                        </p>
+                      </>
+                    ) : (
+                      'O arquivo não fica salvo. Escolha-o de novo para continuar; o mapeamento é reaproveitado.'
+                    )}
                   </AlertDescription>
                 </Alert>
               )}

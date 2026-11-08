@@ -1,0 +1,12 @@
+select 'db', current_database(), shobj_description(oid,'pg_database') from pg_database where datname=current_database();
+select 'guard_config', allowed_contact_id, max_authorizations from sbx_guard_config;
+select 'guard_auths', count(*) from sbx_guard_authorizations;
+select 'campaigns', id, status, wa_provider from campaigns order by id;
+select 'recipients_total', count(*) from campaign_recipients;
+select 'recipient', id, campaign_id, contact_id = (select allowed_contact_id from sbx_guard_config) as autorizado, status, attempts, locked_at is null, wamid is null, template_id from campaign_recipients;
+select 'fila_outros', count(*) from campaign_recipients where contact_id <> (select allowed_contact_id from sbx_guard_config) or status in ('queued','sending','deferred','unknown');
+select 'contacts', count(*), count(*) filter (where opt_in_status='opted_in' or opt_in_status='yes') from contacts;
+select 'contact_opt', opt_in_status, opt_in_source from contacts;
+select 'suppressions', count(*) from suppressions;
+select 'messages_out', count(*) from messages where direction='out';
+select 'events_max', max(id) from webhook_events;

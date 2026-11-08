@@ -1,7 +1,13 @@
 """Autenticação do receptor de webhook, por perfil fixo (Settings.webhook_auth_profile).
 
-Fail-closed: não há fallback entre mecanismos. Em produção, Basic e HMAC são sempre avaliados e ambos
-precisam passar. Nenhuma função aqui devolve ou registra valores recebidos.
+Fail-closed: não há fallback entre mecanismos. Cada perfil aceita exatamente um mecanismo (ou a combinação
+fixa dele), e uma credencial de outra modalidade nunca autentica:
+- mock: X-Mock-Token;
+- d360_sandbox: Basic;
+- d360_production (parceiro): Basic e HMAC, sempre os dois avaliados e os dois obrigatórios;
+- d360_production_direct (cliente direto): Basic do cadastro do webhook, conforme a doc Client da 360dialog. O
+  vínculo do envelope com o canal configurado é conferido depois, no receptor (app/webhooks/channel.py).
+Nenhuma função aqui devolve ou registra valores recebidos.
 """
 
 import base64
@@ -69,6 +75,8 @@ def authenticate(settings: Settings, headers: Headers, body: bytes) -> str | Non
     if profile is WebhookAuthProfile.MOCK:
         return _verify_mock_token(settings, headers)
     if profile is WebhookAuthProfile.D360_SANDBOX:
+        return _verify_basic(settings, headers)
+    if profile is WebhookAuthProfile.D360_PRODUCTION_DIRECT:
         return _verify_basic(settings, headers)
     if profile is WebhookAuthProfile.D360_PRODUCTION:
         basic_failure = _verify_basic(settings, headers)

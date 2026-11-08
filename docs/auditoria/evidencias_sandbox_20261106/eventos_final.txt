@@ -1,0 +1,18 @@
+ id |          received_at          | auth_profile | processado | quarentena |  kind   |       result       |       detail       | tipo_chave |  status   
+----+-------------------------------+--------------+------------+------------+---------+--------------------+--------------------+------------+-----------
+  1 | 2026-11-06 22:48:38.464792+00 | d360_sandbox | t          | f          | status  | unmatched          | wamid_unknown      | st         | sent
+  2 | 2026-11-06 22:49:18.573927+00 | d360_sandbox | t          | f          | status  | unmatched          | wamid_unknown      | st         | sent
+  3 | 2026-11-06 22:53:56.175145+00 | d360_sandbox | t          | f          | inbound | applied            | none               | in         | 
+  4 | 2026-11-06 23:08:36.404029+00 | d360_sandbox | t          | f          | status  | unmatched          | wamid_unknown      | st         | sent
+  5 | 2026-11-06 23:08:36.708686+00 | d360_sandbox | t          | f          | status  | unmatched          | wamid_unknown      | st         | delivered
+  7 | 2026-11-06 23:08:40.165219+00 | d360_sandbox | t          | f          | status  | unmatched          | wamid_unknown      | st         | read
+  8 | 2026-11-06 23:53:21.234486+00 | d360_sandbox | t          | f          | status  | ignored_regression | older_than_current | st         | sent
+  9 | 2026-11-06 23:53:21.405162+00 | d360_sandbox | t          | f          | status  | applied            |                    | st         | delivered
+ 10 | 2026-11-06 23:53:55.831125+00 | d360_sandbox | t          | f          | status  | applied            |                    | st         | read
+ 12 | 2026-11-06 23:54:28.648941+00 | d360_sandbox | t          | f          |         |                    |                    |            | 
+ 13 | 2026-11-07 00:06:16.142672+00 | d360_sandbox | t          | f          | inbound | applied            | strong             | in         | 
+ 15 | 2026-11-07 00:06:54.132383+00 | d360_sandbox | t          | f          |         |                    |                    |            | 
+ 16 | 2026-11-07 00:09:55.656131+00 | d360_sandbox | t          | f          | inbound | applied            | weak_opt_out       | in         | 
+ 18 | 2026-11-07 00:12:28.302286+00 | d360_sandbox | t          | f          |         |                    |                    |            | 
+(14 rows)
+

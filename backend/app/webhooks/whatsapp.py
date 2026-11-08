@@ -5,21 +5,23 @@ import json
 import math
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import Settings, WebhookAuthProfile
 from app.core.db import get_session
 from app.core.errors import STATUS_MESSAGES, error_response
 from app.core.logging import get_logger
-from app.models import WebhookEvent
-from app.models.enums import Provider
+from app.models import WebhookEvent, WebhookRawBody
+from app.models.enums import Provider, QuarantineReason
 from app.webhooks.auth import authenticate, header_names, storable_headers
+from app.webhooks.channel import channel_verdict
 from app.workers.status import set_status
 
 logger = get_logger(__name__)
@@ -98,11 +100,30 @@ async def _rollback_quietly(session: AsyncSession) -> None:
 async def _persist(
     session: AsyncSession,
     settings: Settings,
+    body: bytes,
     body_sha256: str,
     headers: dict[str, Any],
     payload: dict[str, Any],
+    quarantine: tuple[QuarantineReason, str] | None = None,
 ) -> bool:
-    """Grava com commit durável. Devolve True se a linha é nova; repetição byte a byte devolve False."""
+    """Grava evento e bytes originais na mesma transação, com commit durável.
+
+    Devolve True se a linha é nova; repetição byte a byte devolve False (os bytes já estão guardados). Se a
+    gravação dos bytes falhar, nada é commitado e o chamador responde 503: nunca 200 sem os dois.
+    Quarentena (perfil direct): a linha nasce fora da fila, com o motivo estruturado: channel_mismatch só
+    para divergência comprovada; invalid_format quando o formato impede verificar o canal (reenfileirável).
+    auth_profile registra o perfil que aceitou a linha: o processador exige a checagem de canal para toda
+    linha aceita pelo perfil direct, mesmo que o perfil mude depois.
+    """
+    quarantined = (
+        {
+            "quarantined_at": func.now(),
+            "quarantine_reason": quarantine[0],
+            "quarantine_detail": quarantine[1],
+        }
+        if quarantine
+        else {}
+    )
     statement = (
         insert(WebhookEvent)
         .values(
@@ -110,11 +131,19 @@ async def _persist(
             provider=Provider(settings.wa_provider),
             headers=headers,
             payload=payload,
+            auth_profile=settings.webhook_auth_profile.value,
+            **quarantined,
         )
         .on_conflict_do_nothing(index_elements=[WebhookEvent.body_sha256])
         .returning(WebhookEvent.id)
     )
     inserted = await session.scalar(statement)
+    if inserted is not None:
+        expires_at = datetime.now(UTC) + timedelta(days=settings.webhook_raw_retention_days)
+        session.add(
+            WebhookRawBody(webhook_event_id=inserted, body=body, sha256=body_sha256, expires_at=expires_at)
+        )
+        await session.flush()
     await session.commit()
     return inserted is not None
 
@@ -157,13 +186,35 @@ async def receive_whatsapp_webhook(
     if payload is None:
         return _reject(request, 400, "invalid_json", len(body), body_sha256=body_sha256)
 
+    quarantine = None
+    if settings.webhook_auth_profile is WebhookAuthProfile.D360_PRODUCTION_DIRECT:
+        # Divergência comprovada → channel_mismatch; formato que impede verificar → invalid_format.
+        quarantine = channel_verdict(
+            payload, phone_number_id=settings.d360_phone_number_id, waba_id=settings.d360_waba_id
+        )
+
     try:
-        is_new = await _persist(session, settings, body_sha256, storable_headers(request.headers), payload)
+        is_new = await _persist(
+            session, settings, body, body_sha256, storable_headers(request.headers), payload, quarantine
+        )
     except Exception as exc:
         # Só o tipo: a mensagem do banco pode trazer o payload, com telefone.
         logger.error("webhook_persist_failed", body_sha256=body_sha256, error_type=type(exc).__name__)
         await _rollback_quietly(session)
         return error_response(503, "service_unavailable", STATUS_MESSAGES[503])
+
+    if quarantine is not None:
+        # 200 de propósito: a credencial é válida, e um erro faria a Meta repetir o envelope por dias. Sem
+        # last_webhook_at: um canal estranho não pode parecer saúde do canal configurado.
+        logger.warning(
+            "webhook_quarantined",
+            quarantine=quarantine[0].value,
+            reason=quarantine[1],
+            body_sha256=body_sha256,
+            is_new=is_new,
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+        return JSONResponse({"ok": True})
 
     await _touch_last_webhook(session)
     logger.info(

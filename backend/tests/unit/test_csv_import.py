@@ -5,16 +5,16 @@ from app.services.csv_import import CsvError, parse_opt_in, read_csv
 
 
 def test_utf8_comma() -> None:
-    table = read_csv(b"telefone,nome,opt_in\n(21) 99743-6706,Ana Souza,sim\n")
+    table = read_csv(b"telefone,nome,opt_in\n(21) 98765-4101,Ana Souza,sim\n")
     assert table.headers == ["telefone", "nome", "opt_in"]
     assert table.delimiter == ","
     assert table.encoding == "utf-8"
-    assert table.rows[0].values == {"telefone": "(21) 99743-6706", "nome": "Ana Souza", "opt_in": "sim"}
+    assert table.rows[0].values == {"telefone": "(21) 98765-4101", "nome": "Ana Souza", "opt_in": "sim"}
     assert table.rows[0].number == 2
 
 
 def test_latin1_semicolon_like_excel_br() -> None:
-    data = "telefone;nome;opt_in;segmento\n21997436706;João Conceição;não;academia\n".encode("latin-1")
+    data = "telefone;nome;opt_in;segmento\n21987654101;João Conceição;não;academia\n".encode("latin-1")
     table = read_csv(data)
     assert (table.encoding, table.delimiter) == ("latin-1", ";")
     assert table.rows[0].values["nome"] == "João Conceição"
@@ -22,25 +22,25 @@ def test_latin1_semicolon_like_excel_br() -> None:
 
 
 def test_utf8_bom_and_tab() -> None:
-    table = read_csv("﻿telefone\tnome\n21997436706\tAna\n".encode())
+    table = read_csv("﻿telefone\tnome\n21987654101\tAna\n".encode())
     assert table.headers == ["telefone", "nome"]  # BOM removido
     assert table.delimiter == "\t"
 
 
 def test_quoted_fields_with_delimiter_inside() -> None:
-    table = read_csv(b'telefone;nome\n21997436706;"Souza; Ana"\n')
+    table = read_csv(b'telefone;nome\n21987654101;"Souza; Ana"\n')
     assert table.rows[0].values["nome"] == "Souza; Ana"
 
 
 def test_blank_lines_ragged_rows_and_line_numbers() -> None:
-    table = read_csv(b"telefone,nome,opt_in\n\n21997436706\n,,\n21988887777,Bia,sim,extra\n")
+    table = read_csv(b"telefone,nome,opt_in\n\n21987654101\n,,\n21988887777,Bia,sim,extra\n")
     assert [r.number for r in table.rows] == [3, 5]
-    assert table.rows[0].values == {"telefone": "21997436706", "nome": "", "opt_in": ""}
+    assert table.rows[0].values == {"telefone": "21987654101", "nome": "", "opt_in": ""}
     assert table.rows[1].values == {"telefone": "21988887777", "nome": "Bia", "opt_in": "sim"}
 
 
 def test_single_column_without_delimiter() -> None:
-    table = read_csv(b"telefone\n21997436706\n21988887777\n")
+    table = read_csv(b"telefone\n21987654101\n21988887777\n")
     assert table.headers == ["telefone"] and len(table.rows) == 2
 
 

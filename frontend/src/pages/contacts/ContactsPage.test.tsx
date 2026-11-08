@@ -18,7 +18,7 @@ const USER = {
 
 const CONTACT = {
   id: 3,
-  phone_e164: '5521997436706',
+  phone_e164: '5521987654101',
   wa_id: null,
   name: 'Bruno Lima',
   attributes: { segmento: 'academia' },
@@ -34,7 +34,7 @@ const CONTACT = {
 
 const SUPPRESSION = {
   id: 9,
-  phone_e164: '5521997436706',
+  phone_e164: '5521987654101',
   reason: 'opt_out',
   source: 'button',
   note: null,
@@ -84,7 +84,7 @@ describe('aba Contatos', () => {
     renderPage()
 
     expect(await screen.findByText('Bruno Lima')).toBeInTheDocument()
-    expect(screen.getByText('5521*****6706')).toBeInTheDocument()
+    expect(screen.getByText('5521*****4101')).toBeInTheDocument()
     expect(screen.getByText('Com opt-in')).toBeInTheDocument()
   })
 

@@ -1,7 +1,7 @@
 """Provedor falso: desenvolve e testa a fila, o worker, o webhook e o funil sem gastar mensagem (D1).
 
 Falhas determinísticas pelo final do número de destino:
-    ...0000 → 131026 (suprimir)     ...1111 → 131049 (adiar 24h)
+    ...0000 → 131026 (bloqueio técnico)     ...1111 → 131049 (adiar 24h)
     ...2222 → 130429 só na 1ª tentativa (retry)     ...3333 → 132000 (template)
     ...4444 → aceitação DESCONHECIDA (resposta perdida após o POST), mas a "Meta" aceitou:
               os webhooks saem normalmente, para testar a reconciliação do 'unknown'.
@@ -23,6 +23,7 @@ from app.core.logging import get_logger
 from app.models.enums import ParameterFormat, SendEndpoint, TemplateCategory, TemplateStatus
 from app.providers.errors import ERROR_TABLE, classify, send_error_from_exception
 from app.providers.payload import build_template_payload, build_text_payload
+from app.providers.permits import not_sent, permit_post
 from app.providers.types import (
     ProviderError,
     ProviderTemplate,
@@ -181,6 +182,9 @@ class MockProvider:
     # ---------------- envio ----------------
     async def send_template(self, req: SendTemplateRequest) -> SendResult:
         payload = build_template_payload(req)
+        # Ponto equivalente ao HTTP: a mesma cerca de ritmo do post_message (M1b.1).
+        if not await permit_post():
+            return not_sent(SendEndpoint.MOCK)
         result, wamid = self._simulate_send(
             req.to, req.recipient, req.callback_data or req.destination, payload
         )
@@ -192,6 +196,8 @@ class MockProvider:
 
     async def send_text(self, req: SendTextRequest) -> SendResult:
         payload = build_text_payload(req)
+        if not await permit_post():
+            return not_sent(SendEndpoint.MOCK)
         result, wamid = self._simulate_send(req.to, req.recipient, req.destination, payload)
         if wamid is not None:
             self._schedule(wamid, req.destination, None, {})

@@ -48,7 +48,7 @@ def mock(
 @pytest.mark.parametrize(
     ("to", "code", "kind"),
     [
-        ("5521999990000", 131026, ErrorKind.SUPPRESS_CONTACT),
+        ("5521999990000", 131026, ErrorKind.BLOCK_DELIVERY),
         ("5521999991111", 131049, ErrorKind.DEFER_24H),
         ("5521999992222", 130429, ErrorKind.RETRYABLE),
         ("5521999993333", 132000, ErrorKind.TEMPLATE_FATAL),

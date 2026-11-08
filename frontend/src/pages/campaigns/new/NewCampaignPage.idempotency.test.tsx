@@ -13,7 +13,7 @@ const BIA = { id: 2, email: 'bia@exemplo.com', name: 'Bia', role: 'analyst', is_
 const USERS: Record<string, typeof ANA> = { 'token-ana': ANA, 'token-bia': BIA }
 const HEALTH = { status: 'ok', env: 'development', provider: 'mock', sandbox: true, db: 'ok' }
 const STORAGE_KEY = 'disparador.nova_campanha'
-const PHONE = '5521997436706'
+const PHONE = '5521987654101'
 const CSV = ['telefone;nome;opt_in', `${PHONE};Ana;sim`].join('\n')
 
 type Body = Record<string, unknown>

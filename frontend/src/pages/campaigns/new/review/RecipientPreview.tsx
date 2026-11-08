@@ -76,7 +76,16 @@ function RecipientCard({ campaignId, index }: { campaignId: number; index: numbe
   )
 }
 
-export function RecipientPreview({ campaignId, total }: { campaignId: number; total: number }) {
+export function RecipientPreview({
+  campaignId,
+  total,
+  onEditMessage,
+}: {
+  campaignId: number
+  total: number
+  /** Volta à seção da mensagem na Tela 2, sem perder o que já foi escolhido. */
+  onEditMessage?: () => void
+}) {
   const [index, setIndex] = useState(0)
   const [sample, setSample] = useState<number[] | null>(null)
   // Revalidar pode encurtar a lista enquanto a tela guarda um índice antigo.
@@ -90,10 +99,17 @@ export function RecipientPreview({ campaignId, total }: { campaignId: number; to
     <section aria-label="Preview por destinatário" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-medium">Preview por destinatário</h2>
-        <Button variant="outline" size="sm" onClick={() => setSample(randomIndices(total, RANDOM_SAMPLE))}>
-          <Shuffle aria-hidden />
-          Ver {RANDOM_SAMPLE} aleatórios
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {onEditMessage && (
+            <Button variant="outline" size="sm" onClick={onEditMessage}>
+              Alterar mensagem
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={() => setSample(randomIndices(total, RANDOM_SAMPLE))}>
+            <Shuffle aria-hidden />
+            Ver {RANDOM_SAMPLE} aleatórios
+          </Button>
+        </div>
       </div>
 
       {sample ? (

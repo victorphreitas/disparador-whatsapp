@@ -22,6 +22,8 @@ interface ConfirmDialogProps {
   confirmVariant?: 'default' | 'destructive'
   pending?: boolean
   onConfirm: () => void
+  /** Detalhes que não cabem num parágrafo (listas, erro da última tentativa), entre o texto e os botões. */
+  children?: ReactNode
 }
 
 export function ConfirmDialog({
@@ -34,6 +36,7 @@ export function ConfirmDialog({
   confirmVariant = 'destructive',
   pending = false,
   onConfirm,
+  children,
 }: ConfirmDialogProps) {
   // Dois cliques no mesmo instante chegam aqui antes de `pending` desabilitar o botão.
   const confirmed = useRef(false)
@@ -54,8 +57,9 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {children}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" disabled={pending} onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
           <Button variant={confirmVariant} disabled={pending} onClick={confirm}>

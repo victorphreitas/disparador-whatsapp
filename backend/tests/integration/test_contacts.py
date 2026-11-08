@@ -18,8 +18,8 @@ from app.services.contacts import (
 )
 from tests.conftest import MakeUser, auth_headers
 
-PHONE = "5521997436706"
-PHONE_WITHOUT_9 = "552197436706"
+PHONE = "5521987654101"
+PHONE_WITHOUT_9 = "552187654101"
 
 
 async def _count(session: AsyncSession, model: Any) -> int:
@@ -38,11 +38,11 @@ async def _contact(session: AsyncSession, digits: str = PHONE) -> Contact:
 
 async def test_upsert_creates_and_matches_any_format(db_session: AsyncSession) -> None:
     first = await upsert_contact(
-        db_session, "(21) 99743-6706", name="Ana", attributes={"segmento": "academia"}
+        db_session, "(21) 98765-4101", name="Ana", attributes={"segmento": "academia"}
     )
     assert first.created and first.contact.phone_e164 == PHONE
 
-    for raw in ("+55 21 99743-6706", PHONE_WITHOUT_9, "21 9743-6706"):
+    for raw in ("+55 21 98765-4101", PHONE_WITHOUT_9, "21 8765-4101"):
         again = await upsert_contact(db_session, raw, attributes={"loja": "Leblon"})
         assert not again.created and again.contact.id == first.contact.id
     await db_session.commit()
@@ -116,7 +116,7 @@ async def test_is_suppressed_considers_br_variants(db_session: AsyncSession) -> 
         source=SuppressionSource.WEBHOOK_ERROR,
     )
     assert created and suppression.phone_e164 == PHONE
-    for phone in (PHONE, PHONE_WITHOUT_9, "(21) 99743-6706", "21 9743-6706"):
+    for phone in (PHONE, PHONE_WITHOUT_9, "(21) 98765-4101", "21 8765-4101"):
         assert await is_suppressed(db_session, phone), phone
     assert not await is_suppressed(db_session, "21988887777")
 
@@ -150,11 +150,11 @@ async def test_import_latin1_semicolon(
 
     csv_text = (
         "telefone;nome;opt_in;segmento\n"
-        "(21) 99743-6706;João Conceição;sim;academia\n"
-        "552197436706;João Repetido;sim;academia\n"  # mesmo número sem o 9º dígito → skipped
+        "(21) 98765-4101;João Conceição;sim;academia\n"
+        "552187654101;João Repetido;sim;academia\n"  # mesmo número sem o 9º dígito → skipped
         "21 6666-5555;Existente Atualizado;sim;\n"  # celular antigo → 9 adicionado → casa com o existente
         "(21) 2555-1234;Loja Fixo;não;varejo\n"  # fixo: aviso, não erro
-        "99743-6706;Sem DDD;sim;\n"
+        "98765-4101;Sem DDD;sim;\n"
         "21 9974-ABCD;Letras;sim;\n"
         "21988887777;Talvez;talvez;\n"
     )
@@ -167,7 +167,7 @@ async def test_import_latin1_semicolon(
     assert (body["created"], body["updated"], body["skipped"]) == (2, 1, 1)
     assert (body["encoding"], body["delimiter"]) == ("latin-1", ";")
     assert body["invalid"] == [
-        {"row": 6, "phone": "99743-6706", "reason": "falta DDD"},
+        {"row": 6, "phone": "98765-4101", "reason": "falta DDD"},
         {"row": 7, "phone": "21 9974-ABCD", "reason": "telefone inválido"},
         {"row": 8, "phone": "21988887777", "reason": "opt-in inválido: 'talvez'"},
     ]
@@ -196,7 +196,7 @@ async def test_import_keeps_opt_out(
     await db_session.commit()
 
     headers = auth_headers(await make_user(UserRole.ANALYST), test_settings)
-    csv_bytes = b"telefone,opt_in\n21997436706,sim\n"
+    csv_bytes = b"telefone,opt_in\n21987654101,sim\n"
     body = (
         await client.post(
             "/contacts/import",
@@ -223,7 +223,7 @@ async def test_import_duplicate_rows_most_restrictive_opt_in_wins(
 
     # Cada par usa as duas variantes BR (com e sem o 9º dígito) do mesmo contato.
     pairs = [
-        ("21997436706", "552197436706"),  # já opted_out
+        ("21987654101", "552187654101"),  # já opted_out
         ("5521966665555", "2166665555"),  # já opted_in
         ("21988887777", "552188887777"),  # novo
     ]
@@ -261,7 +261,7 @@ async def test_import_errors_and_permissions(
     client: AsyncClient, make_user: MakeUser, test_settings: Settings
 ) -> None:
     operator = await make_user(UserRole.OPERATOR)
-    csv_bytes = b"telefone\n21997436706\n"
+    csv_bytes = b"telefone\n21987654101\n"
     forbidden = await client.post(
         "/contacts/import",
         headers=auth_headers(operator, test_settings),

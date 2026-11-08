@@ -1,0 +1,242 @@
+# Produção (M7.1): Caddy (TLS + React + reverse proxy), API, worker e Postgres privado no mesmo servidor
+# (alvo: Hetzner CX43, 8 vCPU / 16 GB). Procedimento completo: docs/DEPLOY_PRODUCAO.md.
+#
+# Uso (sempre pelos alvos do Makefile):
+#   make prod-build   → imagens pulso-backend e pulso-web com a tag PULSO_IMAGE_TAG
+#   make prod-migrate → etapa ÚNICA de migração (serviço `migrate`, perfil release), depois do backup
+#   make prod-up      → sobe postgres, api, worker e web (--no-build: só imagens já construídas daquela tag);
+#                       api/worker recusam iniciar fora do head
+#
+# Interpolação: docker compose --env-file infra/prod/compose.env (modelo: infra/prod/compose.env.example).
+# Config da aplicação: PULSO_APP_ENV_FILE (modelo: backend/.env.production.example).
+#
+# Regras deste arquivo (testadas em backend/tests/unit/test_prod_packaging.py):
+# - só o `web` publica portas (80/443); Postgres, API e worker não têm `ports`;
+# - Postgres só na rede `backend` (internal: sem saída para a internet);
+# - WA_REAL_SEND_ENABLED=false fixo aqui, acima do env_file: abrir a trava T11 é o Gate D e exige mudança
+#   revisada deste arquivo (por exemplo, um override só para o worker autorizado), nunca só o .env;
+# - migração e ferramentas só rodam quando chamadas (perfis `release` e `tools`), nunca no `up`.
+name: ${PULSO_PROJECT:-pulso}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  WA_REAL_SEND_ENABLED: "false"
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-pulso}
+  POSTGRES_USER: pulso_app
+  DATABASE_URL: postgresql+asyncpg://pulso_app:${PULSO_APP_PASSWORD:?defina PULSO_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulso}
+
+x-backend: &backend
+  image: pulso-backend:${PULSO_IMAGE_TAG:?defina PULSO_IMAGE_TAG}
+  pull_policy: never
+  env_file:
+    - path: ${PULSO_APP_ENV_FILE:?defina PULSO_APP_ENV_FILE}
+      required: true
+  environment: *backend-env
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+  networks: [backend]
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pulso_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-pulso}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+      PULSO_OWNER_PASSWORD: ${PULSO_OWNER_PASSWORD:?defina PULSO_OWNER_PASSWORD}
+      PULSO_APP_PASSWORD: ${PULSO_APP_PASSWORD:?defina PULSO_APP_PASSWORD}
+      TZ: UTC
+      PGTZ: UTC
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-4GB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-8GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_min_duration_statement=${PG_LOG_MIN_DURATION_MS:-2000}
+      # Consulta lenta vai para o log SEM os valores dos parâmetros (texto de mensagem, telefone): o log do
+      # Docker fica fora do banco e da política de retenção (D19).
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+    shm_size: 1g
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/prod-init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulso_admin -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: ${PG_MEM_LIMIT:-6g}
+    cpus: ${PG_CPUS:-4}
+    stop_grace_period: 60s
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+
+  migrate:
+    <<: *backend
+    profiles: [release]
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    environment:
+      <<: *backend-env
+      POSTGRES_USER: pulso_owner
+      DATABASE_URL: postgresql+asyncpg://pulso_owner:${PULSO_OWNER_PASSWORD:?defina PULSO_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulso}
+    restart: "no"
+    mem_limit: 1g
+
+  api:
+    <<: *backend
+    build:
+      context: ./backend
+      args:
+        PULSO_VERSION: ${PULSO_IMAGE_TAG:?defina PULSO_IMAGE_TAG}
+    # Nunca constrói nem baixa no `up` (make prod-up usa --no-build): só `make prod-build` cria a imagem. Assim
+    # um rollback (TAG=<anterior>) usa a imagem já existente daquela tag, e nunca reconstrói o código do checkout.
+    pull_policy: never
+    restart: unless-stopped
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --proxy-headers
+      - --no-server-header
+      - --timeout-graceful-shutdown=20
+    environment:
+      <<: *backend-env
+      # X-Forwarded-* só valem vindos da rede do Caddy (o IP do cliente alimenta o limite de login).
+      FORWARDED_ALLOW_IPS: ${PULSO_EDGE_SUBNET:-172.30.10.0/24}
+      # 1 processo: o limite de tentativas de login fica na memória do processo (app/api/routes/auth.py).
+      WEB_CONCURRENCY: "1"
+    networks: [backend, edge]
+    expose: ["8000"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    mem_limit: ${API_MEM_LIMIT:-1g}
+    cpus: ${API_CPUS:-2}
+    stop_grace_period: 30s
+
+  worker:
+    <<: *backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.run"]
+    # Saída para a internet (provedor do WhatsApp, a partir do M7.4); nada escuta neste contêiner.
+    networks: [backend, edge]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    mem_limit: ${WORKER_MEM_LIMIT:-1g}
+    cpus: ${WORKER_CPUS:-2}
+    # SIGTERM: o worker termina o envio em curso e devolve à fila o que não enviou (app/workers/run.py).
+    stop_grace_period: 60s
+
+  web:
+    build:
+      context: ./frontend
+      additional_contexts:
+        caddyconf: ./infra/caddy
+      args:
+        VITE_API_URL: ${PULSO_API_ORIGIN:?defina PULSO_API_ORIGIN}
+        PULSO_VERSION: ${PULSO_IMAGE_TAG:?defina PULSO_IMAGE_TAG}
+    image: pulso-web:${PULSO_IMAGE_TAG:?defina PULSO_IMAGE_TAG}
+    pull_policy: never  # idem api: só `make prod-build` cria a imagem
+    restart: unless-stopped
+    environment:
+      PULSO_APP_HOST: ${PULSO_APP_HOST:?defina PULSO_APP_HOST}
+      PULSO_API_HOST: ${PULSO_API_HOST:?defina PULSO_API_HOST}
+      PULSO_API_ORIGIN: ${PULSO_API_ORIGIN:?defina PULSO_API_ORIGIN}
+      PULSO_TLS: ${PULSO_TLS:?defina PULSO_TLS}
+      PULSO_MAX_BODY: ${PULSO_MAX_BODY:-10MB}
+    ports:
+      - "${PULSO_BIND_ADDR:-0.0.0.0}:${PULSO_HTTP_PORT:-80}:80"
+      - "${PULSO_BIND_ADDR:-0.0.0.0}:${PULSO_HTTPS_PORT:-443}:443"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${WEB_MEM_LIMIT:-256m}
+    cpus: ${WEB_CPUS:-1}
+    logging: *logging
+
+  tools:
+    <<: *backend
+    profiles: [tools]
+    # Ferramentas sob demanda: docker compose run --rm tools python -m scripts.create_admin
+    # O importador de histórico (scripts.import_history) recusa APP_ENV=production por desenho (M9).
+    command: ["python", "-c", "print('Use: docker compose run --rm tools <comando>')"]
+    restart: "no"
+    mem_limit: ${TOOLS_MEM_LIMIT:-6g}
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${PULSO_EDGE_SUBNET:-172.30.10.0/24}
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PULSO_BACKEND_SUBNET:-172.30.20.0/24}
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

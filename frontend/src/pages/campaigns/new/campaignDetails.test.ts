@@ -28,13 +28,13 @@ describe('campaignDetailsSchema', () => {
     expect(errorsOf({ name: 'a'.repeat(201) })).toEqual({ name: 'Use no máximo 200 caracteres.' })
   })
 
-  it.each(['0', '-1', '80.01', '81', 'abc', '1.234'])('recusa o ritmo %s', (ratePerSecond) => {
+  it.each(['0', '-1', '20.01', '21', '80', 'abc', '1.234'])('recusa o ritmo %s', (ratePerSecond) => {
     expect(errorsOf({ ratePerSecond })).toEqual({
-      ratePerSecond: 'Use um número maior que 0 e até 80.',
+      ratePerSecond: 'Use um número maior que 0 e até 20.',
     })
   })
 
-  it.each(['0.5', '2,5', '80', ' 10 '])('aceita o ritmo %s', (ratePerSecond) => {
+  it.each(['0.5', '2,5', '19,99', '20', ' 10 '])('aceita o ritmo %s', (ratePerSecond) => {
     expect(errorsOf({ ratePerSecond })).toEqual({})
   })
 

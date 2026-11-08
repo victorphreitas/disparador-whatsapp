@@ -22,11 +22,14 @@ make ngrok
 ## Arquitetura (resumo)
 - app/providers: interface WhatsAppProvider + implementações mock | meta | d360 (WA_PROVIDER no .env).
 - A fila é a tabela campaign_recipients (FOR UPDATE SKIP LOCKED). Não existe tabela send_jobs.
-- Webhook: POST /webhooks/whatsapp autentica, grava o evento em webhook_events e responde 200 só após o commit
-  (temporário: JSON em JSONB com SHA-256 dos bytes recebidos, sem preservar os bytes originais); o worker
-  processa depois.
+- Webhook: POST /webhooks/whatsapp autentica, grava o evento em webhook_events (JSONB + SHA-256) e os bytes
+  originais em webhook_raw_bodies (D11) na mesma transação, e responde 200 só após o commit (falha ao gravar
+  → 503). O worker processa depois, só com EVENT_PROCESSOR_ENABLED=true (padrão false); o mesmo laço apaga os
+  bytes vencidos (WEBHOOK_RAW_RETENTION_DAYS) de eventos já encerrados. Retenção de conversas/mensagens: M7, D19.
 - Worker separado (python -m app.workers.run) com laços: agendador, envio, processador de eventos,
-  heartbeat.
+  heartbeat. Pode haver vários workers e processos: heartbeat por worker e contadores de decisão (erros de
+  template seguidos, 130429 repetido) e alertas ficam no Postgres (system_status), nunca em memória.
+  GET /system/status mostra o estado global; o que for só a config da API vem rotulado como tal.
 
 ## Regras invioláveis
 1. Nunca commitar segredos. Toda config vem de app/core/config.py (Settings). Toda variável nova entra no
@@ -40,8 +43,8 @@ make ngrok
    limite, essa linha vira 'unknown'. 'unknown' NUNCA gera reenvio automático; é reconciliado pelo webhook
    (biz_opaque_callback_data).
 5. Webhook: autenticar e persistir o evento com commit antes de responder HTTP 200, com meta de latência
-   inferior a 100 ms; nenhuma regra de negócio na requisição. Exceção temporária da R2: armazenamento em JSONB
-   com SHA-256 dos bytes recebidos, sem preservar os bytes originais. Reavaliar essa limitação antes do go-live.
+   inferior a 100 ms; nenhuma regra de negócio na requisição. Os bytes originais são preservados junto com o
+   evento (webhook_raw_bodies, CHECK do SHA-256 no banco); sem os dois gravados, nunca 200.
 6. Status de entrega só avança (sent < delivered < read). Evento fora de ordem ou repetido não regride
    nem duplica.
 7. Datas em UTC no banco (timestamptz). Janela de envio calculada em America/Sao_Paulo (APP_TIMEZONE).
@@ -55,7 +58,16 @@ make ngrok
 ## Regras do WhatsApp que o código respeita
 - Fora da janela de 24h só sai template APROVADO; texto livre só com janela aberta.
 - Limite de contatos únicos por 24h (MESSAGING_LIMIT_24H, começa em 250).
-- 131049 → reagendar após ≥ 24h, uma única vez. 131026 e 131050 → suprimir contato. 130429, 131056, 5xx com
+- Ritmo global por número remetente, somando todas as campanhas, workers e processos (WA_NUMBER_RATE_LIMIT,
+  padrão 19 msg/s): a vaga é tomada no Postgres (send_rate_slots) por UPDATE atômico condicionado, como último
+  passo da porta do sender, só se já estiver livre. A espera fica fora de transação, e depois a porta inteira
+  é refeita. Logo antes de cada POST, a cerca WA_RATE_MAX_START_LAG_MS confere o atraso: se atrasou, o POST
+  não sai (RATE_DEFERRED, sem gastar tentativa). Retentativas, fallback /messages e scripts/send_test.py usam
+  o mesmo controle. Em coexistência (WA_COEXISTENCE=true, padrão), nada acima de 20 msg/s: o boot recusa a
+  config e a API recusa a campanha (422).
+- 131049 → reagendar após ≥ 24h, uma única vez. 131050 → opt-out de marketing: supressão marketing_opt_out,
+  com evidência e auditoria. 131026 → bloqueio técnico temporário (UNDELIVERABLE_BLOCK_DAYS), sem supressão e
+  sem alterar consentimento. 130429, 131056, 5xx com
   erro da API e falha de conexão antes do envio → backoff exponencial. Timeout/queda depois do POST, 5xx de
   gateway sem erro da API ou 2xx sem wamid → aceitação desconhecida: marcar 'unknown' e NUNCA reenviar.
 - Parâmetros de template sem \n, \t ou 4+ espaços seguidos (sanitizar).
@@ -71,6 +83,9 @@ make ngrok
   ele (com variantes BR).
 - Marketing pela 360dialog vai para /marketing_messages (sem sobretaxa), sempre com product_policy=STRICT;
   fallback /messages (+7%) só para códigos listados em D360_MM_FALLBACK_ERROR_CODES (vazio = nunca).
+- Trava global de envio real (T11): com meta ou d360 (inclusive sandbox), nenhum POST de envio sem
+  WA_REAL_SEND_ENABLED=true (padrão false; valor inválido recusa o boot). Bloqueio = SEND_DISABLED: volta à fila
+  sem tentativa, sem supressão, nunca 'unknown'. Mock isento. Todo caminho de envio novo respeita a trava.
 
 ## Funil (definições oficiais)
 - enviadas = aceitas pela API (têm wamid)
@@ -78,3 +93,7 @@ make ngrok
 - leitura mínima = read OU respondeu (indicativo, fora da cadeia de conversão)
 - respostas, interesse, rejeição, opt-out, vendas = sobre entregues; interesse também sobre respostas
 - custo real = soma do pricing dos webhooks; custo estimado = tabela de preços do .env
+- M3 (GET /campaigns/{id}/funnel): entregues = entrega CONFIRMADA (delivered/read); entrega inferida, respostas
+  de correlação fraca e revisões ficam fora das etapas e das taxas, contadas à parte. Taxa com denominador 0 =
+  null. Vendas só manuais e fora do funil técnico (D15b). Custo real fica null até a D9: nunca mostrar o
+  estimado como real.

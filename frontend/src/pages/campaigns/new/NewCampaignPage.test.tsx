@@ -60,10 +60,10 @@ const HEALTH = { status: 'ok', env: 'development', provider: 'mock', sandbox: tr
 
 const CSV = [
   'telefone;nome;opt_in;var1',
-  '5521997436706;Ana;sim;Ana',
-  '5521997436707;Bia;não;Bia',
-  '5521997436708;Caio;;Caio',
-  '5521997436709;Davi;talvez;Davi',
+  '5521987654101;Ana;sim;Ana',
+  '5521987654102;Bia;não;Bia',
+  '5521987654103;Caio;;Caio',
+  '5521987654104;Davi;talvez;Davi',
 ].join('\n')
 
 const TEMPLATE = {
@@ -141,15 +141,15 @@ const UPLOAD = {
   sample_invalid: [
     {
       row: 3,
-      phone: '5521997436706',
+      phone: '5521987654101',
       errors: [
-        { code: 'NO_OPT_IN', message: "opt-in inválido: '5521997436706'.", level: 'error' },
+        { code: 'NO_OPT_IN', message: "opt-in inválido: '5521987654101'.", level: 'error' },
         { code: 'SUPPRESSED', message: 'Número na lista de supressão.', level: 'error' },
       ],
     },
     {
       row: 4,
-      phone: '5521997436707',
+      phone: '5521987654102',
       errors: [{ code: 'NO_OPT_IN', message: 'Sem opt-in.', level: 'error' }],
     },
   ],
@@ -163,7 +163,7 @@ function recipientPreview(index: number) {
     template_name: 'oferta_produto',
     language: 'pt_BR',
     preview: { header: null, body: `Mensagem ${index}`, footer: null, buttons: ['Quero'] },
-    contact: { id: index, name: `Contato ${index}`, phone_e164: '5521997436706', attributes: {} },
+    contact: { id: index, name: `Contato ${index}`, phone_e164: '5521987654101', attributes: {} },
     validation_errors: [
       { code: 'PARAM_SANITIZED', message: 'Parâmetro ajustado.', level: 'warning' },
     ],
@@ -681,7 +681,7 @@ describe('NewCampaignPage', () => {
       renderPage()
       await fillFirstStep(user)
       await user.click(screen.getByRole('button', { name: 'Continuar' }))
-      await screen.findByRole('region', { name: 'Colunas' })
+      await screen.findByRole('region', { name: 'Contatos' })
     }
 
     it('explica como o opt-in do arquivo foi entendido, sem mostrar telefones', async () => {
@@ -699,7 +699,7 @@ describe('NewCampaignPage', () => {
       expect(group('Valor desconhecido')).toHaveTextContent('Exemplos: talvez')
       expect(panel).not.toHaveTextContent('Autorizado')
       expect(within(panel).getByText('Exemplos: talvez')).toBeInTheDocument()
-      expect(panel).not.toHaveTextContent('5521997436706')
+      expect(panel).not.toHaveTextContent('5521987654101')
     })
 
     it('avisa que o painel é estimativa e o que ele não considera', async () => {
@@ -736,7 +736,7 @@ describe('NewCampaignPage', () => {
       await user.click(screen.getByRole('button', { name: 'Trocar arquivo' }))
       expect(open).toHaveBeenCalled()
 
-      await user.upload(input, new File(['telefone;nome\n5521997436706;Bia\n'], 'outro.csv'))
+      await user.upload(input, new File(['telefone;nome\n5521987654101;Bia\n'], 'outro.csv'))
 
       expect(await screen.findByText('outro.csv', { selector: 'p' })).toBeInTheDocument()
       expect(await screen.findByText(/1 linha no total/)).toBeInTheDocument()
@@ -778,7 +778,7 @@ describe('NewCampaignPage', () => {
 
       await chooseOption(user, 'Coluna de {{1}}', 'telefone')
 
-      expect(await within(preview).findByText('Oi 5521997436706')).toBeInTheDocument()
+      expect(await within(preview).findByText('Oi 5521987654101')).toBeInTheDocument()
     })
 
     it('botão de descadastro mantém o selo e avisa ao escolher outro desfecho', async () => {
@@ -859,12 +859,12 @@ describe('NewCampaignPage', () => {
 
       const panel = within(await report())
       const stat = (label: string) => panel.getByText(label).closest('div')
-      expect(stat('Linhas')).toHaveTextContent('4')
-      expect(stat('Válidos')).toHaveTextContent('2')
-      expect(stat('Ignorados')).toHaveTextContent('2')
+      expect(stat('Linhas no arquivo')).toHaveTextContent('4')
+      expect(stat('Prontos para envio')).toHaveTextContent('2')
+      expect(stat('Não serão enviados')).toHaveTextContent('2')
       expect(stat('Removidos da lista anterior')).toHaveTextContent('3')
       expect(panel.getByText(/3 linha\(s\) da validação anterior saíram/)).toBeInTheDocument()
-      expect(panel.getByText(/a soma passa do total de ignorados/)).toBeInTheDocument()
+      expect(panel.getByText(/a soma passa do total que não será enviado/)).toBeInTheDocument()
       expect(panel.getByRole('heading', { name: /Avisos/ })).toBeInTheDocument()
 
       const calls = fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')
@@ -886,8 +886,8 @@ describe('NewCampaignPage', () => {
       const row = within(panel).getByRole('cell', { name: '3' }).closest('tr') as HTMLElement
       expect(within(row).getByText('Sem opt-in')).toBeInTheDocument()
       expect(within(row).getByText('Número na lista de supressão.')).toBeInTheDocument()
-      expect(panel).not.toHaveTextContent('5521997436706')
-      expect(panel).toHaveTextContent('5521*****6706')
+      expect(panel).not.toHaveTextContent('5521987654101')
+      expect(panel).toHaveTextContent('5521*****4101')
     })
 
     it('não guarda telefones nem o CSV na sessão', async () => {
@@ -899,7 +899,7 @@ describe('NewCampaignPage', () => {
       await report()
 
       const stored = JSON.stringify(loadWizard(USER.id))
-      expect(stored).not.toContain('5521997436706')
+      expect(stored).not.toContain('5521987654101')
       expect(stored).not.toContain('Ana')
     })
 
@@ -994,15 +994,15 @@ describe('NewCampaignPage', () => {
 
       await waitFor(() => expect(uploads(fetchMock)).toHaveLength(2))
       const panel = within(await report())
-      await waitFor(() => expect(panel.getByText('Válidos').closest('div')).toHaveTextContent('4'))
-      expect(panel.queryByRole('button', { name: 'Baixar inválidos' })).not.toBeInTheDocument()
+      await waitFor(() => expect(panel.getByText('Prontos para envio').closest('div')).toHaveTextContent('4'))
+      expect(panel.queryByRole('button', { name: 'Baixar linhas excluídas, com o motivo' })).not.toBeInTheDocument()
       for (const call of uploads(fetchMock)) {
         const body = call[1]?.body as FormData
         expect(body.get('replace')).toBe('true')
       }
     })
 
-    it('Baixar inválidos usa o export da API, com todos os inválidos', async () => {
+    it('Baixar linhas excluídas usa o export da API, com todos os inválidos', async () => {
       const fetchMock = stubCampaignFlow()
       URL.createObjectURL = vi.fn(() => 'blob:x')
       URL.revokeObjectURL = vi.fn()
@@ -1010,7 +1010,7 @@ describe('NewCampaignPage', () => {
       await readyToValidate(user)
       await validate(user)
 
-      await user.click(within(await report()).getByRole('button', { name: 'Baixar inválidos' }))
+      await user.click(within(await report()).getByRole('button', { name: 'Baixar linhas excluídas, com o motivo' }))
 
       await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled())
       const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)
@@ -1028,7 +1028,7 @@ describe('NewCampaignPage', () => {
       await validate(user)
 
       const panel = within(await report())
-      expect(panel.queryByRole('button', { name: 'Baixar inválidos' })).not.toBeInTheDocument()
+      expect(panel.queryByRole('button', { name: 'Baixar linhas excluídas, com o motivo' })).not.toBeInTheDocument()
       expect(panel.queryByRole('heading', { name: 'Motivos de exclusão' })).not.toBeInTheDocument()
       expect(panel.getByRole('heading', { name: /Avisos/ })).toBeInTheDocument()
     })
@@ -1094,6 +1094,1034 @@ describe('NewCampaignPage', () => {
       expect(continueButton()).toBeEnabled()
     })
 
+    describe('UX-01A.1: feedback da validação', () => {
+      const validationPanel = () => within(screen.getByRole('region', { name: 'Validação' }))
+      const status = () => validationPanel().getByRole('status')
+      const navLink = (name: string) =>
+        within(screen.getByRole('navigation', { name: 'Seções desta etapa' })).getByRole('link', { name })
+
+      function deferred() {
+        const pending: ((response: Response) => void)[] = []
+        return { pending, upload: () => new Promise<Response>((resolve) => pending.push(resolve)) }
+      }
+
+      it('durante a requisição avisa que está validando e impede outro clique', async () => {
+        const { pending, upload } = deferred()
+        const fetchMock = stubCampaignFlow(undefined, { upload })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        expect(await within(status()).findByText('Validando destinatários...')).toBeInTheDocument()
+        expect(validateButton()).toBeDisabled()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+        await user.click(validateButton())
+        expect(uploads(fetchMock)).toHaveLength(1)
+
+        pending[0](json(UPLOAD))
+        expect(await within(status()).findByText('Validação concluída')).toBeInTheDocument()
+        expect(status()).not.toHaveTextContent('Validando destinatários...')
+      })
+
+      it('sucesso com elegíveis e excluídos mostra os totais junto do botão e o próximo passo', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        const region = within(status())
+        expect(await region.findByText('Validação concluída')).toBeInTheDocument()
+        expect(region.getByText('A API conferiu 4 linhas do arquivo.')).toBeInTheDocument()
+        expect(region.getByText('Elegíveis para envio:').parentElement).toHaveTextContent('2')
+        expect(region.getByText('Excluídos pelas regras:').parentElement).toHaveTextContent('2')
+        expect(navLink('Validar, concluída')).toBeInTheDocument()
+
+        await user.click(region.getByRole('button', { name: 'Ir para a revisão' }))
+        expect(await screen.findByRole('region', { name: 'Configuração de envio' })).toBeInTheDocument()
+      })
+
+      it('sucesso com todos elegíveis mostra zero excluídos', async () => {
+        stubCampaignFlow(undefined, {
+          upload: () => json({ ...UPLOAD, valid: 4, skipped: 0, by_reason: {}, sample_invalid: [] }),
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        const region = within(status())
+        expect(await region.findByText('Validação concluída')).toBeInTheDocument()
+        expect(region.getByText('Elegíveis para envio:').parentElement).toHaveTextContent('4')
+        expect(region.getByText('Excluídos pelas regras:').parentElement).toHaveTextContent('0')
+        expect(region.getByRole('button', { name: 'Ir para a revisão' })).toBeEnabled()
+      })
+
+      it('sucesso com zero elegíveis distingue a validação concluída do bloqueio do avanço', async () => {
+        stubCampaignFlow(undefined, { upload: () => json({ ...UPLOAD, valid: 0, skipped: 4 }) })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        const region = within(status())
+        expect(await region.findByText('Validação concluída, sem contatos elegíveis')).toBeInTheDocument()
+        expect(region.getByText('Elegíveis para envio:').parentElement).toHaveTextContent('0')
+        expect(region.getByText('Excluídos pelas regras:').parentElement).toHaveTextContent('4')
+        expect(region.queryByRole('button', { name: 'Ir para a revisão' })).not.toBeInTheDocument()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+      })
+
+      it('erro HTTP mostra a mensagem, não mostra sucesso e permite nova tentativa', async () => {
+        let attempts = 0
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 1
+              ? json({ error: { code: 'invalid_csv', message: 'CSV ilegível.' } }, 422)
+              : json(UPLOAD)
+          },
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        expect(await validationPanel().findByText('CSV ilegível.')).toBeInTheDocument()
+        expect(screen.getByText('CSV ilegível.').closest('[role="alert"]')).toHaveTextContent(
+          'Não foi possível validar',
+        )
+        expect(status()).toBeEmptyDOMElement()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+
+        await user.click(validateButton())
+        expect(await within(status()).findByText('Validação concluída')).toBeInTheDocument()
+        expect(screen.queryByText('CSV ilegível.')).not.toBeInTheDocument()
+      })
+
+      it('falha de rede mostra a mensagem e não mostra sucesso', async () => {
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            throw new TypeError('Failed to fetch')
+          },
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        await validate(user)
+
+        expect(await validationPanel().findByText('Não foi possível conectar à API.')).toBeInTheDocument()
+        expect(status()).not.toHaveTextContent('Validação concluída')
+        expect(validateButton()).toBeEnabled()
+      })
+
+      it('falha numa nova tentativa mantém o relatório anterior sem apresentá-lo como novo', async () => {
+        let attempts = 0
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 1 ? json(UPLOAD) : json({ error: { code: 'x', message: 'Erro interno.' } }, 500)
+          },
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+
+        await validate(user)
+
+        expect(await validationPanel().findByText('Erro interno.')).toBeInTheDocument()
+        expect(
+          validationPanel().getByText(/Esta tentativa não trouxe resultado novo\. O relatório abaixo é o da validação anterior, só para consulta/),
+        ).toBeInTheDocument()
+        expect(status()).not.toHaveTextContent('Validação concluída')
+        const previous = within(await report())
+        expect(previous.getByText('Validação anterior, só para consulta')).toBeInTheDocument()
+        expect(previous.queryByText('Relatório desatualizado')).not.toBeInTheDocument()
+        expect(previous.getByText('Prontos para envio').closest('div')).toHaveTextContent('2')
+      })
+
+      it('revalidar não mantém o check de concluída enquanto a API não responde', async () => {
+        let attempts = 0
+        const later: ((response: Response) => void)[] = []
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 1 ? json(UPLOAD) : new Promise<Response>((resolve) => later.push(resolve))
+          },
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+        expect(navLink('Validar, concluída')).toBeInTheDocument()
+
+        await validate(user)
+
+        expect(await within(status()).findByText('Validando destinatários...')).toBeInTheDocument()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+        later[0](json(UPLOAD))
+        await within(status()).findByText('Validação concluída')
+      })
+
+      it('mudar a configuração depois de validar pede nova validação e tira o sucesso', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+
+        await chooseOption(user, 'Coluna de {{1}}', 'telefone')
+
+        expect(await within(status()).findByText(/Algo mudou depois da última validação/)).toBeInTheDocument()
+        expect(status()).not.toHaveTextContent('Validação concluída')
+        expect(within(status()).queryByRole('button', { name: 'Ir para a revisão' })).not.toBeInTheDocument()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+      })
+
+      it('mensagens acessíveis: região de status única, botão descrito por ela e atalho ao relatório', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        expect(status()).toHaveAttribute('aria-atomic', 'true')
+        expect(status()).toBeEmptyDOMElement()
+        expect(validateButton()).toHaveAttribute('aria-describedby', status().id)
+
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+        expect(validationPanel().getAllByRole('status')).toHaveLength(1)
+
+        await user.click(within(status()).getByRole('button', { name: 'Ver relatório detalhado' }))
+        expect((await report()).parentElement).toHaveFocus()
+      })
+    })
+
+    describe('UX-01A.2: bloqueio após revalidação malsucedida', () => {
+      const validationPanel = () => within(screen.getByRole('region', { name: 'Validação' }))
+      const status = () => validationPanel().getByRole('status')
+      const navLink = (name: string) =>
+        within(screen.getByRole('navigation', { name: 'Seções desta etapa' })).getByRole('link', { name })
+      const reviewStepButton = () =>
+        within(screen.getByRole('navigation', { name: 'Etapas da campanha' })).getByRole('button', {
+          name: /Revisão e disparo/,
+        })
+      const BLOCKED = 'A última validação falhou. Valide de novo para continuar.'
+
+      /** Primeira validação aceita; as seguintes seguem `next`. */
+      function successThen(next: () => Response) {
+        let attempts = 0
+        return stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 1 ? json(UPLOAD) : next()
+          },
+        })
+      }
+
+      async function validateThenFail(user: User) {
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+        expect(continueButton()).toBeEnabled()
+        await validate(user)
+        await validationPanel().findByText('Erro interno.')
+      }
+
+      const serverError = () => json({ error: { code: 'internal', message: 'Erro interno.' } }, 500)
+
+      it('sucesso e depois falha: botão, stepper e indicador bloqueiam a revisão', async () => {
+        successThen(serverError)
+        const user = userEvent.setup()
+        await validateThenFail(user)
+
+        expect(continueButton()).toBeDisabled()
+        expect(screen.getByText(BLOCKED)).toBeInTheDocument()
+        expect(reviewStepButton()).toBeDisabled()
+        expect(navLink('Validar, pendente')).toBeInTheDocument()
+        expect(validationPanel().queryByRole('button', { name: 'Ir para a revisão' })).not.toBeInTheDocument()
+
+        await user.click(reviewStepButton())
+        expect(screen.queryByRole('region', { name: 'Configuração de envio' })).not.toBeInTheDocument()
+        expect(screen.getByRole('region', { name: 'Mapeamento e validação' })).toBeInTheDocument()
+      })
+
+      it('o relatório anterior fica só para consulta, sem passar por atual', async () => {
+        successThen(serverError)
+        const user = userEvent.setup()
+        await validateThenFail(user)
+
+        const previous = within(await report())
+        expect(previous.getByText('Validação anterior, só para consulta')).toBeInTheDocument()
+        expect(previous.getByText(/não liberam a revisão/)).toBeInTheDocument()
+        expect(previous.queryByText('Relatório desatualizado')).not.toBeInTheDocument()
+        expect(previous.getByText('Prontos para envio').closest('div')).toHaveTextContent('2')
+        expect(status()).not.toHaveTextContent('Validação concluída')
+      })
+
+      it('falha de rede depois do sucesso também bloqueia', async () => {
+        successThen(() => {
+          throw new TypeError('Failed to fetch')
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+
+        await validate(user)
+
+        expect(await validationPanel().findByText('Não foi possível conectar à API.')).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+        expect(reviewStepButton()).toBeDisabled()
+      })
+
+      it('falha e depois sucesso: a revisão volta a abrir', async () => {
+        let attempts = 0
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 2 ? serverError() : json(UPLOAD)
+          },
+        })
+        const user = userEvent.setup()
+        await validateThenFail(user)
+        // A confirmação continua marcada depois de uma falha: basta repetir.
+        expect(confirmation()).toBeChecked()
+
+        await user.click(validateButton())
+
+        expect(await within(status()).findByText('Validação concluída')).toBeInTheDocument()
+        expect(continueButton()).toBeEnabled()
+        expect(reviewStepButton()).toBeEnabled()
+        expect(navLink('Validar, concluída')).toBeInTheDocument()
+        expect(screen.queryByText('Validação anterior, só para consulta')).not.toBeInTheDocument()
+        expect(screen.queryByText(BLOCKED)).not.toBeInTheDocument()
+        await user.click(continueButton())
+        expect(await screen.findByRole('region', { name: 'Configuração de envio' })).toBeInTheDocument()
+      })
+
+      it('recarregar e retomar mantém o bloqueio e pede o arquivo de novo', async () => {
+        successThen(serverError)
+        const user = userEvent.setup()
+        const { unmount } = renderPage()
+        await fillFirstStep(user)
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+        await screen.findByRole('region', { name: 'Botões' })
+        await validate(user)
+        await within(status()).findByText('Validação concluída')
+        await validate(user)
+        await validationPanel().findByText('Erro interno.')
+        expect(loadWizard(USER.id)?.lastUpload).toMatchObject({ retryFailed: true, signature: STALE_UPLOAD })
+
+        unmount()
+        renderPage()
+        await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+        expect(await screen.findByRole('region', { name: 'Campanha e arquivo' })).toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: 'Configuração de envio' })).not.toBeInTheDocument()
+        expect(screen.getByText(/A última validação não terminou com sucesso: depois de escolher o arquivo/)).toBeInTheDocument()
+        expect(reviewStepButton()).toBeDisabled()
+
+        await user.upload(
+          screen.getByLabelText('Arquivo CSV'),
+          new File([CSV], 'Bodytech maio.csv', { type: 'text/csv' }),
+        )
+        await screen.findByText(/4 linhas no total/)
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await screen.findByRole('region', { name: 'Validação' })
+
+        expect(
+          within(status()).getByText('A última validação não terminou com sucesso. Valide de novo para continuar para a revisão.'),
+        ).toBeInTheDocument()
+        expect(continueButton()).toBeDisabled()
+        expect(within(await report()).getByText('Validação anterior, só para consulta')).toBeInTheDocument()
+      })
+
+      it('zero elegíveis seguido de falha continua sem avanço', async () => {
+        let attempts = 0
+        stubCampaignFlow(undefined, {
+          upload: () => {
+            attempts += 1
+            return attempts === 1 ? json({ ...UPLOAD, valid: 0, skipped: 4 }) : serverError()
+          },
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+        await within(status()).findByText('Validação concluída, sem contatos elegíveis')
+        expect(continueButton()).toBeDisabled()
+
+        await validate(user)
+
+        await validationPanel().findByText('Erro interno.')
+        expect(continueButton()).toBeDisabled()
+        expect(reviewStepButton()).toBeDisabled()
+      })
+    })
+
+    describe('UX-01B: prévia por destinatário e desfechos', () => {
+      type Body = { params: string[] | Record<string, string>; header_value: string | null }
+      type Tpl = typeof TEMPLATE & { header_type: string }
+      const EN: Tpl = {
+        ...TEMPLATE,
+        id: 4,
+        language: 'en_US',
+        body_text: 'Hi {{1}}',
+        buttons: [{ index: 0, type: 'QUICK_REPLY', text: 'I am interested' }],
+      }
+      const NAMED: Tpl = {
+        ...TEMPLATE,
+        id: 5,
+        name: 'boas_vindas',
+        parameter_format: 'NAMED',
+        body_text: 'Olá {{nome}}',
+        body_param_names: ['nome'],
+        buttons: [],
+      }
+      const MEDIA: Tpl = { ...TEMPLATE, id: 6, name: 'promo_foto', header_type: 'IMAGE', buttons: [] }
+      const URL_ONLY: Tpl = { ...TEMPLATE, id: 7, name: 'site_link', buttons: [{ index: 0, type: 'URL', text: 'Ver site' }] }
+      const PHONE_ONLY: Tpl = {
+        ...TEMPLATE,
+        id: 8,
+        name: 'ligar_loja',
+        buttons: [{ index: 0, type: 'PHONE_NUMBER', text: 'Ligar para a loja' }],
+      }
+      const MIXED: Tpl = {
+        ...TEMPLATE,
+        id: 9,
+        name: 'misto',
+        buttons: [
+          { index: 0, type: 'QUICK_REPLY', text: 'Tenho interesse' },
+          { index: 1, type: 'URL', text: 'Ver site' },
+          { index: 2, type: 'PHONE_NUMBER', text: 'Ligar para a loja' },
+          { index: 3, type: 'QUICK_REPLY', text: 'Parar promoções' },
+        ],
+      }
+      const ALL = [TEMPLATE, EN, NAMED, MEDIA, URL_ONLY, PHONE_ONLY, MIXED]
+
+      /** Como o backend: troca as variáveis, deixa {{x}} visível quando falta e acusa mídia sem https. */
+      function render(template: Tpl, body: Body) {
+        const errors: string[] = []
+        const text = template.body_text.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {
+          const value = Array.isArray(body.params) ? body.params[Number(key) - 1] : body.params[key]
+          if (!value) errors.push(`O parâmetro {{${key}}} está vazio.`)
+          return value || match
+        })
+        if (template.header_type === 'IMAGE' && !body.header_value?.startsWith('https://')) {
+          errors.push('O cabeçalho precisa de uma URL https.')
+        }
+        return json({
+          preview: {
+            header: template.header_type === 'NONE' ? null : { type: template.header_type, value: body.header_value },
+            body: text,
+            footer: null,
+            buttons: template.buttons.map(({ text: label }) => label),
+          },
+          errors,
+          issues: [],
+          valid: errors.length === 0,
+        })
+      }
+
+      function stubPreviews(
+        respond: (template: Tpl, body: Body) => Response | Promise<Response> = render,
+        flow: Parameters<typeof stubCampaignFlow>[1] = {},
+      ) {
+        const base = stubCampaignFlow(undefined, flow)
+        const calls: { id: number; body: Body }[] = []
+        const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+          const { pathname } = new URL(String(input))
+          if (pathname === '/templates') return json(ALL)
+          const detail = /^\/templates\/(\d+)$/.exec(pathname)
+          if (detail) return json({ ...ALL.find(({ id }) => id === Number(detail[1])), issues: [] })
+          const preview = /^\/templates\/(\d+)\/preview$/.exec(pathname)
+          if (preview) {
+            const template = ALL.find(({ id }) => id === Number(preview[1])) as Tpl
+            const body = JSON.parse(String(init?.body)) as Body
+            calls.push({ id: template.id, body })
+            return respond(template, body)
+          }
+          return base(input, init)
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        return { fetchMock, calls }
+      }
+
+      const previewRegion = () => within(screen.getByRole('region', { name: 'Prévia da mensagem' }))
+      const next = () => previewRegion().getByRole('button', { name: 'Próximo destinatário' })
+      const previous = () => previewRegion().getByRole('button', { name: 'Destinatário anterior' })
+      const position = () => previewRegion().getByRole('spinbutton', { name: /Destinatário/ })
+
+      async function openWith(user: User, csv: string) {
+        renderPage()
+        await screen.findByRole('heading', { name: 'Nova campanha' })
+        await user.upload(screen.getByLabelText('Arquivo CSV'), new File([csv], 'lista.csv', { type: 'text/csv' }))
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await screen.findByRole('region', { name: 'Mensagem' })
+      }
+
+      it('navega entre destinatários, identifica a linha e só pede a prévia da linha aberta', async () => {
+        const { calls } = stubPreviews()
+        const user = userEvent.setup()
+        await readyToValidate(user)
+
+        expect(await previewRegion().findByText('Oi Ana')).toBeInTheDocument()
+        expect(position()).toHaveValue(1)
+        expect(previewRegion().getByText('de 4')).toBeInTheDocument()
+        expect(previewRegion().getByText('5521*****4101')).toBeInTheDocument()
+        expect(previous()).toBeDisabled()
+
+        await user.click(next())
+        expect(await previewRegion().findByText('Oi Bia')).toBeInTheDocument()
+        expect(previewRegion().getByText('Bia')).toBeInTheDocument()
+
+        await user.clear(position())
+        await user.type(position(), '4')
+        expect(await previewRegion().findByText('Oi Davi')).toBeInTheDocument()
+        expect(next()).toBeDisabled()
+
+        await user.click(previous())
+        expect(await previewRegion().findByText('Oi Caio')).toBeInTheDocument()
+        const asked = new Set(calls.map(({ body }) => JSON.stringify(body.params)))
+        expect(asked).toEqual(new Set(['["Ana"]', '["Bia"]', '["Davi"]', '["Caio"]']))
+      })
+
+      it('CSV de uma linha desabilita anterior e próximo', async () => {
+        stubPreviews()
+        const user = userEvent.setup()
+        await openWith(user, 'telefone;nome;opt_in;var1\n5521987654101;Ana;sim;Ana\n')
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+        expect(await previewRegion().findByText('Oi Ana')).toBeInTheDocument()
+        expect(previous()).toBeDisabled()
+        expect(next()).toBeDisabled()
+        expect(previewRegion().getByText('de 1')).toBeInTheDocument()
+      })
+
+      it('acompanha template e idioma de cada linha no modo coluna, inclusive template ausente', async () => {
+        stubPreviews()
+        const user = userEvent.setup()
+        await openWith(
+          user,
+          [
+            'telefone;nome;opt_in;var1;template;idioma',
+            '5521987654101;Ana;sim;Ana;oferta_produto;pt_BR',
+            '5521987654102;Bia;sim;Bia;oferta_produto;en_US',
+            '5521987654103;Caio;sim;Caio;inexistente;pt_BR',
+            '5521987654104;Davi;sim;Davi;;',
+          ].join('\n'),
+        )
+        const columnMode = screen.getByRole('radio', { name: /Template definido por coluna do CSV/ })
+        if (!(columnMode as HTMLInputElement).checked) await user.click(columnMode)
+        expect(screen.getByRole('combobox', { name: 'Coluna do template' })).toHaveTextContent('template')
+
+        expect(await previewRegion().findByText('Oi Ana')).toBeInTheDocument()
+        expect(previewRegion().getByText('oferta_produto (pt_BR)')).toBeInTheDocument()
+        await user.click(next())
+        expect(await previewRegion().findByText('Hi Bia')).toBeInTheDocument()
+        expect(previewRegion().getByText('oferta_produto (en_US)')).toBeInTheDocument()
+        expect(previewRegion().getByText('“I am interested”')).toBeInTheDocument()
+        await user.click(next())
+        expect(previewRegion().getByText(/O template “inexistente \(pt_BR\)” indicado nesta linha não está entre os aprovados/)).toBeInTheDocument()
+        await user.click(next())
+        expect(previewRegion().getByText(/Esta linha não indica template e não há template padrão/)).toBeInTheDocument()
+
+        await chooseOption(user, 'Template padrão', 'boas_vindas (pt_BR)')
+        expect(await previewRegion().findByText(/Olá/)).toBeInTheDocument()
+      })
+
+      it('troca de template no modo único atualiza a prévia; NAMED manda objeto e POSITIONAL, lista', async () => {
+        const { calls } = stubPreviews()
+        const user = userEvent.setup()
+        await openWith(user, 'telefone;nome;opt_in;var1\n5521987654101;Ana;sim;Ana\n')
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+        expect(await previewRegion().findByText('Oi Ana')).toBeInTheDocument()
+
+        await chooseOption(user, 'Template da campanha', 'boas_vindas (pt_BR)')
+
+        expect(await previewRegion().findByText('Olá Ana')).toBeInTheDocument()
+        expect(previewRegion().queryByText('Oi Ana')).not.toBeInTheDocument()
+        expect(calls.find(({ id }) => id === 3)?.body.params).toEqual(['Ana'])
+        expect(calls.find(({ id }) => id === 5)?.body.params).toEqual({ nome: 'Ana' })
+
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (en_US)')
+        expect(await previewRegion().findByText('Hi Ana')).toBeInTheDocument()
+      })
+
+      it('variável sem valor aparece como pendência da linha', async () => {
+        stubPreviews()
+        const user = userEvent.setup()
+        await openWith(user, 'telefone;nome;opt_in;var1\n5521987654101;Ana;sim;\n')
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+        const pending = await previewRegion().findByRole('list', { name: 'Pendências desta linha' })
+        expect(pending).toHaveTextContent('O parâmetro {{1}} está vazio.')
+      })
+
+      it('mídia: URL inválida vira pendência e trocar o cabeçalho atualiza a prévia', async () => {
+        const { calls } = stubPreviews()
+        const user = userEvent.setup()
+        await openWith(
+          user,
+          [
+            'telefone;nome;opt_in;var1;imagem',
+            '5521987654101;Ana;sim;Ana;https://cdn.exemplo.com/a.jpg',
+            '5521987654102;Bia;sim;Bia;http://inseguro.exemplo.com/b.jpg',
+          ].join('\n'),
+        )
+        await chooseOption(user, 'Template da campanha', 'promo_foto (pt_BR)')
+
+        expect(await previewRegion().findByText('Oi Ana')).toBeInTheDocument()
+        expect(previewRegion().queryByRole('list', { name: 'Pendências desta linha' })).not.toBeInTheDocument()
+        await user.click(next())
+        const pending = await previewRegion().findByRole('list', { name: 'Pendências desta linha' })
+        expect(pending).toHaveTextContent('O cabeçalho precisa de uma URL https.')
+
+        const header = within(screen.getByRole('region', { name: 'Cabeçalho' }))
+        await user.click(header.getByRole('button', { name: 'Valor fixo' }))
+        await user.type(header.getByLabelText('URL https da mídia'), 'https://cdn.exemplo.com/fixa.jpg')
+
+        await waitFor(() =>
+          expect(previewRegion().queryByRole('list', { name: 'Pendências desta linha' })).not.toBeInTheDocument(),
+        )
+        expect(calls.at(-1)?.body.header_value).toBe('https://cdn.exemplo.com/fixa.jpg')
+      })
+
+      it('falha na API de preview explica e permite tentar de novo', async () => {
+        // 4xx não tem nova tentativa automática: a falha fica até a pessoa pedir de novo.
+        let failing = true
+        stubPreviews((template, body) => {
+          const params = body.params as string[]
+          if (params[0] === 'Bia' && failing) {
+            return json({ error: { code: 'template_not_found', message: 'Template não encontrado.' } }, 404)
+          }
+          return render(template, body)
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await previewRegion().findByText('Oi Ana')
+
+        await user.click(next())
+
+        expect(await previewRegion().findByText(/Não foi possível montar a prévia/)).toBeInTheDocument()
+        expect(previewRegion().queryByText('Oi Ana')).not.toBeInTheDocument()
+        failing = false
+        await user.click(previewRegion().getByRole('button', { name: 'Tentar de novo' }))
+        expect(await previewRegion().findByText('Oi Bia')).toBeInTheDocument()
+      })
+
+      it('resposta atrasada de outra linha não sobrescreve a prévia atual', async () => {
+        const pending = new Map<string, (response: Response) => void>()
+        stubPreviews((template, body) => {
+          const name = (body.params as string[])[0]
+          if (name === 'Ana') return render(template, body)
+          return new Promise<Response>((resolve) => pending.set(name, () => resolve(render(template, body))))
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await previewRegion().findByText('Oi Ana')
+
+        await user.click(next())
+        await user.click(next())
+        await waitFor(() => expect([...pending.keys()]).toEqual(['Bia', 'Caio']))
+
+        act(() => pending.get('Caio')?.(json({})))
+        expect(await previewRegion().findByText('Oi Caio')).toBeInTheDocument()
+        act(() => pending.get('Bia')?.(json({})))
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(previewRegion().getByText('Oi Caio')).toBeInTheDocument()
+        expect(previewRegion().queryByText('Oi Bia')).not.toBeInTheDocument()
+        expect(previewRegion().getByText('Caio')).toBeInTheDocument()
+      })
+
+      describe('linha excluída', () => {
+        const RESULT = {
+          ...UPLOAD,
+          total: 4,
+          valid: 2,
+          skipped: 2,
+          by_reason: { NO_OPT_IN: 2 },
+          sample_invalid: [
+            { row: 3, phone: '5521987654102', errors: [{ code: 'NO_OPT_IN', message: 'Sem opt-in.', level: 'error' }] },
+            { row: 5, phone: '5521987654104', errors: [{ code: 'NO_OPT_IN', message: 'Sem opt-in.', level: 'error' }] },
+          ],
+        }
+
+        it('identifica a exclusão com o motivo e nunca apresenta a linha como elegível', async () => {
+          stubPreviews(render, { upload: () => json(RESULT) })
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await previewRegion().findByText('Oi Ana')
+          expect(previewRegion().getByText(/Ainda sem validação para o arquivo e o mapeamento atuais/)).toBeInTheDocument()
+
+          await validate(user)
+
+          expect(await previewRegion().findByText('Elegível para envio na última validação.')).toBeInTheDocument()
+          await user.click(next())
+          expect(await previewRegion().findByText('Excluída: esta linha não será enviada.')).toBeInTheDocument()
+          expect(previewRegion().getByText('Sem opt-in', { selector: 'span' })).toBeInTheDocument()
+          expect(previewRegion().queryByText('Elegível para envio na última validação.')).not.toBeInTheDocument()
+          expect(previewRegion().getByText('Mensagem que seria montada para esta linha:')).toBeInTheDocument()
+
+          await chooseOption(user, 'Coluna de {{1}}', 'nome')
+          expect(await previewRegion().findByText(/Ainda sem validação/)).toBeInTheDocument()
+          expect(previewRegion().queryByText('Excluída: esta linha não será enviada.')).not.toBeInTheDocument()
+        })
+
+        it('amostra incompleta: sem dado da linha, não afirma que é elegível', async () => {
+          stubPreviews(render, { upload: () => json({ ...RESULT, valid: 1, skipped: 3 }) })
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await validate(user)
+
+          expect(await previewRegion().findByText(/O relatório não traz o resultado desta linha/)).toBeInTheDocument()
+          expect(previewRegion().queryByText('Elegível para envio na última validação.')).not.toBeInTheDocument()
+        })
+
+        it('regressão UX-01A.2: depois de uma revalidação que falha, a linha volta a ficar sem validação', async () => {
+          let attempts = 0
+          stubPreviews(render, {
+            upload: () => {
+              attempts += 1
+              return attempts === 1 ? json(RESULT) : json({ error: { code: 'internal', message: 'Erro interno.' } }, 500)
+            },
+          })
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await validate(user)
+          await previewRegion().findByText('Elegível para envio na última validação.')
+
+          await validate(user)
+
+          await screen.findByText('Erro interno.')
+          expect(await previewRegion().findByText(/Ainda sem validação/)).toBeInTheDocument()
+          expect(continueButton()).toBeDisabled()
+        })
+      })
+
+      describe('UX-01B.1: desfechos por tipo de botão', () => {
+        const legend = () => within(previewRegion().getByRole('region', { name: 'Desfechos dos botões' }))
+        const buttonsSection = () => within(screen.getByRole('region', { name: 'Botões' }))
+        const bubbleButtons = () => previewRegion().getAllByText(/^(Tenho interesse|Ver site|Ligar para a loja|Parar promoções)$/)
+
+        async function openTemplate(user: User, option: string) {
+          await openWith(user, 'telefone;nome;opt_in;var1\n5521987654101;Ana;sim;Ana\n')
+          await chooseOption(user, 'Template da campanha', option)
+          await previewRegion().findByText('Oi Ana')
+        }
+
+        it('só resposta rápida: um desfecho por botão, com legenda e aviso de classificação pendente', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await openTemplate(user, 'oferta_produto (pt_BR)')
+
+          expect(buttonsSection().getAllByRole('combobox')).toHaveLength(2)
+          expect(buttonsSection().queryByText(/Ação externa/)).not.toBeInTheDocument()
+          expect(legend().getByRole('heading', { name: 'Como cada resposta será classificada' })).toBeInTheDocument()
+          expect(legend().getByText(/não foi comprovada em produção/)).toBeInTheDocument()
+        })
+
+        it('só URL: sem desfecho a escolher, explicado como ação externa e preservado na prévia', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await openTemplate(user, 'site_link (pt_BR)')
+
+          expect(buttonsSection().queryByRole('combobox')).not.toBeInTheDocument()
+          expect(buttonsSection().getByText('Botão 1: Ver site')).toBeInTheDocument()
+          expect(buttonsSection().getByText(/Ação externa: abre o link aprovado no template\. O clique não volta como resposta/)).toBeInTheDocument()
+          expect(legend().getByRole('heading', { name: 'Botões deste template' })).toBeInTheDocument()
+          expect(legend().getByText('“Ver site”').parentElement).toHaveTextContent('Link')
+          expect(legend().getByText(/Sem resposta para classificar/)).toBeInTheDocument()
+          expect(legend().queryByText(/Interesse|Automático pelo texto/)).not.toBeInTheDocument()
+          expect(legend().queryByText(/não foi comprovada em produção/)).not.toBeInTheDocument()
+          expect(bubbleButtons().map((node) => node.textContent)).toEqual(['Ver site'])
+        })
+
+        it('só telefone: sem desfecho a escolher, explicado como ligação', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await openTemplate(user, 'ligar_loja (pt_BR)')
+
+          expect(buttonsSection().queryByRole('combobox')).not.toBeInTheDocument()
+          expect(buttonsSection().getByText(/inicia uma ligação para o número aprovado no template/)).toBeInTheDocument()
+          expect(legend().getByText('“Ligar para a loja”').parentElement).toHaveTextContent('Ligação')
+          expect(bubbleButtons().map((node) => node.textContent)).toEqual(['Ligar para a loja'])
+        })
+
+        it('misto: só as respostas rápidas têm desfecho; a legenda acompanha a troca e o opt-out', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await openTemplate(user, 'misto (pt_BR)')
+
+          expect(buttonsSection().getAllByRole('combobox')).toHaveLength(2)
+          expect(screen.getByRole('combobox', { name: 'Botão 1: Tenho interesse' })).toBeInTheDocument()
+          expect(screen.getByRole('combobox', { name: 'Botão 4: Parar promoções' })).toBeInTheDocument()
+          expect(screen.queryByRole('combobox', { name: /Botão 2|Botão 3/ })).not.toBeInTheDocument()
+          expect(legend().getByText('“Tenho interesse”').parentElement).toHaveTextContent('Interesse')
+          expect(legend().getByText('“Ver site”').parentElement).toHaveTextContent('Link')
+          expect(legend().getByText('“Ligar para a loja”').parentElement).toHaveTextContent('Ligação')
+          expect(legend().getByText('“Parar promoções”').parentElement).toHaveTextContent('Opt-out')
+
+          await chooseOption(user, 'Botão 1: Tenho interesse', 'Rejeição')
+          await chooseOption(user, 'Botão 4: Parar promoções', 'Outro')
+
+          expect(legend().getByText('“Tenho interesse”').parentElement).toHaveTextContent('Rejeição')
+          expect(legend().getByText('“Parar promoções”').parentElement).toHaveTextContent('Outro')
+          expect(legend().getByText(/Este botão sempre descadastra o contato/)).toBeInTheDocument()
+          expect(bubbleButtons().map((node) => node.textContent)).toEqual([
+            'Tenho interesse',
+            'Ver site',
+            'Ligar para a loja',
+            'Parar promoções',
+          ])
+        })
+
+        it('UX-01B.2: o PATCH só leva desfechos de resposta rápida', async () => {
+          const { fetchMock } = stubPreviews()
+          const user = userEvent.setup()
+          await openTemplate(user, 'misto (pt_BR)')
+          await user.click(screen.getByRole('checkbox', { name: /Entendi e quero validar/ }))
+          await user.click(screen.getByRole('button', { name: 'Validar destinatários' }))
+          await screen.findByRole('region', { name: 'Resultado da validação' })
+
+          const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')
+          // Índices 1 (link) e 2 (ligação) ficam de fora: o contrato de button_outcomes é o mesmo.
+          expect(JSON.parse(String(patch?.[1]?.body)).button_outcomes).toEqual({ '0': 'interest', '3': 'opt_out' })
+        })
+      })
+
+      describe('UX-01B.2: rascunhos com desfechos antigos', () => {
+        const LEGACY = { '0': 'interest', '1': 'interest', '2': 'interest', '3': 'opt_out' } as const
+        const DETAILS = { ...initialWizardState().details, name: 'Bodytech' }
+        const signatureOf = (template: Tpl) => JSON.stringify(template.buttons.map(({ index, text }) => [index, [text]]))
+        const patches = (fetchMock: ReturnType<typeof stubApi>) =>
+          fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+        const bodyOf = (call: Parameters<typeof fetch>) => JSON.parse(String(call[1]?.body)) as Record<string, unknown>
+
+        function saveDraft(template: Tpl, outcomes: Record<string, string>, extra: Partial<ReturnType<typeof initialWizardState>> = {}) {
+          saveWizard(USER.id, {
+            ...initialWizardState(),
+            campaignId: 7,
+            details: DETAILS,
+            savedDetails: DETAILS,
+            savedOutcomes: outcomes as never,
+            baseConfigVersion: 0,
+            mapping: {
+              ...initialWizardState().mapping,
+              phone: 'telefone',
+              name: 'nome',
+              optIn: 'opt_in',
+              template: { mode: 'fixed', templateId: template.id },
+              variables: { '1': { source: 'column', column: 'var1' } },
+              outcomes: outcomes as never,
+              buttonsSignature: signatureOf(template),
+            },
+            ...extra,
+          })
+        }
+
+        const server = (overrides: Record<string, unknown> = {}) => ({
+          current: { ...FILE_CAMPAIGN, button_outcomes: LEGACY, ...overrides } as Record<string, unknown>,
+        })
+
+        async function resumeToMapping(user: User) {
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+          await user.upload(await screen.findByLabelText('Arquivo CSV'), new File([CSV], 'Bodytech maio.csv', { type: 'text/csv' }))
+          await screen.findByText(/4 linhas no total/)
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+          await screen.findByRole('region', { name: 'Botões' })
+        }
+
+        it('avisa o ajuste, preserva as respostas rápidas e grava pelo PATCH com a versão', async () => {
+          const store = server()
+          const { fetchMock } = stubPreviews(render, { store })
+          saveDraft(MIXED, LEGACY)
+          const user = userEvent.setup()
+          await resumeToMapping(user)
+
+          const notice = within(screen.getByRole('region', { name: 'Botões' })).getByRole('note')
+          expect(notice).toHaveTextContent('Desfechos salvos que serão ajustados')
+          expect(notice).toHaveTextContent('Botão 2 (Link), Botão 3 (Ligação)')
+          expect(notice).toHaveTextContent('será removido quando você validar')
+          expect(patches(fetchMock)).toHaveLength(0)
+          expect(screen.getByRole('combobox', { name: 'Botão 4: Parar promoções' })).toHaveTextContent('Opt-out')
+
+          await user.click(screen.getByRole('checkbox', { name: /Entendi e quero validar/ }))
+          await user.click(screen.getByRole('button', { name: 'Validar destinatários' }))
+          await screen.findByRole('region', { name: 'Resultado da validação' })
+
+          expect(patches(fetchMock)).toHaveLength(1)
+          expect(bodyOf(patches(fetchMock)[0])).toEqual({
+            button_outcomes: { '0': 'interest', '3': 'opt_out' },
+            expected_config_version: 0,
+          })
+          expect(store.current).toMatchObject({ button_outcomes: { '0': 'interest', '3': 'opt_out' }, config_version: 1 })
+          await waitFor(() => expect(screen.queryByText('Desfechos salvos que serão ajustados')).not.toBeInTheDocument())
+
+          await user.click(continueButton())
+          expect(await screen.findByRole('button', { name: 'Confirmar estes valores' })).toBeInTheDocument()
+          expect(screen.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+        })
+
+        it('conflito 409 no PATCH: não envia o arquivo; resolvido, grava com a versão atual', async () => {
+          const store = server()
+          const { fetchMock } = stubPreviews(render, { store })
+          saveDraft(MIXED, LEGACY)
+          const user = userEvent.setup()
+          await resumeToMapping(user)
+          await screen.findByText('Desfechos salvos que serão ajustados')
+          // Outra aba grava antes desta tela saber.
+          const remote = { '0': 'rejection', '1': 'interest', '3': 'opt_out' }
+          store.current = { ...store.current, button_outcomes: remote, config_version: 5 }
+
+          await user.click(screen.getByRole('checkbox', { name: /Entendi e quero validar/ }))
+          await user.click(screen.getByRole('button', { name: 'Validar destinatários' }))
+
+          expect(await screen.findByRole('button', { name: 'Usar os valores atuais' })).toBeInTheDocument()
+          expect(patches(fetchMock)).toHaveLength(1)
+          expect(bodyOf(patches(fetchMock)[0])).toMatchObject({ expected_config_version: 0 })
+          expect(posts(fetchMock, '/campaigns/7/recipients')).toHaveLength(0)
+          expect(store.current.button_outcomes).toEqual(remote)
+
+          await user.click(screen.getByRole('button', { name: 'Usar os valores atuais' }))
+          // Os valores atuais também têm desfecho sem efeito (índice 1): o ajuste é avisado de novo.
+          expect(await screen.findByText('Desfechos salvos que serão ajustados')).toBeInTheDocument()
+          await user.click(screen.getByRole('button', { name: 'Validar destinatários' }))
+          await screen.findByRole('region', { name: 'Resultado da validação' })
+
+          expect(bodyOf(patches(fetchMock)[1])).toEqual({
+            button_outcomes: { '0': 'rejection', '3': 'opt_out' },
+            expected_config_version: 5,
+          })
+        })
+
+        it('template não identificado: nenhum desfecho é removido nem avisado', async () => {
+          const store = server()
+          const { fetchMock } = stubPreviews(render, { store })
+          // Template 99 não existe na lista: não há como saber o tipo dos botões.
+          saveDraft({ ...MIXED, id: 99 }, LEGACY)
+          const user = userEvent.setup()
+          renderPage()
+          await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+          await user.upload(await screen.findByLabelText('Arquivo CSV'), new File([CSV], 'Bodytech maio.csv', { type: 'text/csv' }))
+          await screen.findByText(/4 linhas no total/)
+          await user.click(screen.getByRole('button', { name: 'Continuar' }))
+          await screen.findByRole('region', { name: 'Mensagem' })
+
+          expect(screen.queryByText('Desfechos salvos que serão ajustados')).not.toBeInTheDocument()
+          expect(loadWizard(USER.id)?.mapping.outcomes).toEqual(LEGACY)
+          expect(patches(fetchMock)).toHaveLength(0)
+        })
+
+        it('campanha que já saiu de rascunho não é alterada', async () => {
+          const store = server({ status: 'running' })
+          const { fetchMock } = stubPreviews(render, { store })
+          saveDraft(MIXED, LEGACY)
+          renderPage()
+
+          await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/campanhas/7'))
+          expect(patches(fetchMock)).toHaveLength(0)
+          expect(store.current.button_outcomes).toEqual(LEGACY)
+        })
+
+        describe('revisão retomada direto na etapa 3', () => {
+          const validated = { lastUpload: { signature: null, result: { ...UPLOAD, sample_invalid: [] } }, reviewedRecipientsVersion: 2, reviewedConfigVersion: 0 }
+
+          async function openStartDialog(user: User) {
+            renderPage()
+            await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+            await screen.findByRole('region', { name: 'Configuração de envio' })
+            const start = await screen.findByRole('button', { name: 'Revisar e disparar' })
+            await waitFor(() => expect(start).toBeEnabled())
+            await user.click(start)
+            return within(await screen.findByRole('dialog'))
+          }
+
+          it('falso opt-out em botão de link: sem aviso no diálogo, marcado como sem efeito', async () => {
+            stubPreviews(render, { store: server({ button_outcomes: { '0': 'opt_out' } }) })
+            saveDraft(URL_ONLY, { '0': 'opt_out' }, validated)
+            const user = userEvent.setup()
+            renderPage()
+            await user.click(await screen.findByRole('button', { name: 'Retomar campanha' }))
+
+            expect(await screen.findByText('Desfechos sem efeito na configuração')).toBeInTheDocument()
+            expect(screen.getByText(/Botão 1 não é resposta rápida/)).toBeInTheDocument()
+            expect(within(screen.getByRole('region', { name: 'Configuração de envio' })).getByText('Botão 1: Opt-out (sem efeito)')).toBeInTheDocument()
+            const start = await screen.findByRole('button', { name: 'Revisar e disparar' })
+            await waitFor(() => expect(start).toBeEnabled())
+            await user.click(start)
+            const dialog = within(await screen.findByRole('dialog'))
+            expect(dialog.queryByText(/Quem tocar em um botão com desfecho Opt-out/)).not.toBeInTheDocument()
+            expect(dialog.getByText('Botão 1: Opt-out (sem efeito)')).toBeInTheDocument()
+          })
+
+          it('opt-out válido em resposta rápida continua avisado', async () => {
+            stubPreviews(render, { store: server({ button_outcomes: { '0': 'interest', '1': 'opt_out' } }) })
+            saveDraft(TEMPLATE, { '0': 'interest', '1': 'opt_out' }, validated)
+            const user = userEvent.setup()
+
+            const dialog = await openStartDialog(user)
+
+            expect(dialog.getByText('Quem tocar em um botão com desfecho Opt-out é descadastrado.')).toBeInTheDocument()
+            expect(dialog.getByText('Botão 1: Interesse · Botão 2: Opt-out')).toBeInTheDocument()
+            expect(screen.queryByText('Desfechos sem efeito na configuração')).not.toBeInTheDocument()
+          })
+        })
+      })
+
+      describe('desfechos dos botões', () => {
+        const legend = () => within(previewRegion().getByRole('region', { name: 'Desfechos dos botões' }))
+        const outcomeOf = (text: string) => legend().getByText(text).parentElement as HTMLElement
+
+        it('mostra o texto aprovado de cada botão com o desfecho e explica que não muda o WhatsApp', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await previewRegion().findByText('Oi Ana')
+
+          expect(outcomeOf('“Tenho interesse”')).toHaveTextContent('Interesse')
+          expect(outcomeOf('“Parar promoções”')).toHaveTextContent('Opt-out')
+          expect(legend().getByText(/futura resposta a cada botão de resposta rápida será classificada/)).toBeInTheDocument()
+          expect(legend().getByText(/O texto, o link, o telefone e o comportamento dos botões no WhatsApp continuam/)).toBeInTheDocument()
+          expect(legend().getByText(/não foi comprovada em produção/)).toBeInTheDocument()
+        })
+
+        it('alterar o desfecho atualiza a legenda na hora, sem mudar o texto do botão nem pedir outra prévia', async () => {
+          const { calls } = stubPreviews()
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await previewRegion().findByText('Oi Ana')
+          const before = calls.length
+
+          await chooseOption(user, 'Botão 1: Tenho interesse', 'Rejeição')
+
+          expect(outcomeOf('“Tenho interesse”')).toHaveTextContent('Rejeição')
+          expect(previewRegion().getByText('Tenho interesse')).toBeInTheDocument()
+          expect(calls).toHaveLength(before)
+        })
+
+        it('opt-out: outro desfecho no botão de descadastro avisa que ele continua descadastrando', async () => {
+          stubPreviews()
+          const user = userEvent.setup()
+          await readyToValidate(user)
+          await previewRegion().findByText('Oi Ana')
+          expect(legend().queryByText(/sempre descadastra/)).not.toBeInTheDocument()
+
+          await chooseOption(user, 'Botão 2: Parar promoções', 'Outro')
+
+          expect(outcomeOf('“Parar promoções”')).toHaveTextContent('Outro')
+          expect(legend().getByText(/Este botão sempre descadastra o contato/)).toBeInTheDocument()
+          expect(previewRegion().getByText('Parar promoções')).toBeInTheDocument()
+        })
+      })
+    })
+
     describe('concorrência', () => {
       // Mesmo nome, tamanho e data; só o conteúdo muda.
       const sameMetadata = (from: string, to: string) =>
@@ -1123,7 +2151,7 @@ describe('NewCampaignPage', () => {
         await user.click(screen.getByRole('button', { name: 'Voltar' }))
         await user.upload(await screen.findByLabelText('Arquivo CSV'), file)
         await user.click(await screen.findByRole('button', { name: 'Continuar' }))
-        await screen.findByRole('region', { name: 'Colunas' })
+        await screen.findByRole('region', { name: 'Contatos' })
       }
 
       it('resposta antiga não autoriza outro arquivo com os mesmos metadados', async () => {
@@ -1228,6 +2256,269 @@ describe('NewCampaignPage', () => {
       })
     })
 
+    describe('UX-01A: clareza do assistente', () => {
+      const RATE = 'Ritmo (mensagens por segundo)'
+
+      async function openReviewScreen(user: User) {
+        await readyToValidate(user)
+        await validate(user)
+        await report()
+        await user.click(continueButton())
+        return screen.findByRole('region', { name: 'Configuração de envio' })
+      }
+
+      async function openMappingWith(user: User, csv: string) {
+        renderPage()
+        await screen.findByRole('heading', { name: 'Nova campanha' })
+        await user.upload(screen.getByLabelText('Arquivo CSV'), new File([csv], 'lista.csv', { type: 'text/csv' }))
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+        await screen.findByRole('region', { name: 'Mensagem' })
+      }
+
+      it('a escolha da mensagem vem antes dos contatos, com as duas opções explicadas', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openMappingWith(user, CSV)
+
+        const message = screen.getByRole('region', { name: 'Mensagem' })
+        const contacts = screen.getByRole('region', { name: 'Contatos' })
+        expect(message.compareDocumentPosition(contacts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        const group = within(message).getByRole('group', { name: 'Como escolher o template' })
+        expect(within(group).getByRole('radio', { name: /Mesmo template para todos/ })).toBeChecked()
+        expect(within(group).getByRole('radio', { name: /Template definido por coluna do CSV/ })).not.toBeChecked()
+        expect(within(group).getByText(/Cada linha do arquivo indica qual template recebe/)).toBeInTheDocument()
+        // Sem coluna de template no arquivo, não há sugestão.
+        expect(within(message).queryByText(/Seu arquivo tem a coluna/)).not.toBeInTheDocument()
+      })
+
+      it('pelo teclado, a opção por coluna troca os campos sem trocar de etapa', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openMappingWith(user, CSV)
+
+        const column = screen.getByRole('radio', { name: /Template definido por coluna do CSV/ })
+        column.focus()
+        await user.keyboard(' ')
+
+        expect(column).toBeChecked()
+        expect(screen.getByRole('combobox', { name: 'Coluna do template' })).toBeInTheDocument()
+        expect(screen.queryByRole('combobox', { name: 'Template da campanha' })).not.toBeInTheDocument()
+        expect(screen.getByRole('region', { name: 'Mapeamento e validação' })).toBeInTheDocument()
+      })
+
+      it('arquivo com coluna de template: já vem por coluna, explica, e a volta ao modo único é respeitada', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openMappingWith(user, 'telefone;nome;template\n5521987654101;Ana;oferta_produto\n')
+
+        const message = screen.getByRole('region', { name: 'Mensagem' })
+        expect(screen.getByRole('radio', { name: /Template definido por coluna do CSV/ })).toBeChecked()
+        expect(screen.getByRole('combobox', { name: 'Coluna do template' })).toHaveTextContent('template')
+        expect(within(message).getByText(/cada linha usa o template indicado nela/)).toBeInTheDocument()
+
+        await user.click(screen.getByRole('radio', { name: /Mesmo template para todos/ }))
+
+        // A escolha da pessoa vale: a sugestão aparece, mas não troca o modo sozinha.
+        expect(screen.getByRole('radio', { name: /Mesmo template para todos/ })).toBeChecked()
+        expect(within(message).getByText(/Seu arquivo tem a coluna “template”. Se cada linha/)).toBeInTheDocument()
+        expect(screen.getByRole('combobox', { name: 'Template da campanha' })).toBeInTheDocument()
+
+        await user.click(within(message).getByRole('button', { name: 'Usar a coluna “template”' }))
+
+        expect(screen.getByRole('radio', { name: /Template definido por coluna do CSV/ })).toBeChecked()
+        expect(screen.getByRole('combobox', { name: 'Coluna do template' })).toHaveTextContent('template')
+      })
+
+      it('a subnavegação marca o que falta e leva o foco à seção', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openMappingWith(user, CSV)
+
+        const nav = within(screen.getByRole('navigation', { name: 'Seções desta etapa' }))
+        expect(nav.getByRole('link', { name: 'Mensagem, pendente' })).toBeInTheDocument()
+        expect(nav.getByRole('link', { name: 'Contatos, concluída' })).toBeInTheDocument()
+        expect(nav.getByRole('link', { name: 'Validar, pendente' })).toBeInTheDocument()
+        expect(nav.queryByRole('link', { name: /Botões/ })).not.toBeInTheDocument()
+
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+        expect(await nav.findByRole('link', { name: 'Mensagem, concluída' })).toBeInTheDocument()
+        await user.click(nav.getByRole('link', { name: /^Botões/ }))
+        const buttons = screen.getByRole('region', { name: 'Botões' })
+        expect(buttons.parentElement).toHaveFocus()
+      })
+
+      it('o que falta para validar aparece junto do botão de validar', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openMappingWith(user, CSV)
+
+        const panel = within(screen.getByRole('region', { name: 'Validação' }))
+        expect(panel.getByText('Falta para validar')).toBeInTheDocument()
+        expect(panel.getByText('Escolha o template.')).toBeInTheDocument()
+        expect(panel.getByRole('button', { name: 'Validar destinatários' })).toBeDisabled()
+
+        await chooseOption(user, 'Template da campanha', 'oferta_produto (pt_BR)')
+
+        await waitFor(() => expect(panel.queryByText('Falta para validar')).not.toBeInTheDocument())
+      })
+
+      it('o relatório separa problemas do arquivo de proteções de contato, com o motivo', async () => {
+        stubCampaignFlow(undefined, {
+          upload: () =>
+            json({
+              ...UPLOAD,
+              by_reason: { INVALID_PHONE: 1, FREQUENCY_CAP: 1, SUPPRESSED: 1 },
+              sample_invalid: [],
+            }),
+        })
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+
+        const panel = within(await report())
+        expect(
+          panel.getByText((_, element) =>
+            element?.tagName === 'P' && element.textContent === '2 de 4 linhas estão prontas para envio.',
+          ),
+        ).toBeInTheDocument()
+        const file = panel.getByRole('heading', { name: 'Problemas no arquivo ou no mapeamento' }).closest('div')
+          ?.parentElement as HTMLElement
+        const protection = panel
+          .getByRole('heading', { name: 'Proteções de contato (não é erro do arquivo)' })
+          .closest('div')?.parentElement as HTMLElement
+        expect(within(file).getByText('Telefone inválido')).toBeInTheDocument()
+        expect(within(file).queryByText('Recebeu marketing recentemente')).not.toBeInTheDocument()
+        expect(within(protection).getByText('Recebeu marketing recentemente')).toBeInTheDocument()
+        expect(within(protection).getByText(/inclusive em campanhas de teste/)).toBeInTheDocument()
+        expect(within(protection).getByText('Na lista de supressão')).toBeInTheDocument()
+        expect(within(protection).queryByText('Telefone inválido')).not.toBeInTheDocument()
+        expect(panel.getByRole('button', { name: 'Baixar linhas excluídas, com o motivo' })).toBeEnabled()
+      })
+
+      it('só proteções de contato: não mostra o grupo de problemas do arquivo', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await readyToValidate(user)
+        await validate(user)
+
+        const panel = within(await report())
+        expect(panel.getByRole('heading', { name: 'Proteções de contato (não é erro do arquivo)' })).toBeInTheDocument()
+        expect(panel.queryByRole('heading', { name: 'Problemas no arquivo ou no mapeamento' })).not.toBeInTheDocument()
+      })
+
+      it('a Tela 1 explica o horário permitido como faixa diária, sem recorrência', async () => {
+        stubCampaignFlow()
+        renderPage()
+        await screen.findByRole('heading', { name: 'Nova campanha' })
+
+        const window = within(screen.getByRole('group', { name: 'Horário permitido para envio' }))
+        expect(window.getByLabelText('Enviar a partir de')).toHaveAttribute('type', 'time')
+        expect(window.getByLabelText('Enviar até')).toHaveAttribute('type', 'time')
+        expect(window.getByText(/Não define o início da campanha/)).toBeInTheDocument()
+        expect(window.getByText(/não faz a campanha se repetir/)).toBeInTheDocument()
+        expect(screen.getByText(/não pela fatura/)).toBeInTheDocument()
+      })
+
+      it('a Tela 3 separa início, horário, novas tentativas e recorrência, sem prometer uma mensagem só', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openReviewScreen(user)
+
+        const start = screen.getByRole('region', { name: 'Início da campanha' })
+        expect(within(start).getByRole('radio', { name: 'Iniciar agora' })).toBeChecked()
+        expect(within(start).getByRole('radio', { name: 'Agendar início' })).not.toBeChecked()
+        for (const term of ['Início', 'Horário permitido', 'Novas tentativas', 'Recorrência']) {
+          expect(within(start).getByText(term, { selector: 'dt' })).toBeInTheDocument()
+        }
+        expect(within(start).getByText(/Não existe: a campanha não se repete/)).toBeInTheDocument()
+        expect(start).not.toHaveTextContent(/uma única mensagem|exatamente uma|diariamente/)
+      })
+
+      it('a confirmação diz o que fica travado e o que continua possível', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        const config = within(await openReviewScreen(user))
+
+        expect(config.getByText(/Ao iniciar, eles ficam travados/)).toBeInTheDocument()
+        expect(config.getByText(/só é possível pausar, retomar ou cancelar/)).toBeInTheDocument()
+        expect(config.getByText(/não pela fatura/)).toBeInTheDocument()
+
+        await user.click(config.getByRole('button', { name: 'Confirmar estes valores' }))
+
+        expect(await config.findByText('Configuração revisada.')).toBeInTheDocument()
+        expect(config.getByText('Se algum valor mudar, será preciso confirmar de novo.')).toBeInTheDocument()
+      })
+
+      it('Alterar o ritmo volta ao campo, preserva o resto e pede nova confirmação', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        const config = within(await openReviewScreen(user))
+        await user.click(config.getByRole('button', { name: 'Confirmar estes valores' }))
+        await config.findByText('Configuração revisada.')
+
+        await user.click(config.getByRole('button', { name: 'Alterar ritmo' }))
+
+        const rate = await screen.findByLabelText(RATE)
+        expect(rate).toHaveFocus()
+        // O nome confirmado pelo servidor do teste (FILE_CAMPAIGN), não um campo zerado.
+        expect(screen.getByLabelText('Nome')).toHaveValue('Bodytech')
+        expect(screen.getByText(/4 linhas no total/)).toBeInTheDocument()
+
+        await user.type(rate, '3')
+        await user.click(screen.getByRole('button', { name: 'Continuar' }))
+
+        // O relatório e o mapeamento continuam: a lista não mudou.
+        const panel = within(await report())
+        expect(panel.getByText('Prontos para envio').closest('div')).toHaveTextContent('2')
+        expect(screen.getByRole('combobox', { name: 'Template da campanha' })).toHaveTextContent('oferta_produto')
+        await user.click(continueButton())
+
+        const updated = within(await screen.findByRole('region', { name: 'Configuração de envio' }))
+        expect(await updated.findByText('3 msg/s')).toBeInTheDocument()
+        expect(updated.getByRole('button', { name: 'Confirmar estes valores' })).toBeInTheDocument()
+        expect(updated.queryByText('Configuração revisada.')).not.toBeInTheDocument()
+      })
+
+      it('Alterar o desfecho dos botões volta à seção Botões com as escolhas mantidas', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        const config = within(await openReviewScreen(user))
+
+        await user.click(config.getByRole('button', { name: 'Alterar desfecho dos botões' }))
+
+        const buttons = await screen.findByRole('region', { name: 'Botões' })
+        await waitFor(() => expect(buttons.parentElement).toHaveFocus())
+        expect(within(buttons).getByRole('combobox', { name: 'Botão 2: Parar promoções' })).toHaveTextContent('Opt-out')
+        expect(within(await report()).queryByText('Relatório desatualizado')).not.toBeInTheDocument()
+        expect(continueButton()).toBeEnabled()
+      })
+
+      it('Alterar mensagem volta à seção Mensagem com o template escolhido', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        await openReviewScreen(user)
+
+        await user.click(await screen.findByRole('button', { name: 'Alterar mensagem' }))
+
+        const message = await screen.findByRole('region', { name: 'Mensagem' })
+        await waitFor(() => expect(message.parentElement).toHaveFocus())
+        expect(within(message).getByRole('combobox', { name: 'Template da campanha' })).toHaveTextContent(
+          'oferta_produto',
+        )
+      })
+
+      it('Alterar o teto leva ao campo do teto na Tela 1', async () => {
+        stubCampaignFlow()
+        const user = userEvent.setup()
+        const config = within(await openReviewScreen(user))
+
+        await user.click(config.getByRole('button', { name: 'Alterar teto de orçamento' }))
+
+        expect(await screen.findByLabelText('Teto de orçamento (US$)')).toHaveFocus()
+      })
+    })
+
     describe('Tela 3', () => {
       async function openReview(user: User) {
         await readyToValidate(user)
@@ -1244,7 +2535,7 @@ describe('NewCampaignPage', () => {
 
         expect(await region.findByText('Mensagem 0')).toBeInTheDocument()
         expect(region.getByText('1 de 2')).toBeInTheDocument()
-        expect(region.getByText('5521*****6706')).toBeInTheDocument()
+        expect(region.getByText('5521*****4101')).toBeInTheDocument()
         expect(region.getByText(/Parâmetro ajustado/)).toBeInTheDocument()
         expect(region.getByRole('button', { name: 'Destinatário anterior' })).toBeDisabled()
 
@@ -1350,7 +2641,7 @@ describe('NewCampaignPage', () => {
 
       describe('versões revisadas', () => {
         const WINDOW = { send_window_start: '10:00:00', send_window_end: '18:00:00' }
-        const configButton = () => screen.findByRole('button', { name: 'Confirmar configuração' })
+        const configButton = () => screen.findByRole('button', { name: 'Confirmar estes valores' })
         const stored = () => loadWizard(USER.id)
         const OUTCOMES = { button_outcomes: { '0': 'interest', '1': 'opt_out' } }
         const keepButton = () => screen.findByRole('button', { name: 'Manter minha alteração' })
@@ -1741,6 +3032,24 @@ describe('NewCampaignPage', () => {
             expect(validateButton()).toBeDisabled()
           })
 
+          it('E: 409 no PATCH antes do upload não marca falha de validação nos destinatários', async () => {
+            const { server, fetchMock } = stubServer()
+            const user = userEvent.setup()
+            await approved(user)
+            await backToMapping(user)
+            await chooseOption(user, secondButton, 'Outro')
+            stale(server, { '0': 'rejection', '1': 'opt_out' })
+
+            await validate(user)
+
+            expect(await keepButton()).toBeEnabled()
+            expect(uploads(fetchMock)).toHaveLength(1)
+            expect(stored()?.lastUpload).not.toBeNull()
+            expect(stored()?.lastUpload?.retryFailed).toBeUndefined()
+            expect(screen.queryByText('Validação anterior, só para consulta')).not.toBeInTheDocument()
+            expect(screen.queryByText('A última validação falhou. Valide de novo para continuar.')).not.toBeInTheDocument()
+          })
+
           it('D: Opt-out de outra aba só some por decisão explícita', async () => {
             const { server, fetchMock } = stubServer()
             const user = userEvent.setup()
@@ -2012,7 +3321,7 @@ describe('NewCampaignPage', () => {
             const user = userEvent.setup()
             await approved(user)
 
-            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
             pick('2030-07-01T09:00')
             await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
             expect(screen.getByText(/Início em 01\/07\/2030, 09:00/)).toBeInTheDocument()
@@ -2037,7 +3346,7 @@ describe('NewCampaignPage', () => {
               const user = userEvent.setup()
               await approved(user)
 
-              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
               pick('2030-07-01T23:30')
               await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
               await user.click(await reviewButton('Revisar e agendar'))
@@ -2061,7 +3370,7 @@ describe('NewCampaignPage', () => {
             const user = userEvent.setup()
             await approved(user)
 
-            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
             pick(value)
 
             expect(await screen.findByRole('alert')).toHaveTextContent(message)
@@ -2078,7 +3387,7 @@ describe('NewCampaignPage', () => {
             focusWindow()
             await user.click(await configButton())
 
-            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
             pick('2030-07-01T20:00')
 
             expect(await screen.findByText(/fora da janela de envio \(10:00 às 18:00\)/)).toBeInTheDocument()
@@ -2303,7 +3612,7 @@ describe('NewCampaignPage', () => {
             try {
               const user = userEvent.setup()
               await approved(user)
-              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
               pick('2030-07-01T09:00')
               await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
               await user.click(await reviewButton('Revisar e agendar'))
@@ -2487,7 +3796,7 @@ describe('NewCampaignPage', () => {
             const { fetchMock } = stubServer({ start: async () => refusal('scheduled_in_past', 422) })
             const user = userEvent.setup()
             await approved(user)
-            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
             pick('2030-07-01T09:00')
             await waitFor(async () => expect(await reviewButton('Revisar e agendar')).toBeEnabled())
             await user.click(await reviewButton('Revisar e agendar'))
@@ -2514,7 +3823,7 @@ describe('NewCampaignPage', () => {
               const start = vi.fn(async () => refusal('scheduled_in_past', 422))
               const stub = stubServer({ start })
               await approved(user)
-              await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+              await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
               pick('2030-07-01T09:00')
               await waitFor(async () => expect(await schedulingButton()).toBeEnabled())
               await user.click(await schedulingButton())
@@ -2587,11 +3896,11 @@ describe('NewCampaignPage', () => {
               })
             })
 
-            it('trocar para Enviar agora também é uma correção válida', async () => {
+            it('trocar para Iniciar agora também é uma correção válida', async () => {
               const user = userEvent.setup()
               await refused(user)
 
-              await user.click(screen.getByRole('radio', { name: 'Enviar agora' }))
+              await user.click(screen.getByRole('radio', { name: 'Iniciar agora' }))
 
               await waitFor(async () => expect(await reviewButton()).toBeEnabled())
             })
@@ -2710,13 +4019,13 @@ describe('NewCampaignPage', () => {
             const { fetchMock } = stubServer()
             const user = userEvent.setup()
             await approved(user)
-            await user.click(screen.getByRole('radio', { name: 'Agendar' }))
+            await user.click(screen.getByRole('radio', { name: 'Agendar início' }))
             pick('2030-07-01T09:00')
             await waitFor(() => expect(stored()?.schedule).toMatchObject({ mode: 'scheduled' }))
 
             await reload(user)
 
-            expect(await screen.findByRole('radio', { name: 'Agendar' })).toBeChecked()
+            expect(await screen.findByRole('radio', { name: 'Agendar início' })).toBeChecked()
             expect(scheduleInput()).toHaveValue('2030-07-01T09:00')
             expect(starts(fetchMock)).toEqual([])
           })
@@ -2753,10 +4062,10 @@ describe('NewCampaignPage', () => {
             const user = userEvent.setup()
             await approved(user)
 
-            screen.getByRole('radio', { name: 'Enviar agora' }).focus()
+            screen.getByRole('radio', { name: 'Iniciar agora' }).focus()
             await user.keyboard('{ArrowRight}')
 
-            expect(screen.getByRole('radio', { name: 'Agendar' })).toBeChecked()
+            expect(screen.getByRole('radio', { name: 'Agendar início' })).toBeChecked()
             expect(scheduleInput()).toBeInTheDocument()
           })
 

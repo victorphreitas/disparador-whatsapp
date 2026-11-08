@@ -16,8 +16,13 @@ export function ColumnsSection({
   const attributeOptions = headers.filter((header) => !single.includes(header))
 
   return (
-    <section aria-label="Colunas" className="space-y-4 rounded-lg border bg-card p-4">
-      <h2 className="font-medium">Colunas</h2>
+    <section aria-label="Contatos" className="space-y-4 rounded-lg border bg-card p-4">
+      <div>
+        <h2 className="font-medium">Contatos</h2>
+        <p className="text-sm text-muted-foreground">
+          Indique as colunas do arquivo com o telefone, o nome e o consentimento (opt-in).
+        </p>
+      </div>
       <div className="grid gap-3 sm:grid-cols-3">
         <ColumnSelect
           label="Telefone"

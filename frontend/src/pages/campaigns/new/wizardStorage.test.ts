@@ -133,6 +133,26 @@ describe('wizardStorage', () => {
     expect(loadWizard(USER_ID)?.lastUpload?.signature).toBe(STALE_UPLOAD)
   })
 
+  it('falha de revalidação sobrevive à recarga e o relatório volta vencido', () => {
+    saveWizard(USER_ID, state({
+      lastUpload: { signature: STALE_UPLOAD, result: RESULT, retryFailed: true },
+      reviewedRecipientsVersion: null,
+    }))
+
+    expect(loadWizard(USER_ID)?.lastUpload).toMatchObject({ signature: STALE_UPLOAD, retryFailed: true })
+  })
+
+  it('falha registrada vence uma assinatura válida adulterada no navegador', () => {
+    saveWizard(USER_ID, state({ lastUpload: { signature: null, result: RESULT }, reviewedRecipientsVersion: 1 }))
+    const raw = JSON.parse(sessionStorage.getItem('disparador.nova_campanha') ?? '{}') as {
+      snapshot: { lastUpload: Record<string, unknown> }
+    }
+    raw.snapshot.lastUpload.retryFailed = true
+    sessionStorage.setItem('disparador.nova_campanha', JSON.stringify(raw))
+
+    expect(loadWizard(USER_ID)?.lastUpload?.signature).toBe(STALE_UPLOAD)
+  })
+
   it('ignora conteúdo corrompido ou de outra versão', () => {
     sessionStorage.setItem('disparador.nova_campanha', '{quebrado')
     expect(loadWizard(USER_ID)).toBeNull()

@@ -77,7 +77,7 @@ async def test_send_success_extracts_wamid_and_wa_id(client: httpx.AsyncClient) 
     ("status", "code", "kind"),
     [
         (400, 131049, ErrorKind.DEFER_24H),
-        (400, 131026, ErrorKind.SUPPRESS_CONTACT),
+        (400, 131026, ErrorKind.BLOCK_DELIVERY),
         (429, 130429, ErrorKind.RETRYABLE),
         (401, 190, ErrorKind.ACCOUNT_FATAL),
         (400, 132000, ErrorKind.TEMPLATE_FATAL),

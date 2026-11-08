@@ -27,7 +27,10 @@ class ErrorKind(StrEnum):
 
     RETRYABLE = "RETRYABLE"  # backoff exponencial
     DEFER_24H = "DEFER_24H"  # reagendar >= 24h, uma única vez (131049)
-    SUPPRESS_CONTACT = "SUPPRESS_CONTACT"  # falha + supressão do contato
+    SUPPRESS_CONTACT = "SUPPRESS_CONTACT"  # falha + supressão (preferência do usuário: 131050)
+    # Falha técnica de entrega (131026): bloqueio temporário do contato, SEM supressão e sem mexer no
+    # consentimento (services/delivery_blocks.py).
+    BLOCK_DELIVERY = "BLOCK_DELIVERY"
     RECIPIENT_FATAL = "RECIPIENT_FATAL"  # falha só deste destinatário
     TEMPLATE_FATAL = "TEMPLATE_FATAL"  # falha; repetido pausa a campanha
     ACCOUNT_FATAL = "ACCOUNT_FATAL"  # pausar campanha + alerta
@@ -35,6 +38,16 @@ class ErrorKind(StrEnum):
     # A requisição pode ter sido aceita (timeout/queda DEPOIS do POST, 5xx de gateway, 2xx sem wamid).
     # O worker marca 'unknown' e NUNCA reenvia; o webhook reconcilia por biz_opaque_callback_data.
     OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    # O POST NÃO começou: a vaga de ritmo do número expirou antes da chamada (M1b.1, providers/permits.py).
+    # A linha volta à fila sem gastar tentativa.
+    RATE_DEFERRED = "RATE_DEFERRED"
+    # O POST NÃO começou: a trava global de envio real está desligada (T11, WA_REAL_SEND_ENABLED). Como no
+    # RATE_DEFERRED, a linha volta à fila sem gastar tentativa, sem supressão e sem virar 'unknown'.
+    SEND_DISABLED = "SEND_DISABLED"
+
+
+# Recusas que provam que NENHUM POST começou: a linha volta à fila sem gastar tentativa.
+NOT_STARTED_KINDS = frozenset({ErrorKind.RATE_DEFERRED, ErrorKind.SEND_DISABLED})
 
 
 class SendOutcome(StrEnum):

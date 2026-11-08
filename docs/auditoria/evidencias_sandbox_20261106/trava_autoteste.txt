@@ -1,0 +1,19 @@
+BEGIN
+CREATE TABLE
+DO
+DO
+DO
+UPDATE 1
+DO
+DO
+               caso               | esperado |                                obtido                                 
+----------------------------------+----------+-----------------------------------------------------------------------
+ T1 outro contato -> queued       | recusado | recusado: sbx-guard: destinatário não autorizado (recipient 1)
+ T2 attempts=2                    | recusado | recusado: sbx-guard: segunda tentativa bloqueada (recipient 1)
+ T3 desarmada: locked_at          | recusado | recusado: sbx-guard: limite de autorizações de POST atingido (0 de 0)
+ T4a armada: 1a autorização       | aceito   | aceito
+ T4b armada: 2a autorização       | recusado | recusado: sbx-guard: limite de autorizações de POST atingido (1 de 1)
+ T5 trocar telefone do autorizado | recusado | recusado: sbx-guard: telefone do contato autorizado não pode mudar
+(6 rows)
+
+ROLLBACK

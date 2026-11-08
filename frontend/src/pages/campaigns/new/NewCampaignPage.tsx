@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
@@ -12,6 +12,7 @@ import { ResumeChoice } from './ResumeChoice'
 import { InterruptedNotice, ReviewNotices } from './ReviewNotices'
 import { CampaignFileStep } from './steps/CampaignFileStep'
 import { MappingStep } from './steps/MappingStep'
+import { type SectionId } from './sectionFocus'
 import { ReviewStep } from './steps/ReviewStep'
 import { useStartRecovery } from './useStartRecovery'
 import {
@@ -42,6 +43,9 @@ function CampaignWizard({ userId }: { userId: number }) {
   const [pending, setPending] = useState(isOpenCreation(stored) ? null : stored)
   /** Sobe ao descartar uma tentativa: a Tela 1 volta do zero, inclusive o erro e o arquivo. */
   const [attempt, setAttempt] = useState(0)
+  /** Campo ou seção que o "Alterar" da revisão pediu: a etapa foca ao montar. Só da tela, não é salvo. */
+  const [focusTarget, setFocusTarget] = useState<SectionId | null>(null)
+  const clearFocusTarget = useCallback(() => setFocusTarget(null), [])
 
   const interrupted = isInterrupted(state)
   const { verify } = useStartRecovery(state.campaignId, dispatch)
@@ -147,15 +151,28 @@ function CampaignWizard({ userId }: { userId: number }) {
                 dispatch={dispatch}
                 userId={userId}
                 onDiscardCreation={discardCreation}
+                focusTarget={focusTarget}
+                onFocused={clearFocusTarget}
               />
             )}
-            {state.step === 2 && <MappingStep state={state} dispatch={dispatch} />}
+            {state.step === 2 && (
+              <MappingStep
+                state={state}
+                dispatch={dispatch}
+                focusTarget={focusTarget}
+                onFocused={clearFocusTarget}
+              />
+            )}
             {state.step === 3 && (
               <ReviewStep
                 state={state}
                 dispatch={dispatch}
                 onStarted={handleStarted}
                 onDiscarded={() => leave('/campanhas')}
+                onEdit={(step, target) => {
+                  setFocusTarget(target ?? null)
+                  dispatch({ type: 'GO_TO', step })
+                }}
               />
             )}
           </div>

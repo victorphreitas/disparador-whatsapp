@@ -1,12 +1,25 @@
 import argparse
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import pytest
 
+from app.core.config import Settings
 from app.models.enums import ParameterFormat, TemplateCategory
 from app.providers.mock import MockProvider
+from app.providers.permits import SendPermit
 from app.providers.types import SendOutcome, SendTemplateRequest, SendTextRequest
-from scripts.send_test import UsageError, build_request, main, parse_args, resolve_category, run
-from tests.helpers import build_settings
+from scripts.send_test import (
+    UsageError,
+    build_request,
+    main,
+    number_permit,
+    parse_args,
+    resolve_category,
+    run,
+)
+from tests.helpers import D360_SANDBOX, build_settings
 
 
 def _args(*argv: str) -> argparse.Namespace:
@@ -81,3 +94,52 @@ def test_main_exit_codes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capture
     assert "DESCONHECIDO" in capsys.readouterr().out
     assert main(["--to", "5521999998888", "--template", "nao_existe"]) == 2
     assert "informe --category" in capsys.readouterr().err
+
+
+# ---------------- ritmo do número (M1b.1) ----------------
+
+
+async def test_mock_has_no_number_permit_and_real_providers_do() -> None:
+    async with number_permit(build_settings()) as permit:
+        assert permit is None
+    async with number_permit(build_settings(**D360_SANDBOX)) as permit:
+        assert permit is not None and permit.granted_at is None  # vaga pedida no último ponto antes do HTTP
+
+
+def _recording_permits(order: list[str], *, ok: bool) -> Any:
+    @asynccontextmanager
+    async def permits(_settings: Settings) -> AsyncIterator[SendPermit]:
+        async def acquire() -> bool:
+            order.append("vaga")
+            return ok
+
+        yield SendPermit(max_lag_seconds=0.025, acquire=acquire)
+
+    return permits
+
+
+async def test_the_slot_is_taken_at_the_provider_call() -> None:
+    order: list[str] = []
+    settings = build_settings(mock_emit_webhooks=False)
+    args = _args("--to", "5521999998888", "--template", "oferta_produto", "--category", "MARKETING")
+    result = await run(settings, args, _recording_permits(order, ok=True))
+    assert result.ok and order == ["vaga"]
+
+
+def test_main_sends_nothing_without_the_slot(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order: list[str] = []
+    sent: list[object] = []
+    original = MockProvider._simulate_send
+
+    def spy(self: MockProvider, *args: Any) -> Any:
+        sent.append(args)
+        return original(self, *args)
+
+    monkeypatch.setattr("scripts.send_test.get_settings", lambda: build_settings(mock_emit_webhooks=False))
+    monkeypatch.setattr("scripts.send_test.number_permit", _recording_permits(order, ok=False))
+    monkeypatch.setattr(MockProvider, "_simulate_send", spy)
+    assert main(["--to", "5521999998888", "--template", "oferta_produto", "--category", "MARKETING"]) == 2
+    assert "Nada foi enviado" in capsys.readouterr().out
+    assert sent == [] and order == ["vaga"]

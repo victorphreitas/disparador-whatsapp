@@ -279,7 +279,8 @@ describe('validade do relatório', () => {
     expect(isUploadCurrent(failed)).toBe(false)
   })
 
-  it('falha ao repetir o mesmo envio mantém o relatório', () => {
+  // UX-01A.2: antes a falha com o mesmo arquivo e mapeamento mantinha o relatório liberando a revisão.
+  it('falha ao repetir o mesmo envio deixa o relatório só para consulta e bloqueia a revisão', () => {
     const base = run([{ type: 'GO_TO', step: 2 }], reviewState())
     const state = run(
       [
@@ -289,7 +290,80 @@ describe('validade do relatório', () => {
       base,
     )
 
-    expect(isUploadCurrent(state)).toBe(true)
+    expect(state.uploading).toBe(false)
+    expect(state.lastUpload).toMatchObject({ result: RESULT, retryFailed: true })
+    expect(isUploadCurrent(state)).toBe(false)
+    expect(state.reviewedRecipientsVersion).toBeNull()
+    expect(canEnterStep(state, 3)).toBe(false)
+    expect(run([{ type: 'GO_TO', step: 3 }], state).step).toBe(2)
+  })
+
+  it('validação bem-sucedida depois da falha libera a revisão de novo', () => {
+    const base = run([{ type: 'GO_TO', step: 2 }], reviewState())
+    const failed = run(
+      [
+        { type: 'UPLOAD_STARTED' },
+        (current) => ({ type: 'UPLOAD_FAILED', signature: currentUploadKey(current) as string }),
+      ],
+      base,
+    )
+
+    const state = run([{ type: 'UPLOAD_STARTED' }, uploaded(), { type: 'GO_TO', step: 3 }], failed)
+
+    expect(state.lastUpload?.retryFailed).toBeUndefined()
+    expect(state.reviewedRecipientsVersion).toBe(RESULT.recipients_version)
+    expect(state.step).toBe(3)
+  })
+
+  it('falha antes do upload (ex.: 409 no PATCH) não toca no relatório', () => {
+    const base = run([{ type: 'GO_TO', step: 2 }], reviewState())
+
+    const state = run([{ type: 'UPLOAD_STARTED' }, { type: 'UPLOAD_ABORTED' }], base)
+
+    expect(state.uploading).toBe(false)
+    expect(state.lastUpload).toEqual(base.lastUpload)
+    expect(state.reviewedRecipientsVersion).toBe(RESULT.recipients_version)
+    expect(canEnterStep(state, 3)).toBe(true)
+  })
+
+  it('falha sem relatório anterior só encerra o envio', () => {
+    const base = run([SAVED, { type: 'SET_CSV', csv: csv() }, TEMPLATE, { type: 'GO_TO', step: 2 }])
+
+    const state = run(
+      [
+        { type: 'UPLOAD_STARTED' },
+        (current) => ({ type: 'UPLOAD_FAILED', signature: currentUploadKey(current) as string }),
+      ],
+      base,
+    )
+
+    expect(state.uploading).toBe(false)
+    expect(state.lastUpload).toBeNull()
+  })
+
+  it('retomar um relatório com falha registrada não abre a revisão', () => {
+    const { campaignId, details, mapping, schedule } = reviewState()
+    const state = wizardReducer(initialWizardState(), {
+      type: 'RESTORE',
+      snapshot: {
+        campaignId,
+        creationKey: null,
+        details,
+        savedDetails: details,
+        savedOutcomes: {},
+        baseConfigVersion: 0,
+        mapping,
+        schedule,
+        refusedSchedule: null,
+        reviewedRecipientsVersion: RESULT.recipients_version,
+        reviewedConfigVersion: null,
+        lastUpload: { signature: null, result: RESULT, retryFailed: true },
+      },
+      campaign: server({ recipientsVersion: RESULT.recipients_version }),
+    })
+
+    expect(state.step).toBe(1)
+    expect(canEnterStep(state, 3)).toBe(false)
   })
 
   it('não entra na Tela 3 com a Tela 1 alterada e não salva', () => {

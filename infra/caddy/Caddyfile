@@ -1,0 +1,59 @@
+# Reverse proxy e TLS de produção (M7.1). Valores vêm do ambiente do contêiner `web`:
+#   PULSO_APP_HOST    host do painel (ex.: app.exemplo.com.br)
+#   PULSO_API_HOST    host da API e do webhook (ex.: api.exemplo.com.br)
+#   PULSO_API_ORIGIN  origem completa da API, para o CSP (ex.: https://api.exemplo.com.br)
+#   PULSO_TLS         e-mail do ACME (produção) ou `internal` (CA local, só para o smoke)
+#   PULSO_MAX_BODY    corpo máximo aceito na API (padrão 10MB; o maior upload da API é um CSV de 5 MB)
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+	log default {
+		output stdout
+		format json
+	}
+}
+
+(seguranca) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+}
+
+{$PULSO_APP_HOST} {
+	tls {$PULSO_TLS}
+	import seguranca
+	header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' {$PULSO_API_ORIGIN}; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	encode zstd gzip
+	root * /srv
+	header /assets/* Cache-Control "public, max-age=31536000, immutable"
+	@shell not path /assets/*
+	header @shell Cache-Control "no-cache"
+	try_files {path} /index.html
+	file_server
+}
+
+{$PULSO_API_HOST} {
+	tls {$PULSO_TLS}
+	import seguranca
+	request_body {
+		max_size {$PULSO_MAX_BODY:10MB}
+	}
+	# Documentação e schema da API não ficam públicos (a API já desliga /docs com APP_ENV=production).
+	@interno path /docs /docs/* /redoc /redoc/* /openapi.json
+	respond @interno 404
+	reverse_proxy api:8000
+}
+
+# Healthcheck do próprio contêiner: só no loopback, nunca publicado.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+	respond 404
+}

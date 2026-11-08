@@ -255,10 +255,14 @@ describe('nextAttemptLabel', () => {
 })
 
 describe('CampaignProgress', () => {
-  it('mostra estado, processamento, aceitas e os dez contadores em português', () => {
+  const group = (name: string) => within(screen.getByRole('region', { name }))
+  const value = (scope: ReturnType<typeof within>, term: string) =>
+    scope.getByText(term, { selector: 'dt' }).nextSibling
+
+  it('agrupa os contadores em resultados, pendentes e excluídos, com denominadores', () => {
     render(
       <CampaignProgress
-        campaign={facts('running', { queued: 1200, sent: 300, delivered: 300, failed: 5 })}
+        campaign={facts('running', { skipped: 4, queued: 1200, sent: 300, delivered: 250, read: 50, failed: 5 })}
       />,
     )
 
@@ -268,25 +272,162 @@ describe('CampaignProgress', () => {
     expect(within(region).getByText('33,5%')).toBeInTheDocument()
     expect(within(region).getByText('Aceitas: 600 de 1.805 (33,2%)')).toBeInTheDocument()
     expect(within(region).getByRole('progressbar')).toBeInTheDocument()
-    expect(within(region).getAllByRole('term').map((term) => term.textContent)).toEqual([
-      'Na fila',
-      'Enviando',
-      'Enviada',
-      'Entregue',
-      'Lida',
-      'Falhou',
-      'Adiada',
-      'Suprimido',
-      'Desconhecido',
+
+    const results = group('Resultados')
+    expect(results.getAllByRole('term').map((term) => term.textContent)).toEqual([
+      'Aceitas pelo provedor',
+      'Entregues',
+      'Lidas',
+      'Aceitas sem confirmação de entrega',
+      'Falha definitiva',
+      'Resultado desconhecido',
+      'Suprimidos no envio',
       'Cancelada',
     ])
-    expect(within(region).getByText('Na fila').nextSibling).toHaveTextContent('1.200')
+    expect(value(results, 'Aceitas pelo provedor')).toHaveTextContent('600 de 1.805 válidas (33,2%)')
+    // Entregues compara só com as aceitas; lida conta como entregue.
+    expect(value(results, 'Entregues')).toHaveTextContent('300 de 600 aceitas (50%)')
+    expect(value(results, 'Lidas')).toHaveTextContent(/^50$/)
+    expect(value(results, 'Aceitas sem confirmação de entrega')).toHaveTextContent('300')
+    expect(value(results, 'Falha definitiva')).toHaveTextContent('5')
+
+    const pending = group('Envios pendentes')
+    expect(pending.getAllByRole('term').map((term) => term.textContent)).toEqual([
+      'Na fila',
+      'Enviando',
+      'Adiada',
+    ])
+    expect(value(pending, 'Na fila')).toHaveTextContent('1.200')
+
+    const excluded = group('Contatos excluídos')
+    expect(value(excluded, 'Ignorados na validação')).toHaveTextContent('4')
   })
 
-  it('status ausente aparece como zero', () => {
+  it('status ausente aparece como zero e sem percentual sem base', () => {
     render(<CampaignProgress campaign={facts('draft', {})} />)
 
-    expect(screen.getByText('Lida').nextSibling).toHaveTextContent('0')
+    const results = group('Resultados')
+    expect(value(results, 'Lidas')).toHaveTextContent('0')
+    expect(value(results, 'Aceitas pelo provedor')).toHaveTextContent(/^0$/)
+    expect(value(results, 'Entregues')).toHaveTextContent(/^0$/)
+  })
+
+  it('válidos ainda não iniciados aparecem como pendentes', () => {
+    render(<CampaignProgress campaign={facts('draft', { draft: 3 })} />)
+
+    expect(value(group('Envios pendentes'), 'Válido, não iniciado')).toHaveTextContent('3')
+    expect(screen.getByText('Ainda não iniciada: nenhuma mensagem foi enviada.')).toBeInTheDocument()
+  })
+
+  it('aceita sem confirmação nunca conta como entregue', () => {
+    render(<CampaignProgress campaign={facts('completed', { sent: 4 })} />)
+
+    const results = group('Resultados')
+    expect(value(results, 'Aceitas pelo provedor')).toHaveTextContent('4 de 4 válidas (100%)')
+    expect(value(results, 'Entregues')).toHaveTextContent('0 de 4 aceitas (0%)')
+    const legend = screen.getByRole('list', { name: 'O que significam estes status' })
+    expect(within(legend).getByText(/ainda não confirmou a entrega/)).toBeInTheDocument()
+  })
+
+  it('fila vazia com nova tentativa futura explica a espera e leva aos adiados', async () => {
+    const onShowDeferred = vi.fn()
+    render(
+      <CampaignProgress campaign={facts('running', { sent: 2, deferred: 3 })} onShowDeferred={onShowDeferred} />,
+    )
+
+    expect(screen.getByText('Aguardando próxima tentativa')).toBeInTheDocument()
+    const explanation = screen.getByText(/^A fila está vazia, mas a campanha continua em andamento/)
+    expect(explanation).toHaveTextContent('3 mensagens adiadas')
+    expect(explanation).toHaveTextContent('depois de pelo menos 24 horas')
+    // Sem data agregada inventada: a API não a fornece.
+    expect(explanation.textContent).not.toMatch(/\d{2}\/\d{2}\/\d{4}/)
+    expect(value(group('Envios pendentes'), 'Adiada')).toHaveTextContent('3')
+
+    screen.getByRole('button', { name: 'Ver destinatários adiados' }).click()
+    expect(onShowDeferred).toHaveBeenCalledOnce()
+  })
+
+  it('fila com adiados cita as causas possíveis sem afirmar uma', () => {
+    render(<CampaignProgress campaign={facts('running', { queued: 2, deferred: 1 })} />)
+
+    const explanation = screen.getByText(/^As mensagens na fila saem no ritmo configurado/)
+    expect(explanation).toHaveTextContent('horário permitido do dia')
+    expect(explanation).toHaveTextContent('Além delas, 1 mensagem adiada')
+  })
+
+  it('falha definitiva é explicada e não promete reenvio', () => {
+    render(<CampaignProgress campaign={facts('completed', { sent: 3, failed: 2 })} />)
+
+    expect(screen.getByText('Concluída com falhas')).toBeInTheDocument()
+    expect(screen.getByText(/2 falhas definitivas: não serão reenviadas\. Veja a aba Falhas\./)).toBeInTheDocument()
+    expect(value(group('Resultados'), 'Falha definitiva')).toHaveTextContent('2')
+  })
+
+  it('resultado desconhecido não é reenviado e espera o webhook', () => {
+    render(<CampaignProgress campaign={facts('completed', { sent: 3, unknown: 1 })} />)
+
+    expect(screen.getByText(/1 envio com resultado desconhecido: o provedor pode ter aceitado\. Não será reenviado/)).toBeInTheDocument()
+    expect(value(group('Resultados'), 'Resultado desconhecido')).toHaveTextContent('1')
+  })
+
+  it.each([
+    ['draft', {}, 'Ainda não iniciada'],
+    ['scheduled', { scheduled_at: '2099-01-02T12:00:00Z' }, 'É um envio único: a campanha não se repete.'],
+    ['paused', {}, 'Nada sai enquanto estiver pausada: 2 mensagens aguardam a retomada.'],
+    ['cancelled', {}, '2 mensagens não foram enviadas e não serão.'],
+  ] as const)('%s explica o que acontece com as pendentes', (status, extra, text) => {
+    const counts = status === 'cancelled' ? { cancelled: 2 } : status === 'draft' ? { draft: 2 } : { queued: 2 }
+    render(<CampaignProgress campaign={facts(status, counts, extra)} />)
+
+    expect(screen.getByText(new RegExp(text.replace(/[.:]/g, '\\$&')))).toBeInTheDocument()
+  })
+
+  it('agendada explica início, horário diário e ausência de recorrência', () => {
+    render(<CampaignProgress campaign={facts('scheduled', { queued: 2 }, { scheduled_at: '2099-01-02T12:00:00Z' })} />)
+
+    expect(screen.getByText('Agendada para 02/01/2099, 09:00')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'O envio começa em 02/01/2099, 09:00, horário de São Paulo, e depois segue só dentro do horário permitido de cada dia. É um envio único: a campanha não se repete.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('retomada antes do início agendado explica que ainda espera o início', () => {
+    render(<CampaignProgress campaign={facts('running', { queued: 2 }, { scheduled_at: '2099-01-02T12:00:00Z' })} />)
+
+    expect(screen.getByText('Retomada · aguardando o início agendado para 02/01/2099, 09:00')).toBeInTheDocument()
+    expect(screen.getByText(/Retomar não antecipa o início, e a campanha não se repete\./)).toBeInTheDocument()
+    expect(screen.queryByText('Na fila para envio')).not.toBeInTheDocument()
+  })
+
+  it('pausada antes do início agendado avisa que retomar não antecipa', () => {
+    render(<CampaignProgress campaign={facts('paused', { queued: 2 }, { scheduled_at: '2099-01-02T12:00:00Z' })} />)
+
+    expect(screen.getByText('Ao retomar, o envio só começa no início agendado, 02/01/2099, 09:00.')).toBeInTheDocument()
+  })
+
+  it('status de campanha desconhecido renderiza e avisa', () => {
+    render(<CampaignProgress campaign={facts('archived' as CampaignStatus, { sent: 1 })} />)
+
+    expect(screen.getByText(/A tela não reconhece este status da campanha/)).toBeInTheDocument()
+    expect(value(group('Resultados'), 'Aceitas pelo provedor')).toHaveTextContent('1 de 1 válidas (100%)')
+  })
+
+  it('provedor real não usa linguagem de simulação; mock usa', () => {
+    const { rerender } = render(<CampaignProgress campaign={facts('running', { sent: 1 }, { wa_provider: 'd360' })} />)
+    expect(screen.queryByText(/Simulação:/)).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Resultados' })).toBeInTheDocument()
+
+    rerender(<CampaignProgress campaign={facts('running', { sent: 1 }, { wa_provider: 'mock' })} />)
+    expect(screen.getByText(/Simulação: nenhum contato recebeu mensagens/)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Resultados (simulados)' })).toBeInTheDocument()
+  })
+
+  it('sem adiados não há atalho para eles', () => {
+    render(<CampaignProgress campaign={facts('running', { queued: 1 })} onShowDeferred={vi.fn()} />)
+
+    expect(screen.queryByRole('button', { name: 'Ver destinatários adiados' })).not.toBeInTheDocument()
   })
 
   it('caso real explica o que aguarda, com ignorados à parte', () => {
@@ -351,7 +492,7 @@ describe('CampaignProgress', () => {
   })
 
   it('legenda só aparece para status com contagem', () => {
-    const { rerender } = render(<CampaignProgress campaign={facts('running', { sent: 2 })} />)
+    const { rerender } = render(<CampaignProgress campaign={facts('running', { delivered: 2 })} />)
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
 
     rerender(
@@ -362,10 +503,11 @@ describe('CampaignProgress', () => {
 
     const legend = screen.getByRole('list', { name: 'O que significam estes status' })
     expect(within(legend).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      expect.stringMatching(/^Falhou: /),
+      expect.stringMatching(/^Aceita pelo provedor: .*ainda não confirmou a entrega/),
+      expect.stringMatching(/^Falha definitiva: /),
       expect.stringMatching(/^Adiada: .*uma única vez, após pelo menos 24 horas/),
       expect.stringMatching(/^Suprimido: /),
-      expect.stringMatching(/^Desconhecido: .*Não haverá reenvio automático.*webhook/),
+      expect.stringMatching(/^Resultado desconhecido: .*Não haverá reenvio automático.*webhook/),
     ])
   })
 })

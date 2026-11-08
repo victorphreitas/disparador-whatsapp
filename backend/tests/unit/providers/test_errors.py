@@ -23,7 +23,7 @@ from app.providers.types import ErrorKind
         (4, ErrorKind.RETRYABLE),
         (131057, ErrorKind.RETRYABLE),
         (131049, ErrorKind.DEFER_24H),
-        (131026, ErrorKind.SUPPRESS_CONTACT),
+        (131026, ErrorKind.BLOCK_DELIVERY),
         (131050, ErrorKind.SUPPRESS_CONTACT),
         (131030, ErrorKind.RECIPIENT_FATAL),
         (131047, ErrorKind.RECIPIENT_FATAL),
@@ -88,7 +88,7 @@ def test_parse_meta_error_body() -> None:
     }
     error = parse_error(400, body)
     assert error.code == 131026
-    assert error.kind is ErrorKind.SUPPRESS_CONTACT
+    assert error.kind is ErrorKind.BLOCK_DELIVERY
     assert error.title == "OAuthException"
     assert error.message == "(#131026) Message undeliverable"
     assert error.details == "Message Undeliverable."

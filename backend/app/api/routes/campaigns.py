@@ -1,7 +1,7 @@
 """Campanhas: CRUD em rascunho, destinatários (CSV), preview, estimativa e transições de estado."""
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -30,6 +30,7 @@ from app.schemas.campaigns import (
     StartIn,
     UploadOut,
 )
+from app.schemas.funnel import FunnelOut
 from app.services import campaigns as campaign_service
 from app.services.audit import log_action
 from app.services.campaign_recipients import (
@@ -42,6 +43,7 @@ from app.services.campaigns import CreationOutcome
 from app.services.csv_export import render_csv
 from app.services.csv_import import MAX_BYTES, CsvError, read_csv
 from app.services.error_texts import error_text
+from app.services.funnel import compute_funnel
 from app.services.phone import mask_phone
 from app.services.templates import render_preview
 
@@ -205,8 +207,10 @@ async def get_campaign(campaign_id: int, _user: CurrentUser, session: SessionDep
 
 @router.patch("/{campaign_id}", response_model=CampaignOut)
 async def patch_campaign(
-    campaign_id: int, body: CampaignPatch, user: AnalystUser, session: SessionDep
+    campaign_id: int, body: CampaignPatch, user: AnalystUser, session: SessionDep, settings: SettingsDep
 ) -> CampaignOut:
+    if "rate_per_second" in body.model_fields_set:
+        campaign_service.check_rate_for_number(settings, body.rate_per_second)
     campaign = await _get_campaign(session, campaign_id)
     changes = await campaign_service.update_draft(
         session,
@@ -484,6 +488,15 @@ async def list_failures(campaign_id: int, _user: CurrentUser, session: SessionDe
             )
         )
     return groups
+
+
+@router.get("/{campaign_id}/funnel", response_model=FunnelOut)
+async def campaign_funnel(
+    campaign_id: int, _user: CurrentUser, session: SessionDep, settings: SettingsDep
+) -> FunnelOut:
+    """Funil real (M3): denominadores explícitos; inferidas, fracas e vendas manuais fora das taxas."""
+    campaign = await _get_campaign(session, campaign_id)
+    return await compute_funnel(session, campaign, settings, now=datetime.now(UTC))
 
 
 @router.get("/{campaign_id}/preview", response_model=CampaignPreviewOut)

@@ -7,9 +7,9 @@ Pydantic v2. Regras do projeto: `../CLAUDE.md`.
 
 ```bash
 cd backend
-python3.12 -m venv .venv
+python3.12 -m venv .venv    # ou o caminho de um Python 3.12 isolado (uv), se não houver python3.12 no PATH
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt -c requirements.lock.txt
 cp .env.example .env        # ajuste senhas, JWT_SECRET e, se a 5432 estiver ocupada, POSTGRES_PORT e as URLs
 ```
 
@@ -273,7 +273,7 @@ curl -s -X POST localhost:8000/templates/1/preview -H "Authorization: Bearer $TO
 
 ## Contatos, opt-in e supressão (`app/services/{phone,contacts,csv_import}.py`)
 
-- **Telefone** (`normalize_phone`): aceita qualquer formato BR — `(21) 99743-6706`, `21997436706`, `+55 21 ...`,
+- **Telefone** (`normalize_phone`): aceita qualquer formato BR — `(21) 98765-4101`, `21987654101`, `+55 21 ...`,
   `5521...`, `021 ...`, com código de operadora — e internacional com `+`. Guarda só dígitos com DDI e **com o
   9º dígito** (celular no formato antigo ganha o 9, com aviso). Erros: vazio, letras, falta DDD, inválido.
   Fixo é aviso ("fixo sem WhatsApp provável"), não erro.
@@ -475,7 +475,7 @@ confirmar o aceite de uma linha que o agendador já deu como `unknown` (POST mui
 na 2ª tentativa (ex.: `…2222` no mock, 130429 na 1ª) conta **uma** vez como enviada, com `attempts = 2`; as
 tentativas aparecem nas chamadas ao provedor, não nos contadores.
 
-Logs por envio: `send_result` com `campaign_id`, `recipient_id`, `to` mascarado (`5521*****6706`), `result`,
+Logs por envio: `send_result` com `campaign_id`, `recipient_id`, `to` mascarado (`5521*****4101`), `result`,
 `code` e `latency_ms`. SIGINT/SIGTERM: termina o envio em curso e devolve o resto do lote para `queued`.
 
 **Limites conhecidos:** um único worker no MVP (ver o aviso no topo desta seção). Supressão por erro de envio usa a origem `webhook_error` (o enum

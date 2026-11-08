@@ -1,0 +1,23 @@
+# Homologação local: o Caddyfile de produção (embutido na imagem) + a entrada do ngrok.
+# A entrada só encaminha POST /webhooks/whatsapp para a API. Todo o resto (painel, login, /system, /admin,
+# /health, /docs) responde 404 por esse caminho: pelo ngrok, só o receptor de webhook fica público.
+import /etc/caddy/Caddyfile
+
+http://:8090 {
+	request_body {
+		# Acima do WEBHOOK_MAX_BODY_BYTES da API (10 MiB na homologação): quem decide o limite é a API, que
+		# registra a recusa no log. 11MB = 11 000 000 bytes.
+		max_size {$PULSO_INGRESS_MAX_BODY:11MB}
+	}
+	header -Server
+	@webhook {
+		method POST
+		path /webhooks/whatsapp
+	}
+	handle @webhook {
+		reverse_proxy api:8000
+	}
+	handle {
+		respond 404
+	}
+}
