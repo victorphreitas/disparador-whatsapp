@@ -474,6 +474,92 @@ chaves vazias, ngrok parado, ambiente efetivo dos 4 serviços e `pgdata`). Sobra
 - Aparecem só identificadores técnicos que não são segredo: o UUID LUKS da A6, o UUID do ext4 e o caminho do
   contêiner.
 
+### 7.9 Pilha mock persistente no volume LUKS (10/11/2026; commit local `e5db0fc`, sem push)
+
+Tudo rodou com `PULSO_HOMOLOG_MOCK_LOCAL=1`, `WA_PROVIDER=mock`, T11 fechada, ngrok parado e sem webhook cadastrado.
+Dados só sintéticos. Nenhuma chamada à Meta nem à 360dialog.
+
+- **Preflight mock-local:** 0 FALHA. Os 3 AVISOS toleráveis apareceram (sem hold do Docker, sem destinatários GPG,
+  sem destino de fora), mais os informativos (apport, unattended-upgrades, URL do ngrok vazia).
+- **Build e migração:** imagem `e5db0fcf9c7a`. `migrate` chegou ao head `a3e8c5f1b7d2`, igual ao `alembic heads`.
+  `pgdata` é 70:70, modo 0700.
+- **Contêineres:** `postgres`, `api`, `worker` e `web` saudáveis, com portas só em `127.0.0.1`.
+  - Dentro do contêiner, o `/pgdata` é `/dev/mapper/pulso-homolog` (dm-0, ext4).
+  - Pelo IP da rede local as portas estão fechadas.
+- **Admin de teste:** e-mail `.invalid` e senha aleatória de 24 caracteres. A senha está só no `app.env` (0600), não
+  aparece em nenhum log e não é a do `.env.example`.
+- **Campanha sintética 1**, CSV com 5 telefones do bloco `98765-410x` e template `oferta_produto`:
+  - terminou em `completed`, 5/5 aceitas com wamid `wamid.MOC…`;
+  - entregues = 0, porque o receptor de webhook fica desligado em produção com `mock` (POST na porta de ingresso →
+    401, `webhook_events` = 0);
+  - taxas com denominador 0 = null; custo real null (`pending_d9`).
+- **Painel:** num Chromium descartável, sem instalar a CA no sistema. Mostra "Concluída", o aviso de simulação e o
+  funil coerente com a API, e não pediu nenhum host externo.
+- **Rede:** 323 amostras de `/proc/net/tcp*` nos contêineres durante a campanha, 70 conexões distintas, 0 externas.
+- **Persistência:** `down` deixou 0 contêineres do projeto; depois veio `up`. Antes e depois do ciclo, com
+  `ON_ERROR_STOP`: `1|1|completed|5|5|5|12|a3e8c5f1b7d2|46af815c…` (campanhas, usuários, status, destinatários,
+  aceitas, mensagens, `audit_logs`, revisão e md5 dos wamids).
+  - A 1ª comparação foi **inválida** e foi descartada: a consulta citava uma tabela inexistente e comparou vazios.
+  - A pilha passou por 2 ciclos `down`/`up`.
+- **T11 depois do restart:** `/system/status` mostra `real_send.api_config` como `provider=mock`,
+  `real_provider=false`, `enabled=false`, e 1 worker `mock`. No `api` e no `worker`: `WA_PROVIDER=mock`,
+  `WA_REAL_SEND_ENABLED=false`, `APP_ENV=production`.
+- **Outros projetos:** contêineres (com `StartedAt` e `RestartCount`), volumes e redes estão idênticos ao retrato
+  tirado antes da subida (29 linhas). `disparador-db` e `deal-catcher-postgres` seguem com o mesmo início e 0
+  reinícios.
+- **Consumo:**
+  - Memória: `web` 19 MiB, `api` 80 MiB, `worker` 69 MiB, `postgres` 76 MiB. Host com 21 GiB disponíveis e swap
+    desligado.
+  - Volume: de 2,1 MB para 67 MB de 32 GiB.
+  - `/`: 33 GiB livres.
+- **Riscos que seguem:**
+  - Logs JSON do Docker e os volumes `caddy_data`/`caddy_config` ficam no data-root sem cifra. É aceitável só com
+    dados sintéticos.
+  - Sem hold do Docker.
+  - apport ativo.
+  - O swap volta no boot (`/etc/fstab`).
+  - `caddy-root.crt` é 0664 dentro de um diretório 0700. É certificado público.
+
+G6 e G7 continuam **NO-GO**.
+
+### 7.10 Recepção real receive-only (10/11/2026; autorização do Victor)
+
+Coexistência da Cluster concluída. Pilha no volume LUKS com `PULSO_HOMOLOG_RECEIVE_ONLY=1` (HOMOLOGACAO_LOCAL §4.2).
+`WA_PROVIDER=d360`, T11 e processador desligados.
+- **ngrok:** aberto manualmente pelo Victor (domínio fixo). Por fora:
+  - `GET /` → 404;
+  - `GET /webhooks/whatsapp` → 404;
+  - `POST` sem Basic ou com Basic errado → 401;
+  - sem painel, admin ou banco expostos.
+- **Webhook:** cadastrado manualmente no Hub, com `Authorization: Basic`.
+  - Entre 21:59:26Z e 22:06:56Z chegaram 6686 POSTs **sem** o cabeçalho e receberam 401, antes de o cabeçalho
+    valer. Eles traziam `x-360dialog-signature` e `x-hub-signature-256`, o que é relevante para a D10.
+  - Houve reentrega comprovada de 2 corpos grandes. Não se presume que todos os recusados foram reentregues:
+    chamado 215476743122080.
+- **Primeira mensagem real:** ev#906, 22:27:26Z.
+  - HTTP 200 em 15 ms;
+  - IDs de canal conferidos, fora da quarentena;
+  - SHA-256 dos bytes conferido;
+  - idempotente.
+- **Histórico recebido** (sem processar):
+  - fase 0: 1 bloco, progress 0;
+  - fase 1: blocos 1 a 27, sem lacunas, progress 100;
+  - fase 2: 1 bloco vazio, progress 100;
+  - mais 866 eventos `history` avulsos e 22 `smb_app_state_sync`.
+  - A completude da fase 0 está em aberto no chamado.
+- **Processamento isolado do ev#906:** aprovado pelo Victor.
+  - Rodou num `tools` descartável, com filtro por id.
+  - Criou 1 contato, 1 conversa, 1 mensagem recebida e 1 `wa_event`.
+  - Nenhum outro evento foi processado. Reaplicar dá `duplicates=1`, sem linhas novas.
+- **Templates da Cluster:** 2 MARKETING, ambos **PENDING** e com parâmetros nomeados. O número está **LIMITED**
+  (138024) no `health_status`.
+- **Riscos que seguem:**
+  - dados reais no volume LUKS **sem cópia fora da máquina** (G7);
+  - `backend/.env` de desenvolvimento ainda tem uma cópia da chave, e a remoção fica a cargo do Victor;
+  - segredo HMAC (D10) ainda não configurado.
+
+G6 e G7 continuam **NO-GO** para qualquer envio além do envio único autorizado.
+
 ### 7.5 Pré-requisitos da A8 e da A9 (nada executado)
 
 | Pré-requisito | Estado em 10/11 | Como provar |

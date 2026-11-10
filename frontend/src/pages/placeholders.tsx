@@ -14,10 +14,6 @@ function EmptyPage({ title, description }: { title: string; description: string 
   )
 }
 
-export function InboxPage() {
-  return <EmptyPage title="Inbox" description="Respostas dos clientes e janela de 24 horas." />
-}
-
 export function SettingsPage() {
   return <EmptyPage title="Configurações" description="Provedor, saúde do sistema e usuários." />
 }

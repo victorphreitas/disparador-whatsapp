@@ -112,7 +112,7 @@ Todos os itens precisam estar **GO**. Qualquer NO-GO adia o T0.
 `/mnt/pulso-homolog`, espaço livre suficiente, Docker congelado, cofre com as duas chaves e destino fora da máquina
 (B3–B7, G6, G7), sem dados reais e sem chamada externa. **Estado:** código, runbook e ensaios preparados e validados com
 dados sintéticos; A1, A2, A4, A5 (08/11) e A6 (volume real, 10/11) executadas; A7 e A10
-(10/11, `B3_ARMAZENAMENTO_CIFRADO.md` §7.6) executadas; A8, A9 e A11–A14 aguardam autorização (§9). Pilha mock persistente autorizada em 10/11 só com `PULSO_HOMOLOG_MOCK_LOCAL=1` (§7.8): não muda G6 nem G7, que seguem NO-GO.
+(10/11, `B3_ARMAZENAMENTO_CIFRADO.md` §7.6) executadas; A8, A9 e A11–A14 aguardam autorização (§9). Pilha mock persistente executada em 10/11 só com `PULSO_HOMOLOG_MOCK_LOCAL=1` (§7.8; resultado em §7.9: campanha sintética 5/5, persistência provada após `down`/`up`, T11 fechada, outros projetos intactos). Isso não muda G6 nem G7, que seguem NO-GO. Em 10/11 a coexistência foi concluída e a pilha passou a **receber tráfego real em receive-only** (HOMOLOGACAO_LOCAL §4.2; B3 §7.10): primeira mensagem real ev#906, histórico recebido e não processado, T11 e processador desligados. Inbox mínima e `single_send --text` (resposta dentro da janela de 24 h, uso único) publicados na homologação, sem envio.
 
 | # | Critério | Como conferir | Estado em 07/11/2026 |
 |---|---|---|---|

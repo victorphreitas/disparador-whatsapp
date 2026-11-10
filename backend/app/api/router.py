@@ -6,6 +6,7 @@ from app.api.routes import (
     auth,
     campaigns,
     contacts,
+    conversations,
     history_imports,
     suppression_candidates,
     system,
@@ -19,6 +20,7 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(templates.router)
 api_router.include_router(contacts.router)
+api_router.include_router(conversations.router)
 api_router.include_router(campaigns.router)
 api_router.include_router(webhook_events.router)
 api_router.include_router(history_imports.router)

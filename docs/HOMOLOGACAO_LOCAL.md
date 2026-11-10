@@ -468,6 +468,58 @@ Outras regras:
 - `homolog.sh ngrok` é recusado com `WA_PROVIDER=mock` e no mock-local.
 - Testes negativos: `backend/tests/unit/test_homolog_mock_local.py`.
 
+### 4.2 Recepção real, sem envio (`PULSO_HOMOLOG_RECEIVE_ONLY=1`)
+
+Decisão do Victor (10/11/2026): receber o tráfego real da 360dialog (coexistência concluída) antes da A8 e da A9.
+Só recepção: T11 fechada e processador global desligado.
+
+```bash
+infra/homolog/receive_config.sh            # domínio do ngrok, phone_number_id, WABA ID e a chave (sem eco)
+export PULSO_HOMOLOG_RECEIVE_ONLY=1
+infra/homolog/homolog.sh preflight && infra/homolog/homolog.sh up
+ngrok http 127.0.0.1:28090 --url https://<domínio fixo> --traffic-policy-file infra/homolog/ngrok-policy.yml   # pelo Victor
+```
+
+- **`receive_config.sh`** grava o `app.env` com cópia `*.pre-receive.<UTC>`. A chave nunca vai para argv, log ou
+  terminal.
+- **O receive-only tolera só 2 FALHAS como AVISO:** destinatários GPG e destino de fora. O hold do Docker continua
+  FALHA.
+- **FALHAS próprias:**
+  - outro modo junto;
+  - volume fora da identidade da A6;
+  - `WA_PROVIDER` diferente de `d360`;
+  - `D360_BASE_URL` que não seja a de produção;
+  - cliente diferente de `direct`;
+  - webhook direto não confirmado;
+  - usuário Basic diferente de `pulso`;
+  - chave curta;
+  - segredo HMAC preenchido;
+  - IDs de canal não numéricos, iguais entre si ou com cara de telefone;
+  - chaves Meta preenchidas;
+  - T11 diferente de `false`;
+  - `WEBHOOK_PUBLIC_URL` diferente de `PULSO_NGROK_URL` + `/webhooks/whatsapp`;
+  - swap ativo;
+  - configuração efetiva do Compose divergente.
+- **Perfil do webhook:** `d360_production_direct`. Exige o Basic e confere o canal (WABA em `entry.id` e
+  `metadata.phone_number_id`). Canal divergente vai para a quarentena, com os bytes guardados.
+- **Testes negativos:** `backend/tests/unit/test_homolog_receive_only.py`.
+- **Processar um evento** sem ligar o processador global: só com autorização pontual, num contêiner `tools`
+  descartável e com filtro por id. Foi o que se fez com o ev#906 (B3 §7.10).
+
+### 4.3 Inbox mínima (B12/F05)
+
+`/inbox` no painel, só leitura.
+- Lista as conversas, das mais recentes para as mais antigas, com:
+  - busca por nome ou telefone;
+  - filtro de janela aberta;
+  - paginação;
+  - telefone mascarado.
+- Mostra as mensagens da conversa: recebidas à esquerda, enviadas à direita, com status e origem.
+- **API:** `GET /conversations` e `GET /conversations/{id}/messages`. Exigem login e nunca devolvem o payload bruto.
+- **A Inbox nunca processa eventos:** ela mostra só o que já virou mensagem. Com `EVENT_PROCESSOR_ENABLED=false`, as
+  mensagens novas ficam em `webhook_events` e não aparecem.
+- **Testes:** `tests/integration/test_conversations_api.py` e `src/pages/inbox/InboxPage.test.tsx`.
+
 ## 5. Webhook pelo ngrok
 
 - **Domínio fixo:** o `ngrok.yml` desta máquina não tem domínio configurado e o `.env` de desenvolvimento só traz o
@@ -574,6 +626,18 @@ Para, no futuro, enviar **exatamente uma** mensagem (template aprovado) para o W
    - **Desconhecida nunca é repetida.** Novo envio = nova autorização.
    - Tudo vai para `audit_logs`, sem o número.
 4. `single-send-show` lista as autorizações (sem o HMAC); `single-send-revoke` revoga a ativa.
+5. **Texto livre dentro da janela de 24 h** (`--text`, no lugar de `--template`):
+   - `single-send-authorize --text "<mensagem>" --reply-to-event <id do webhook_events> --minutes 30`
+   - `single-send --authorization <id> --text "<mensagem>"`
+   - **Só responde** o remetente da mensagem recebida desse evento. O evento precisa ter virado exatamente 1
+     mensagem recebida.
+   - A autorização fica presa ao SHA-256 do texto exato, e o texto não é guardado nela. Vence pelo prazo ou quando a
+     janela fecha, o que vier antes.
+   - Janela, supressão e opt-out são conferidos ao autorizar e de novo antes de gastar a autorização.
+   - O envio aceito grava a mensagem enviada na conversa, com o wamid. `single-send-show` mostra os status que
+     chegaram pelo webhook, sem processar nada.
+   - `scripts/send_test.py` recusa envio real com `APP_ENV=production`, para não contornar a autorização.
+   - **Testes:** `tests/integration/test_single_send_text.py`.
 
 - **O que isso não libera:** campanhas, outros destinatários, o worker em execução ou uma segunda mensagem.
 - **Testado:**

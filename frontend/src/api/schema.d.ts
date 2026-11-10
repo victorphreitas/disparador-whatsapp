@@ -288,6 +288,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Conversations */
+        get: operations["list_conversations_conversations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/conversations/{conversation_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messages */
+        get: operations["list_messages_conversations__conversation_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns": {
         parameters: {
             query?: never;
@@ -1063,6 +1097,45 @@ export interface components {
             /** Opt In */
             opt_in?: boolean | null;
         };
+        /** ConversationContact */
+        ConversationContact: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string | null;
+            /** Phone E164 */
+            phone_e164: string;
+        };
+        /** ConversationOut */
+        ConversationOut: {
+            /** Id */
+            id: number;
+            contact: components["schemas"]["ConversationContact"];
+            /** Last Message At */
+            last_message_at: string | null;
+            /** Last Inbound At */
+            last_inbound_at: string | null;
+            /** Window Expires At */
+            window_expires_at: string | null;
+            /** Window Open */
+            window_open: boolean;
+            /** Unread Count */
+            unread_count: number;
+            /** Message Count */
+            message_count: number;
+            last_message: components["schemas"]["LastMessage"] | null;
+        };
+        /** ConversationPage */
+        ConversationPage: {
+            /** Items */
+            items: components["schemas"]["ConversationOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
         /** ConversationReconciliation */
         ConversationReconciliation: {
             /** Thread Ref */
@@ -1382,6 +1455,12 @@ export interface components {
          */
         HistoryImportStatus: "received" | "validated" | "applying" | "applied" | "reconciled" | "failed" | "aborted";
         /**
+         * HistoryMessageStatus
+         * @description `history_context.status` da Meta: último status conhecido no app. Nunca vira `messages.status`.
+         * @enum {string}
+         */
+        HistoryMessageStatus: "sent" | "delivered" | "read" | "played" | "error" | "pending";
+        /**
          * HistoryProviderStatus
          * @description O que o PROVEDOR entregou (completude do histórico, §3.7 B). Independe do status técnico.
          * @enum {string}
@@ -1477,6 +1556,15 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** LastMessage */
+        LastMessage: {
+            direction: components["schemas"]["MessageDirection"];
+            type: components["schemas"]["MessageType"];
+            /** Preview */
+            preview: string | null;
+            /** Wa Timestamp */
+            wa_timestamp: string | null;
+        };
         /** ManualSales */
         ManualSales: {
             /** Count */
@@ -1500,6 +1588,66 @@ export interface components {
             /** Unknown Type */
             unknown_type: number;
         };
+        /**
+         * MessageDirection
+         * @enum {string}
+         */
+        MessageDirection: "in" | "out" | "unknown";
+        /**
+         * MessageOrigin
+         * @enum {string}
+         */
+        MessageOrigin: "api" | "app_echo" | "history" | "mock";
+        /**
+         * MessageOut
+         * @description Sem payload bruto nem dados do envelope: só o que a Inbox mostra.
+         */
+        MessageOut: {
+            /** Id */
+            id: number;
+            direction: components["schemas"]["MessageDirection"];
+            origin: components["schemas"]["MessageOrigin"];
+            type: components["schemas"]["MessageType"];
+            /** Body */
+            body: string | null;
+            status: components["schemas"]["MessageStatus"] | null;
+            history_status: components["schemas"]["HistoryMessageStatus"] | null;
+            /** Wa Timestamp */
+            wa_timestamp: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Needs Review */
+            needs_review: boolean;
+        };
+        /**
+         * MessagePage
+         * @description Mais recentes primeiro (page=1 = as últimas); a tela reordena para leitura.
+         */
+        MessagePage: {
+            /** Conversation Id */
+            conversation_id: number;
+            /** Items */
+            items: components["schemas"]["MessageOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /**
+         * MessageStatus
+         * @enum {string}
+         */
+        MessageStatus: "pending" | "sent" | "delivered" | "read" | "failed" | "deleted";
+        /**
+         * MessageType
+         * @enum {string}
+         */
+        MessageType: "text" | "template" | "button" | "interactive" | "image" | "video" | "audio" | "document" | "sticker" | "location" | "contacts" | "reaction" | "order" | "system" | "unsupported" | "unknown" | "media_placeholder";
         /** NeedsReview */
         NeedsReview: {
             /** Count */
@@ -3143,6 +3291,74 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conversations_conversations_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                window_open?: boolean | null;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_messages_conversations__conversation_id__messages_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                conversation_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagePage"];
+                };
             };
             /** @description Validation Error */
             422: {

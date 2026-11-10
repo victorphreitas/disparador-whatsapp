@@ -30,7 +30,9 @@
 #   single-send-show | single-send-revoke --authorization ID
 #
 # Variáveis: PULSO_HOMOLOG_ENV (padrão /mnt/pulso-homolog/config/compose.env). PULSO_HOMOLOG_MOCK_LOCAL=1: pilha
-# persistente só com mock no volume da A6 (gate próprio; preflight inteiro; §4 do runbook). Identidade do volume que o init exige
+# persistente só com mock no volume da A6 (gate próprio; preflight inteiro; §4 do runbook).
+# PULSO_HOMOLOG_RECEIVE_ONLY=1: 360dialog só para receber webhooks, T11 fechada (gate próprio; tolera só GPG e
+# destino fora; §5.3 do runbook). Identidade do volume que o init exige
 # (padrões = A6): PULSO_HOMOLOG_LUKS_FILE, PULSO_HOMOLOG_LUKS_UUID, PULSO_HOMOLOG_LUKS_MAPPER.
 # Só para a validação sintética: PULSO_HOMOLOG_ALLOW_UNENCRYPTED=1 (aceito apenas com WA_PROVIDER=mock ou com
 # PULSO_HOMOLOG_SYNTHETIC=1) e PULSO_HOMOLOG_SYNTHETIC=1 (acrescenta infra/homolog/synthetic.override.yml).
@@ -533,12 +535,123 @@ print(f"ambiente efetivo de {len(app)} serviços: mock, T11 false, production (r
 print("pgdata = bind de " + root + "/pgdata; todas as portas só em 127.0.0.1")
 '
 
+# ---------------------------------------------------------------- receive-only
+# PULSO_HOMOLOG_RECEIVE_ONLY=1 (decisão do Victor, 10/11/2026, onboarding da coexistência concluído): 360dialog
+# real SÓ para RECEBER webhooks no volume da A6. A T11 fica fechada (o compose fixa false) e o gate confere o
+# ambiente efetivo. Tolera só a falta da chave do Arede e do destino fora da máquina (risco aceito: dado real com
+# cópia única no LUKS). O hold do Docker continua obrigatório: uma atualização derrubaria o receptor.
+RECEIVE_ONLY_MODE=0
+META_KEYS=(META_APP_ID META_APP_SECRET META_ACCESS_TOKEN META_PHONE_NUMBER_ID META_WABA_ID META_WEBHOOK_VERIFY_TOKEN)
+
+tolerable_copy() { # destinatários GPG e destino fora: AVISO no mock-local e no receive-only; FALHA nos outros
+  if ((MOCK_LOCAL_MODE)); then warn "$* [tolerado só no mock-local, sem dado real]"
+  elif ((RECEIVE_ONLY_MODE)); then warn "$* [RISCO ACEITO no receive-only: dado real com cópia única no LUKS]"
+  else bad "$*"; fi
+}
+
+# Valor da chave só se houver exatamente uma atribuição (2 atribuições = ambíguo = recusado).
+single_value() {
+  local values
+  values=$(env_values "$1" "$2")
+  [[ -n "$values" && "$(wc -l <<<"$values")" -eq 1 ]] || return 1
+  printf '%s' "$values"
+}
+
+receive_only_gate() {
+  local key value msg flag phone waba pair
+  say "  -- receive-only (PULSO_HOMOLOG_RECEIVE_ONLY=1): 360dialog só para receber; T11 fechada"
+  for flag in PULSO_HOMOLOG_SYNTHETIC PULSO_HOMOLOG_ALLOW_UNENCRYPTED PULSO_HOMOLOG_SKIP_PREFLIGHT PULSO_HOMOLOG_MOCK_LOCAL; do
+    [[ -z "${!flag:-}" ]] || bad "$flag definido: o receive-only não combina com outros modos"
+  done
+  if msg=$(init_volume_gate "$(realpath -m -- "$ROOT")" 2>&1); then ok "${msg#*OK      }"; else bad "${msg##*ERRO: }"; fi
+  [[ "$(realpath -m -- "$ROOT")" == "$REAL_ROOT" ]] || bad "PULSO_HOMOLOG_ROOT=$ROOT: o receive-only só roda em $REAL_ROOT"
+  [[ "$(envval "$ENV_FILE" PULSO_PROJECT)" == pulso-homolog ]] || bad "PULSO_PROJECT precisa ser pulso-homolog"
+  [[ "$(realpath -m -- "$(envval "$ENV_FILE" PULSO_HOMOLOG_PGDATA_DIR)")" == "$REAL_ROOT/pgdata" ]] ||
+    bad "PULSO_HOMOLOG_PGDATA_DIR precisa ser $REAL_ROOT/pgdata"
+  for pair in WA_PROVIDER=d360 D360_BASE_URL=https://waba-v2.360dialog.io D360_CLIENT_TYPE=direct \
+    D360_DIRECT_WEBHOOK_CONFIRMED=true WEBHOOK_BASIC_USER=pulso; do
+    key=${pair%%=*}
+    value=$(single_value "$APP_ENV_FILE" "$key") || value="<ausente ou repetido>"
+    [[ "$value" == "${pair#*=}" ]] && ok "$pair (única atribuição)" || bad "$key precisa ser ${pair#*=}, uma única vez, no app.env"
+  done
+  # Segredos: só presença e tamanho mínimo, nunca o valor.
+  value=$(single_value "$APP_ENV_FILE" D360_API_KEY) || value=""
+  ((${#value} >= 20)) && ok "D360_API_KEY preenchida (uma atribuição; valor não exibido)" ||
+    bad "D360_API_KEY vazia, curta ou repetida no app.env"
+  [[ -z "$(env_values "$APP_ENV_FILE" D360_WEBHOOK_SIGNING_SECRET | tr -d '\n')" ]] ||
+    bad "D360_WEBHOOK_SIGNING_SECRET preenchido: o cliente direto não usa HMAC"
+  phone=$(single_value "$APP_ENV_FILE" D360_PHONE_NUMBER_ID) || phone=""
+  waba=$(single_value "$APP_ENV_FILE" D360_WABA_ID) || waba=""
+  # phone_number_id, WABA ID e o próprio telefone são coisas diferentes: nunca o mesmo valor.
+  if [[ "$phone" =~ ^[0-9]{6,20}$ && "$waba" =~ ^[0-9]{6,20}$ ]]; then
+    if [[ "$phone" == "$waba" ]]; then bad "D360_PHONE_NUMBER_ID igual a D360_WABA_ID: são identificadores diferentes"
+    elif [[ "$phone" =~ ^55[0-9]{10,11}$ || "$waba" =~ ^55[0-9]{10,11}$ ]]; then
+      bad "D360_PHONE_NUMBER_ID ou D360_WABA_ID parece um telefone (55 + DDD): use os ids do Hub, não o número"
+    else ok "D360_PHONE_NUMBER_ID e D360_WABA_ID numéricos e distintos"; fi
+  else
+    bad "D360_PHONE_NUMBER_ID e D360_WABA_ID precisam ser numéricos, uma atribuição cada"
+  fi
+  for key in "${META_KEYS[@]}"; do
+    [[ -z "$(env_values "$APP_ENV_FILE" "$key" | tr -d '\n')" ]] || bad "$key preenchido: o receive-only é só 360dialog"
+  done
+  [[ "$(env_values "$APP_ENV_FILE" WA_REAL_SEND_ENABLED | sort -u | tr '\n' ' ')" != *true* ]] || bad "WA_REAL_SEND_ENABLED=true no app.env"
+  [[ "$NGROK_URL" =~ ^https://[a-z0-9.-]+$ ]] || bad "PULSO_NGROK_URL precisa ser https://<domínio fixo>, sem caminho"
+  value=$(single_value "$APP_ENV_FILE" WEBHOOK_PUBLIC_URL) || value=""
+  [[ -n "$NGROK_URL" && "$value" == "${NGROK_URL}/webhooks/whatsapp" ]] && ok "WEBHOOK_PUBLIC_URL = PULSO_NGROK_URL + /webhooks/whatsapp" ||
+    bad "WEBHOOK_PUBLIC_URL precisa ser exatamente PULSO_NGROK_URL + /webhooks/whatsapp"
+  if swap_active; then bad "swap ativo: com dado real o swap fica desligado"; fi
+  local tag
+  tag=$(envval "$ENV_FILE" PULSO_IMAGE_TAG)
+  if msg=$(PULSO_IMAGE_TAG="${tag:-sem-build}" "${DC[@]}" --profile release --profile tools config --format json 2>/dev/null |
+    python3 -I -c "$RECEIVE_CHECK" "$REAL_ROOT" "${META_KEYS[@]}" 2>/dev/null); then
+    while IFS= read -r line; do ok "$line"; done <<<"$msg"
+  else
+    while IFS= read -r line; do [[ "$line" == ok:* ]] && ok "${line#ok:}" || bad "${line#bad:}"; done <<<"${msg:-bad:docker compose config falhou}"
+  fi
+}
+
+# Igual ao EFFECTIVE_CHECK, para o receive-only: só conclusões, nunca valores.
+RECEIVE_CHECK='
+import json, sys
+from urllib.parse import urlsplit
+root, meta = sys.argv[1], sys.argv[2:]
+try:
+    cfg = json.load(sys.stdin)
+except ValueError:
+    print("bad:docker compose config falhou: configuração efetiva ilegível"); sys.exit(1)
+bad = []
+if cfg.get("name") != "pulso-homolog":
+    bad.append("projeto do compose não é pulso-homolog")
+app = [n for n in ("api", "worker", "migrate", "tools") if n in cfg["services"]]
+want = {"WA_PROVIDER": "d360", "WA_REAL_SEND_ENABLED": "false", "APP_ENV": "production", "D360_CLIENT_TYPE": "direct",
+        "D360_BASE_URL": "https://waba-v2.360dialog.io", "D360_DIRECT_WEBHOOK_CONFIRMED": "true"}
+for name in app:
+    env = cfg["services"][name].get("environment") or {}
+    for key, value in want.items():
+        if env.get(key) != value: bad.append(f"{name}: {key} efetivo não é {value}")
+    if len(env.get("D360_API_KEY") or "") < 20: bad.append(f"{name}: D360_API_KEY efetiva vazia")
+    if any((env.get(k) or "") != "" for k in meta): bad.append(f"{name}: credencial Meta no ambiente efetivo")
+    url = urlsplit((env.get("DATABASE_URL") or "").replace("+asyncpg", ""))
+    if url.hostname != "postgres" or (url.port or 5432) != 5432: bad.append(f"{name}: DATABASE_URL não aponta para o postgres do projeto")
+dev = (((cfg.get("volumes") or {}).get("pgdata") or {}).get("driver_opts") or {}).get("device")
+if dev != root + "/pgdata": bad.append("volume pgdata não é o bind de " + root + "/pgdata")
+for name, svc in cfg["services"].items():
+    for port in svc.get("ports") or []:
+        if port.get("published") and port.get("host_ip") != "127.0.0.1": bad.append(f"{name}: porta publicada fora do 127.0.0.1")
+if bad:
+    print("\n".join("bad:" + b for b in bad)); sys.exit(1)
+print(f"ambiente efetivo de {len(app)} serviços: d360 direct produção, T11 false, production, sem credencial Meta, banco = postgres do projeto")
+print("pgdata = bind de " + root + "/pgdata; todas as portas só em 127.0.0.1")
+'
+
 cmd_preflight() {
   load
   local port free_gb docker_root holds auto compose_v
   say "== Pré-verificação da homologação ($ENV_FILE)"
   MOCK_LOCAL_MODE=0
+  RECEIVE_ONLY_MODE=0
   [[ "${PULSO_HOMOLOG_MOCK_LOCAL:-}" != "1" ]] || { MOCK_LOCAL_MODE=1; mock_local_gate; }
+  [[ "${PULSO_HOMOLOG_RECEIVE_ONLY:-}" != "1" ]] || { RECEIVE_ONLY_MODE=1; receive_only_gate; }
   [[ "$(stat -c %a "$ENV_FILE")" == "600" && "$(stat -c %a "$APP_ENV_FILE")" == "600" ]] &&
     ok "arquivos de config com modo 0600" || bad "compose.env/app.env precisam de modo 0600"
   encryption_gate
@@ -603,15 +716,15 @@ cmd_preflight() {
   if recipients=$(recipient_list 2>&1); then
     ok "destinatários GPG: $(wc -l <<<"$recipients") fingerprints completos e válidos no chaveiro"
   else
-    tolerable "destinatários GPG: ${recipients##*ERRO: }"
+    tolerable_copy "destinatários GPG: ${recipients##*ERRO: }"
   fi
   local why
   if [[ -n "$OFFSITE" && -d "$OFFSITE" && -w "$OFFSITE" ]]; then
     if why=$(offsite_independence); then ok "destino fora da máquina acessível e independente: $why"
     elif unencrypted_allowed; then warn "destino fora da máquina não independente ($why): só na validação sintética"
-    else tolerable "destino fora da máquina não independente: $why"; fi
+    else tolerable_copy "destino fora da máquina não independente: $why"; fi
   else
-    tolerable "PULSO_OFFSITE_DIR vazio ou indisponível"
+    tolerable_copy "PULSO_OFFSITE_DIR vazio ou indisponível"
   fi
   [[ "$NGROK_URL" == https://* ]] && ok "domínio fixo do ngrok definido" || warn "PULSO_NGROK_URL vazio (só necessário no pré-T0)"
   [[ "$(envval "$APP_ENV_FILE" WA_REAL_SEND_ENABLED)" != "true" ]] && ok "WA_REAL_SEND_ENABLED não é true no app.env (o compose fixa false)" ||
@@ -1158,6 +1271,8 @@ cmd_encryption_check() {
 cmd_ngrok() {
   load
   [[ "${PULSO_HOMOLOG_MOCK_LOCAL:-}" != "1" ]] || die "mock-local: nenhum túnel público"
+  [[ "${PULSO_HOMOLOG_SKIP_PREFLIGHT:-}" != "1" ]] || die "PULSO_HOMOLOG_SKIP_PREFLIGHT: nenhum túnel público"
+  strict_preflight # o túnel só abre com o preflight inteiro aprovado (receive-only ou completo)
   [[ "$(envval "$APP_ENV_FILE" WA_PROVIDER)" != mock ]] || die "WA_PROVIDER=mock: o receptor está desligado; não há o que expor pelo ngrok"
   [[ "$NGROK_URL" == https://* ]] || die "defina PULSO_NGROK_URL (domínio fixo da conta) em $ENV_FILE"
   "${DC[@]}" ps --format '{{.Service}} {{.Health}}' | grep -q '^web healthy' || die "pilha fora do ar: homolog.sh up antes"

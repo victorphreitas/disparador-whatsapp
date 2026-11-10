@@ -7,10 +7,8 @@ import { LoginPage } from '@/pages/LoginPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { CampaignDetailPage } from '@/pages/campaigns/CampaignDetailPage'
 import { CampaignsPage } from '@/pages/campaigns/CampaignsPage'
-import {
-  InboxPage,
-  SettingsPage,
-} from '@/pages/placeholders'
+import { InboxPage } from '@/pages/inbox/InboxPage'
+import { SettingsPage } from '@/pages/placeholders'
 import { TemplatesPage } from '@/pages/templates/TemplatesPage'
 
 import { CAMPAIGN_CREATORS, SETTINGS_ROLES } from './navigation'

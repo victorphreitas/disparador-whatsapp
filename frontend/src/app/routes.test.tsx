@@ -188,14 +188,13 @@ describe('layout', () => {
     expect(await screen.findByRole('heading', { name: 'Acesso negado' })).toBeInTheDocument()
   })
 
-  it('não abre Inbox pelo menu enquanto estiver desabilitado', async () => {
+  it('abre a Inbox pelo menu', async () => {
     setToken('valido')
     stubApi()
     renderApp('/campanhas')
 
     const nav = await screen.findByRole('navigation', { name: 'Menu principal' })
-    expect(within(nav).queryByRole('link', { name: 'Inbox' })).not.toBeInTheDocument()
-    expect(within(nav).getByText('Inbox')).toHaveAttribute('aria-disabled', 'true')
+    expect(within(nav).getByRole('link', { name: 'Inbox' })).toHaveAttribute('href', '/inbox')
   })
 
   it('logout limpa o token e volta para /login', async () => {

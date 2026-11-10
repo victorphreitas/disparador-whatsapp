@@ -184,7 +184,7 @@ async def test_other_number_or_template_never_consumes(
     other_template = parse_args(
         ["send", "--authorization", authorization, "--template", "outro", "--lang", LANG]
     )
-    with pytest.raises(Refused, match="template ou idioma"):
+    with pytest.raises(Refused, match="template, idioma ou texto"):
         await send(real, sessionmaker, other_template, read_secret=typed(PHONE), send_fn=fake)
     assert fake.calls == [] and (await state(sessionmaker, authorization))["state"] == "authorized"
     await send(real, sessionmaker, send_args(authorization), read_secret=typed(PHONE), send_fn=fake)

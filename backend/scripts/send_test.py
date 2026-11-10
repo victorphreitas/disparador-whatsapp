@@ -127,6 +127,12 @@ REAL_SEND_REFUSED = (
 )
 
 
+PRODUCTION_REFUSED = (
+    "NÃO ENVIADO: com APP_ENV=production e provedor real, o envio manual só sai pelo envio único autorizado "
+    "(python -m scripts.single_send; infra/homolog/homolog.sh single-send). Nada foi enviado."
+)
+
+
 class UsageError(Exception):
     """Argumento que impede o envio com segurança (ex.: categoria indeterminada)."""
 
@@ -221,6 +227,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = get_settings()
         print(f"Provedor: {settings.wa_provider} (sandbox={settings.is_sandbox})")
+        if settings.app_env == "production" and settings.sends_real_messages:
+            # Em produção (inclusive a homologação local), envio real só pelo scripts.single_send: autorização
+            # de uso único, destinatário e mensagem fixos. Este atalho não pode contorná-la.
+            print(PRODUCTION_REFUSED, file=sys.stderr)
+            return 2
         if not settings.real_send_allowed:
             # T11: recusa antes de criar o provedor; nenhuma chamada HTTP sai (nem a lista de templates).
             print(REAL_SEND_REFUSED, file=sys.stderr)

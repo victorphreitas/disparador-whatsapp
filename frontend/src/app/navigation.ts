@@ -28,7 +28,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { to: '/campanhas/nova', label: 'Nova campanha', icon: Send, roles: CAMPAIGN_CREATORS },
   { to: '/templates', label: 'Templates', icon: FileText },
   { to: '/contatos', label: 'Contatos', icon: Users },
-  { to: '/inbox', label: 'Inbox', icon: Inbox, disabled: true },
+  { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/configuracoes', label: 'Configurações', icon: Settings, roles: SETTINGS_ROLES, disabled: true },
 ]
 

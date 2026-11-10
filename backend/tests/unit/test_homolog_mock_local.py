@@ -283,7 +283,8 @@ def test_effective_check_never_prints_values(stack: dict[str, Path]) -> None:
 def test_only_three_preflight_failures_are_tolerated_and_only_in_mock_local() -> None:
     body = SCRIPT.read_text()
     pre = body[body.index("cmd_preflight() {") : body.index("strict_preflight() {")]
-    tolerated = [line.strip() for line in pre.splitlines() if 'tolerable "' in line]
+    marks = ('tolerable "', 'tolerable_copy "')
+    tolerated = [line.strip() for line in pre.splitlines() if any(m in line for m in marks)]
     assert len(tolerated) == 4  # hold, GPG e as duas formas do destino de fora
     assert all(
         any(k in t for k in ("apt-mark hold", "destinatários GPG", "destino fora", "OFFSITE"))
