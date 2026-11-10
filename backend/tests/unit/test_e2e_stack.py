@@ -8,6 +8,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -135,6 +136,17 @@ def prepare_env(stack: Path) -> None:
     (stack / ".e2e" / "env").write_text("export DATABASE_URL=fake-e2e\nexport ADMIN_EMAIL=e2e@example.com\n")
 
 
+def wait_for_call(stack: Path, prefix: str, timeout: float = 10.0) -> list[str]:
+    """Processos que o script põe em segundo plano (API, vite) gravam a chamada depois que ele termina,
+    porque o curl falso responde na hora: espera a linha aparecer em vez de ler cedo demais."""
+    deadline = time.monotonic() + timeout
+    while True:
+        found = [call for call in (stack / "calls.log").read_text().splitlines() if call.startswith(prefix)]
+        if found or time.monotonic() > deadline:
+            return found
+        time.sleep(0.05)
+
+
 def python_calls(calls: list[str]) -> list[str]:
     return [call for call in calls if call.startswith("-m ")]
 
@@ -176,17 +188,17 @@ def test_control_without_failure_reaches_the_end(stack: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Pronto" in result.stdout
-    assert "-m uvicorn app.main:app --host 127.0.0.1 --port 8002" in calls
+    assert wait_for_call(stack, "-m uvicorn") == ["-m uvicorn app.main:app --host 127.0.0.1 --port 8002"]
     assert f"-m scripts.e2e_db api-check {API_URL}" in calls
     assert not any("8001" in call for call in calls)
     assert not any("app.workers.run" in call for call in calls), "o up não sobe worker"
 
 
 def test_vite_gets_only_the_api_url(stack: Path) -> None:
-    result, calls = run(stack, "up")
+    result, _calls = run(stack, "up")
 
     assert result.returncode == 0, result.stderr
-    [vite] = [call for call in calls if call.startswith("vite")]
+    [vite] = wait_for_call(stack, "vite")
     assert "--port 5174 --strictPort" in vite
     assert f"VITE_API_URL={API_URL}" in vite
     assert "DATABASE_URL=ausente" in vite

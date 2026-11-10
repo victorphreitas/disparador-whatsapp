@@ -24,6 +24,13 @@ x-logging: &logging
     max-size: "20m"
     max-file: "5"
 
+# Sem core dump: a memória de um processo que cai (texto de mensagem, telefone, segredos) nunca vira arquivo no
+# host. O RLIMIT_CORE não segura um core_pattern com pipe (apport), mas o apport do Ubuntu lê esse limite e não grava.
+x-no-core: &no-core
+  core:
+    soft: 0
+    hard: 0
+
 x-backend-env: &backend-env
   APP_ENV: production
   WA_REAL_SEND_ENABLED: "false"
@@ -45,6 +52,7 @@ x-backend: &backend
     - /tmp:size=64m
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
+  ulimits: *no-core
   logging: *logging
   networks: [backend]
   depends_on:
@@ -64,6 +72,15 @@ services:
       PULSO_APP_PASSWORD: ${PULSO_APP_PASSWORD:?defina PULSO_APP_PASSWORD}
       TZ: UTC
       PGTZ: UTC
+      # psql dentro do contêiner nunca grava histórico (consultas com telefone ou texto) na camada do contêiner.
+      PSQL_HISTORY: /dev/null
+    # Sistema de arquivos só de leitura: o Postgres escreve só no volume de dados (PGDATA, inclusive pgsql_tmp) e nos
+    # tmpfs abaixo (socket e /tmp, em RAM). Nada vai para a camada gravável, que mora no data-root do Docker.
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
+    ulimits: *no-core
     command:
       - postgres
       - -c
@@ -212,6 +229,7 @@ services:
       - /tmp:size=16m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    ulimits: *no-core
     mem_limit: ${WEB_MEM_LIMIT:-256m}
     cpus: ${WEB_CPUS:-1}
     logging: *logging

@@ -107,6 +107,7 @@ class Stack:
         self.root = work / "root"
         self.offsite = work / "offsite"
         self.gnupg = work / "gnupg"
+        self.gnupg_arede = work / "gnupg-arede"  # chaveiro só da 2ª pessoa: prova que ela decifra sem a 1ª
         self.compose_env = self.root / "config" / "compose.env"
         self.app_env = self.root / "config" / "app.env"
         self.env = {
@@ -121,6 +122,7 @@ class Stack:
         self.basic_pass = ""
         self.admin_pass = ""
         self.fingerprint = ""
+        self.fingerprint_arede = ""
 
     @property
     def dc(self) -> list[str]:
@@ -202,6 +204,23 @@ def api(ctx: ssl.SSLContext, method: str, path: str, *, token: str = "", form: d
     return response.status, (json.loads(data) if data.startswith(b"{") or data.startswith(b"[") else data)
 
 
+def api_headers(ctx: ssl.SSLContext, path: str) -> dict[str, str]:
+    conn = TLSConnection("api.localhost", PORTS["https"], ctx)
+    conn.request("GET", path)
+    response = conn.getresponse()
+    response.read()
+    conn.close()
+    return {k.lower(): v for k, v in response.getheaders()}
+
+
+def gen_key(home: Path, uid: str) -> str:
+    """Chave efêmera desta execução (sem senha), apagada no fim com o diretório de trabalho."""
+    env = {**os.environ, "GNUPGHOME": str(home)}
+    sh("gpg", "--batch", "--passphrase", "", "--quick-gen-key", uid, "default", "default", "never", env=env)
+    listing = sh("gpg", "--batch", "--with-colons", "--list-keys", env=env)
+    return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr"))
+
+
 def basic(user: str, password: str) -> dict[str, str]:
     return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
 
@@ -274,13 +293,14 @@ def run_checks(s: Stack) -> None:
     s.homolog("init")
     check(oct(s.compose_env.stat().st_mode & 0o777) == "0o600", "compose.env sem modo 0600")
     ok("homolog.sh init: estrutura e config com segredos novos, modo 0600")
-    sh("gpg", "--batch", "--passphrase", "", "--quick-gen-key", "Pulso Check <check@example.invalid>",
-       "default", "default", "never", env=s.env)  # fmt: skip
-    listing = sh("gpg", "--batch", "--with-colons", "--list-keys", env=s.env)
-    s.fingerprint = next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr"))
+    s.gnupg_arede.mkdir(mode=0o700)
+    s.fingerprint = gen_key(s.gnupg, "Pulso Check V <check-v@example.invalid>")
+    s.fingerprint_arede = gen_key(s.gnupg_arede, "Pulso Check A <check-a@example.invalid>")
+    public = sh("gpg", "--homedir", str(s.gnupg_arede), "--batch", "--armor", "--export", s.fingerprint_arede)
+    sh("gpg", "--batch", "--import", env=s.env, stdin=public)
     s.set_env(s.compose_env, {
         "PULSO_PROJECT": PROJECT, "PULSO_IMAGE_TAG": TAG, "PULSO_OFFSITE_DIR": str(s.offsite),
-        "PULSO_VAULT_RECIPIENTS": s.fingerprint, "PULSO_HTTP_PORT": str(PORTS["http"]),
+        "PULSO_VAULT_RECIPIENTS": f"{s.fingerprint},{s.fingerprint_arede}", "PULSO_HTTP_PORT": str(PORTS["http"]),
         "PULSO_HTTPS_PORT": str(PORTS["https"]), "PULSO_INGRESS_PORT": str(PORTS["ingress"]),
         "PULSO_API_ORIGIN": f"https://api.localhost:{PORTS['https']}",
         "PULSO_EDGE_SUBNET": f"172.31.{NET}.0/24", "PULSO_BACKEND_SUBNET": f"172.31.{NET + 1}.0/24",
@@ -297,7 +317,8 @@ def run_checks(s: Stack) -> None:
     s.basic_pass = s.env_value(s.app_env, "WEBHOOK_BASIC_PASS")
     s.admin_pass = s.env_value(s.app_env, "ADMIN_PASSWORD")
     check(len(s.basic_pass) == 64, "WEBHOOK_BASIC_PASS gerado com 64 caracteres")
-    ok("canal fictício (cliente direto), processador ligado, chave GPG efêmera, destino 'fora da máquina' temporário")
+    ok("canal fictício (cliente direto), processador ligado, 2 chaves GPG efêmeras (a 2ª em chaveiro próprio), "
+       "destino 'fora da máquina' temporário")
     rc, out = run_rc(str(HOMOLOG), "preflight", env={**s.env, "PULSO_HOMOLOG_SKIP_PREFLIGHT": ""})
     print("  -- pré-verificação (informativa nesta máquina):")
     print("\n".join(f"     {line.strip()}" for line in out.splitlines() if "FALHA" in line or "AVISO" in line))
@@ -317,6 +338,22 @@ def run_checks(s: Stack) -> None:
     device = sh("docker", "volume", "inspect", f"{PROJECT}_pgdata", "--format", "{{.Options.device}}").strip()
     check(device == str(s.root / "pgdata"), f"pgdata fora do diretório escolhido: {device}")
     ok(f"dados do Postgres no diretório da homologação ({device}), não no data-root do Docker")
+    pg_uid = s.compose("exec", "-T", "postgres", "id", "-u", "postgres").strip()
+    pgdata = (s.root / "pgdata").stat()
+    check(str(pgdata.st_uid) == pg_uid and oct(pgdata.st_mode & 0o777) == "0o700",
+          f"pgdata com dono {pgdata.st_uid} e modo {oct(pgdata.st_mode & 0o777)} (esperado {pg_uid} e 0700)")  # fmt: skip
+    for name in ("", "config", "vault", "backups", "logs", "tmp"):
+        mode = oct((s.root / name).stat().st_mode & 0o777)
+        check(mode == "0o700", f"{s.root / name} com modo {mode} (esperado 0700)")
+    ok(f"permissões: pgdata do usuário postgres (uid {pg_uid}) em 0700; raiz, config, cofre, backups, logs e tmp em 0700")
+    for svc in ("postgres", "api", "worker", "web"):
+        cid = s.compose("ps", "-q", svc).strip()
+        check(sh("docker", "inspect", "-f", "{{.HostConfig.ReadonlyRootfs}}", cid).strip() == "true", f"{svc} gravável")
+        check(s.compose("exec", "-T", svc, "sh", "-c", "ulimit -c").strip() == "0", f"{svc} com core dump")
+    rc, _ = run_rc(*s.dc, "exec", "-T", "postgres", "sh", "-c", "echo x > /var/lib/postgresql/teste", env=s.env)
+    check(rc != 0, "a camada do contêiner do Postgres aceitou escrita fora do volume")
+    check(s.compose("exec", "-T", "postgres", "printenv", "PSQL_HISTORY").strip() == "/dev/null", "histórico do psql")
+    ok("postgres, api, worker e web: raiz só leitura (nada na camada do data-root), core dump 0, psql sem histórico")
     for host_port in s.compose("port", "web", "8090").split() + s.compose("port", "web", "443").split():
         check(host_port.startswith("127.0.0.1:"), f"porta publicada fora do loopback: {host_port}")
     ok("entrada do ngrok e HTTPS publicados só em 127.0.0.1")
@@ -326,6 +363,8 @@ def run_checks(s: Stack) -> None:
     status, health = api(ctx, "GET", "/health")
     check(status == 200 and health["provider"] == "d360" and health["env"] == "production", f"/health {health}")
     ok("/health pelo HTTPS local: production, d360, banco ok")
+    check(api_headers(ctx, "/health").get("cache-control") == "no-store", "API sem Cache-Control: no-store")
+    ok("respostas da API com Cache-Control: no-store (nada no cache em disco do navegador)")
 
     step("3. Exposição pela entrada do ngrok (só o webhook passa)")
     for method, path in (("GET", "/health"), ("POST", "/auth/token"), ("GET", "/system/status"),
@@ -467,12 +506,61 @@ def run_checks(s: Stack) -> None:
     check("em quarentena" in status_text and "heartbeat" in status_text, "homolog.sh status incompleto")
     ok("homolog.sh status: contêineres, entrada, heartbeat, último webhook, fila e disco")
 
+    step("9b. Volume cifrado ausente: o Postgres nunca inicia fora dele")
+    s.homolog("down")
+    away = s.root / "pgdata.desmontado"
+    (s.root / "pgdata").rename(away)  # o que o Docker vê depois de um reboot, com o LUKS ainda trancado
+    try:
+        rc, out = run_rc(*s.dc, "up", "-d", "--no-build", "postgres", env=s.env)
+        check(rc != 0, "o Postgres subiu sem o diretório de dados do volume cifrado")
+        check(not (s.root / "pgdata").exists(), "o Docker recriou o pgdata fora do volume")
+        cid = s.compose("ps", "-a", "-q", "postgres").strip()
+        if cid:  # o mesmo caminho do daemon no boot (restart: unless-stopped): `docker start` direto
+            rc2, _ = run_rc("docker", "start", cid)
+            check(rc2 != 0 and not (s.root / "pgdata").exists(), "docker start subiu o Postgres sem o volume")
+        ok("pgdata ausente: compose up e docker start recusados pelo Docker, nada recriado (com o volume trancado, "
+           "o ponto de montagem imutável não deixa criar nada)")
+        # Preflight completo (sem o atalho): o gate de criptografia recusa o disco sem cifra.
+        no_crypt = {**s.env, "PULSO_HOMOLOG_ALLOW_UNENCRYPTED": "", "PULSO_HOMOLOG_SKIP_PREFLIGHT": ""}
+        rc, out = run_rc(str(HOMOLOG), "up", env=no_crypt)
+        check(rc != 0 and "não está num volume cifrado" in out, f"up sem volume cifrado deveria recusar: {out[-300:]}")
+        # O atalho do preflight só existe junto das duas variáveis da validação sintética.
+        rc, out = run_rc(str(HOMOLOG), "up", env={**s.env, "PULSO_HOMOLOG_ALLOW_UNENCRYPTED": ""})
+        check(rc != 0 and "só vale na validação sintética" in out, f"atalho fora da validação sintética: {out[-300:]}")
+        rc, out = run_rc(str(HOMOLOG), "encryption-check", str(s.root), env=s.env)
+        check(rc != 0 and out.startswith("NÃO"), f"encryption-check: {out}")
+        ok("homolog.sh up fora de um volume dm-crypt LUKS2 → recusado (e o atalho do preflight também); "
+           "encryption-check diz NÃO para disco sem cifra")
+    finally:
+        away.rename(s.root / "pgdata")
+    s.homolog("up")
+    ok("volume de volta → homolog.sh up sobe tudo com os mesmos dados")
+
     step("10. Backup cifrado, cópia fora da máquina e restauração")
     out = s.homolog("backup")
     dump = next(iter(sorted((s.root / "backups").glob("pulso-*.dump.gpg"))))
     check((s.offsite / "backups" / dump.name).exists(), "backup não foi copiado para fora")
     check(b"webhook_events" not in dump.read_bytes(), "backup não está cifrado")
     ok(f"backup cifrado (GPG) e conferido fora da máquina: {out.strip().splitlines()[-1].split('(')[1].split(')')[0]}")
+    check("para 2 chaves" in out, f"backup sem as 2 chaves: {out[-200:]}")
+    bundle = dump.with_name(dump.name.replace(".dump.gpg", ".config.tar.gpg"))
+    for f in (bundle, Path(f"{bundle}.sha256")):
+        check((s.offsite / "backups" / f.name).exists(), f"{f.name} não foi copiado para fora")
+    check(b"JWT_SECRET" not in bundle.read_bytes() and s.basic_pass.encode() not in bundle.read_bytes(),
+          "pacote de configuração não está cifrado")  # fmt: skip
+    arede = {**s.env, "GNUPGHOME": str(s.gnupg_arede)}
+    head = subprocess.run(["gpg", "--batch", "--quiet", "--decrypt", str(s.offsite / "backups" / dump.name)],
+                          env=arede, capture_output=True).stdout[:5]  # fmt: skip
+    check(head == b"PGDMP", "a 2ª chave (Arede), sozinha, não decifra o dump")
+    members = sh("sh", "-c", f"gpg --batch --quiet --decrypt '{s.offsite / 'backups' / bundle.name}' | tar --list",
+                 env=arede).split()  # fmt: skip
+    check(sorted(members) == ["RECOVERY.txt", "config/app.env", "config/compose.env"], f"pacote: {members}")
+    check(not list((s.root / "tmp").glob("config-bundle.*")), "sobrou temporário do pacote em tmp")
+    ok("pacote de configuração cifrado (só compose.env, app.env e RECOVERY.txt); a 2ª chave, sozinha, decifra "
+       "o dump e o pacote")
+    rc, out = run_rc(str(HOMOLOG), "backup", env=s.env | {"PULSO_HOMOLOG_ENV": str(one_recipient_env(s))})
+    check(rc != 0 and "pelo menos 2 fingerprints" in out, f"backup com 1 chave deveria recusar: {out[-200:]}")
+    ok("PULSO_VAULT_RECIPIENTS com 1 fingerprint → backup recusado antes do pg_dump")
     out = s.homolog("restore-check", str(s.offsite / "backups" / dump.name))
     check("Restauração OK" in out, out)
     ok("restore-check da cópia fora da máquina: " + next(l for l in out.splitlines() if l.startswith("Restaurado")).split("→")[0].strip())
@@ -482,6 +570,7 @@ def run_checks(s: Stack) -> None:
     rc, out = run_rc(str(HOMOLOG), "migrate", env={**s.env, "PULSO_HOMOLOG_BACKUP_MAX_AGE_MIN": "-1"})
     check(rc != 0 and "sem backup" in out, f"migrate sem backup recente deveria recusar: {out[-300:]}")
     ok(f"migrate com {events} eventos e sem backup recente → recusado")
+    check_restore(s, dump)
 
     step("11. Cofre do JSON original do Hub")
     hub = s.root / "vault" / "incoming" / "historico_sintetico.json"
@@ -548,6 +637,110 @@ def run_checks(s: Stack) -> None:
     print(f"     {len(latencies)} eventos: mediana {statistics.median(latencies):.1f} ms · p95 {p95:.1f} ms · máx {max(latencies):.1f} ms")
     check(p95 < 100, f"p95 {p95:.0f} ms acima da meta de 100 ms")
     ok("p95 abaixo da meta de 100 ms (Caddy + API + commit; o ngrok soma a latência da internet)")
+
+
+def one_recipient_env(s: Stack) -> Path:
+    """Cópia do compose.env com UM destinatário só (no tmp do volume da execução)."""
+    path = s.root / "tmp" / "compose.um-destinatario.env"
+    path.write_text(s.compose_env.read_text())
+    path.chmod(0o600)
+    s.set_env(path, {"PULSO_VAULT_RECIPIENTS": s.fingerprint})
+    return path
+
+
+def counts(s: Stack, db: str = "pulso") -> str:
+    return s.compose("exec", "-T", "postgres", "psql", "-U", "pulso_admin", "-d", db, "-Atc",
+                     "SELECT (SELECT count(*) FROM webhook_events) || '/' || (SELECT count(*) FROM webhook_raw_bodies)"
+                     " || '/' || (SELECT count(*) FROM messages)").strip()  # fmt: skip
+
+
+def databases(s: Stack) -> list[str]:
+    out = s.compose("exec", "-T", "postgres", "psql", "-U", "pulso_admin", "-d", "postgres", "-Atc",
+                    "SELECT datname FROM pg_database WHERE datname LIKE 'pulso%' ORDER BY 1")  # fmt: skip
+    return out.split()
+
+
+def check_restore(s: Stack, dump: Path) -> None:
+    step("10b. Restauração real (homolog.sh restore) e pacote de configuração")
+    offsite_dump = s.offsite / "backups" / dump.name
+    at_backup = counts(s)
+    out = s.homolog("restore", str(offsite_dump), "--dry-run")
+    check("NÃO foi alterado" in out and "decifrável nesta máquina" in out and counts(s) == at_backup, out[-400:])
+    check(databases(s) == ["pulso"], f"o ensaio criou bancos: {databases(s)}")
+    ok("restore --dry-run: integridade, 2 chaves, chave privada, destino e restauração em RAM; nada alterado")
+
+    work = s.root / "tmp" / "restore-check"
+    work.mkdir()
+    bad_copy = work / dump.name
+    data = bytearray(offsite_dump.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    bad_copy.write_bytes(bytes(data))
+    shutil.copy(f"{offsite_dump}.sha256", f"{bad_copy}.sha256")
+    rc, out = run_rc(str(HOMOLOG), "restore", str(bad_copy), env=s.env, stdin=f"RESTAURAR {dump.name}\n")
+    check(rc != 0 and "SHA-256 não confere" in out, f"dump adulterado: {out[-300:]}")
+    one = work / "pulso-um-destinatario.dump.gpg"
+    sh("gpg", "--batch", "--yes", "--trust-model", "always", "--recipient", s.fingerprint_arede, "--output", str(one),
+       "--encrypt", str(s.root / "config" / "compose.env"), env=s.env)  # fmt: skip
+    sh("sh", "-c", f"cd '{work}' && sha256sum '{one.name}' > '{one.name}.sha256'")
+    rc, out = run_rc(str(HOMOLOG), "restore", str(one), env=s.env, stdin=f"RESTAURAR {one.name}\n")
+    check(rc != 0 and "não abre com a chave de" in out, f"cifrado para uma chave só: {out[-300:]}")
+    rc, out = run_rc(str(HOMOLOG), "restore", str(offsite_dump), env=s.env, stdin="sim\n")
+    check(rc != 0 and "confirmação não digitada" in out, f"confirmação errada: {out[-300:]}")
+    check(databases(s) == ["pulso"] and counts(s) == at_backup, "recusa alterou o banco")
+    check(s.compose("ps", "--status", "running", "--services").split().count("api") == 1, "recusa parou a API")
+    ok("adulterado (SHA) → recusado; sem a chave de cada pessoa → recusado; confirmação errada → recusado; "
+       "banco e API intactos")
+
+    auth = basic("pulso", s.basic_pass)
+    code, _, _ = ingress(encode(inbound("wamid.HCHECK.DEPOIS.DO.BACKUP")), auth)
+    check(code == 200, f"evento depois do backup: {code}")
+    after_backup = counts(s)
+    check(after_backup != at_backup, "o evento novo não mudou as contagens")
+    out = s.homolog("restore", str(offsite_dump), stdin=f"RESTAURAR {dump.name}\n")
+    check("Restauração concluída" in out, out[-500:])
+    restored = counts(s)
+    check(restored.split("/")[:2] == at_backup.split("/")[:2], f"restaurado {restored}, backup {at_backup}")
+    previous = [name for name in databases(s) if name.startswith("pulso_prev_")]
+    check(len(previous) == 1 and "pulso_restore_" not in " ".join(databases(s)), f"bancos: {databases(s)}")
+    check(s.sql("SELECT count(*) FROM webhook_events WHERE payload::text LIKE '%HCHECK.DEPOIS.DO.BACKUP%'") == "0",
+          "evento posterior ao backup continua no banco restaurado")  # fmt: skip
+    pre = sorted((s.root / "backups").glob("pulso-*.dump.gpg"))
+    check(len(pre) >= 2, "o restore não fez o backup do estado anterior")
+    ok(f"restore: backup prévio, api e worker parados, banco novo validado e trocado; eventos/bytes {restored} "
+       f"= backup; o anterior ({after_backup}) preservado como {previous[0]}")
+    check("(head)" in s.compose("run", "--rm", "migrate", "current"), "fora do head depois do restore")
+    code, _, _ = ingress(b"{}")
+    check(code == 401, f"entrada depois do restore: {code}")
+    code, _, _ = ingress(encode(inbound("wamid.HCHECK.DEPOIS.DO.RESTORE")), auth)
+    check(code == 200, f"webhook depois do restore: {code}")
+    wait_until(lambda: s.sql("SELECT count(*) FROM webhook_events WHERE processed_at IS NOT NULL"
+                             " AND payload::text LIKE '%HCHECK.DEPOIS.DO.RESTORE%'") == "1",
+               "worker processar o evento recebido depois do restore")  # fmt: skip
+    ok("depois do restore: head, entrada 401 sem credencial, webhook aceito e processado pelo worker")
+    rc, out = run_rc(str(HOMOLOG), "restore-drop-previous", "pulso", env=s.env, stdin="APAGAR pulso\n")
+    check(rc != 0 and "só apaga bancos" in out and "pulso" in databases(s), "drop-previous aceitou o banco em uso")
+    s.homolog("restore-drop-previous", previous[0], stdin=f"APAGAR {previous[0]}\n")
+    check(databases(s) == ["pulso"], f"bancos: {databases(s)}")
+    ok("restore-drop-previous: recusa o banco em uso; apaga o anterior com confirmação")
+
+    bundle = offsite_dump.with_name(dump.name.replace(".dump.gpg", ".config.tar.gpg"))
+    dest = s.root / "tmp" / "config-recuperada"
+    out = s.homolog("config-restore", str(bundle), str(dest))
+    for name in ("compose.env", "app.env"):
+        restored_file = dest / "config" / name
+        check(hashlib.sha256(restored_file.read_bytes()).hexdigest() == hashlib.sha256(
+            (s.root / "config" / name).read_bytes()).hexdigest(), f"{name} recuperado difere")  # fmt: skip
+        check(oct(restored_file.stat().st_mode & 0o777) == "0o600", f"{name} sem modo 0600")
+    check(f"dump={dump.name}" in out, out)
+    rc, out = run_rc(str(HOMOLOG), "config-restore", str(bundle), str(dest), env=s.env)
+    check(rc != 0 and "já existe" in out, "config-restore sobrescreveu um diretório existente")
+    outside = s.work / "fora-do-volume"
+    rc, out = run_rc(str(HOMOLOG), "config-restore", str(bundle), str(outside), env=s.env)
+    check(rc != 0 and "não está no volume cifrado" in out and not outside.exists(), f"destino fora: {out[-200:]}")
+    rc, out = run_rc(str(HOMOLOG), "vault-restore", "0" * 64, str(outside), env=s.env)
+    check(rc != 0 and "não está no volume cifrado" in out, f"vault-restore fora: {out[-200:]}")
+    ok("config-restore: arquivos idênticos em 0600 num diretório novo; recusa diretório existente e destino fora do "
+       "volume (o vault-restore também)")
 
 
 if __name__ == "__main__":

@@ -48,6 +48,9 @@
 	# Documentação e schema da API não ficam públicos (a API já desliga /docs com APP_ENV=production).
 	@interno path /docs /docs/* /redoc /redoc/* /openapi.json
 	respond @interno 404
+	# Respostas da API têm dado pessoal (contatos, conversas): o navegador nunca as guarda no cache em disco, que
+	# fica fora de qualquer volume cifrado.
+	header Cache-Control "no-store"
 	reverse_proxy api:8000
 }
 

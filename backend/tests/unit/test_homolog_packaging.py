@@ -19,6 +19,8 @@ SYNTHETIC = HOMOLOG / "synthetic.override.yml"
 COMPOSE_ENV = HOMOLOG / "compose.env.example"
 APP_ENV = HOMOLOG / "app.env.example"
 SCRIPT = HOMOLOG / "homolog.sh"
+REHEARSAL = HOMOLOG / "luks_rehearsal.sh"
+LUKS_CREATE = HOMOLOG / "luks_create.sh"
 COMPOSE_READ_EXAMPLES = (
     ROOT / "backend" / ".env.production.example",
     ROOT / "infra" / "prod" / "compose.env.example",
@@ -127,9 +129,10 @@ def test_operation_script_guards() -> None:
     assert "encryption_gate" in skip
     # Sem criptografia, só com mock ou na validação sintética.
     gate = text.split("encryption_gate() {", 1)[1].split("\n}\n", 1)[0]
-    assert (
-        'PULSO_HOMOLOG_ALLOW_UNENCRYPTED:-}" == "1" && ("$provider" == "mock" || "$synthetic" == "1")' in gate
-    )
+    allowed = text.split("unencrypted_allowed() {", 1)[1].split("\n}\n", 1)[0]
+    assert "elif unencrypted_allowed; then" in gate
+    rule = 'PULSO_HOMOLOG_ALLOW_UNENCRYPTED:-}" == "1" && ("$provider" == "mock" || "$synthetic" == "1")'
+    assert rule in allowed
     assert "up -d --no-build --wait" in text and " down --timeout 60" in text
     assert " down -v" not in text and "--volumes" not in text
     # A T11 só abre no contêiner descartável do envio único, nunca no up.
@@ -140,3 +143,107 @@ def test_operation_script_guards() -> None:
     # Backup só sai cifrado e conferido.
     assert "pg_dump -U pulso_admin" in text and "| encrypt_to" in text and "sha256sum -c" in text
     assert "source " not in text  # config nunca é executada
+
+
+def _function(text: str, name: str) -> str:
+    return text.split(f"{name}() {{", 1)[1].split("\n}\n", 1)[0]
+
+
+def test_encryption_is_proven_by_the_mount_not_by_the_directory() -> None:
+    text = SCRIPT.read_text()
+    mount = _function(text, "encrypted_mount")
+    assert "findmnt -no SOURCE --target" in mount and "/dm/uuid" in mount and "CRYPT-LUKS2-*" in mount
+    gate = _function(text, "encryption_gate")
+    assert "critical_paths" in gate  # config, banco, cofre, backups, logs e tmp na MESMA montagem cifrada
+    paths = _function(text, "critical_paths")
+    for item in ("PULSO_HOMOLOG_PGDATA_DIR", "$ROOT/config", "$ROOT/vault", "$ROOT/backups", "$ROOT/tmp"):
+        assert item in paths, item
+    # Dado decifrado (cofre, configuração) só vai para o volume cifrado.
+    assert "require_encrypted_dest" in _function(text, "cmd_vault_restore")
+    assert "require_encrypted_dest" in _function(text, "cmd_config_restore")
+
+
+def test_backup_carries_the_config_for_two_people() -> None:
+    text = SCRIPT.read_text()
+    # Lista fechada: nada de cache, sessão ou temporário.
+    assert "CONFIG_FILES=(config/compose.env config/app.env)\n" in text
+    recipients = _function(text, "recipient_list")
+    assert "^[0-9A-F]{40}$" in recipients and "n >= 2" in recipients
+    backup = _function(text, "cmd_backup")
+    assert "write_config_bundle" in backup and "verify_recipients" in backup and "sha256sum -c" in backup
+    assert "--list-only" in _function(text, "verify_recipients")  # confere sem chave privada
+
+
+def test_restore_never_overwrites_and_always_asks() -> None:
+    text = SCRIPT.read_text()
+    restore = _function(text, "cmd_restore")
+    order = [
+        "restore_target_gate",
+        "verify_backup_file",
+        'confirm "RESTAURAR $base"',
+        "cmd_backup",
+        "stop --timeout 60 api worker",
+        "CREATE DATABASE",
+        "pg_restore",
+        "migrate heads",
+        "RENAME TO",
+        "up -d --no-build --wait",
+    ]
+    start = restore.index("RESTORE_TS")
+    positions = [restore.index(step, start if i > 2 else 0) for i, step in enumerate(order)]
+    assert positions == sorted(positions), order
+    # O banco em uso nunca é apagado: só o temporário (antes da troca) e o anterior, com padrão e confirmação.
+    assert text.count("DROP DATABASE") == 2
+    assert 'DROP DATABASE IF EXISTS \\"$RESTORE_NEW\\"' in _function(text, "restore_abort")
+    drop = _function(text, "cmd_restore_drop_previous")
+    assert "_prev_[0-9]{14}$" in drop and 'confirm "APAGAR $name"' in drop
+    # A confirmação vem do stdin do operador (fd 3); o Docker nunca a consome.
+    assert "exec 3<&0 </dev/null" in restore and "exec 3<&0 </dev/null" in drop
+    assert "read -r -u 3" in _function(text, "confirm")
+    target = _function(text, "restore_target_gate")
+    assert "encryption_gate" in target and '"pulso-homolog"' in target and "Options.device" in target
+    assert "--network none --read-only" in _function(text, "verify_backup_file")
+
+
+def test_luks_rehearsal_only_prints_without_run_and_stays_in_ram() -> None:
+    text = REHEARSAL.read_text()
+    _head, body = text.split('if [[ "${1:-}" != "--run" ]]; then', 1)
+    assert "exit 0" in body.split("fi", 1)[0]  # sem --run: só imprime o roteiro
+    assert "EUID == 0" in body
+    commands = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert "mktemp -d /dev/shm/pulso-luks-ensaio.XXXXXX" in body
+    for forbidden in ("/mnt/", "/var/lib/", "swapoff", "docker ", "apt ", "/dev/nvme", "/dev/sd"):
+        offending = [
+            line for line in commands if forbidden in line and "say " not in line and "die " not in line
+        ]
+        assert offending == [], forbidden
+    assert "--header-backup-file /dev/stdout" in body  # o comportamento é ensaiado, não presumido
+
+
+def test_luks_create_only_creates_from_scratch_and_never_deletes() -> None:
+    text = LUKS_CREATE.read_text()
+    _head, body = text.split('if [[ "${1:-}" != "--run" ]]; then', 1)
+    assert "exit 0" in body.split("fi", 1)[0]  # sem --run: só imprime o roteiro
+    lines = [line.strip() for line in body.splitlines()]
+    commands = [line for line in lines if line and not line.startswith("#")]
+    executed = [line for line in commands if not line.startswith(("say ", "printf ", "[["))]
+    # Nunca apaga nem sobrescreve sozinho: os comandos de desfazer só aparecem como texto (say).
+    forbidden_words = ("rm ", "erase", "luksErase", "--batch-mode", "-q -F", "swapoff", "wipefs")
+    for forbidden in forbidden_words:
+        assert [line for line in executed if forbidden in line] == [], forbidden
+    # Só cria do zero: os quatro caminhos precisam não existir antes de qualquer criação.
+    first_creation = body.index('install -d -m 0700 -o root -g root "$DIR"')
+    assert body.index('[[ ! -e "$path" && ! -L "$path" ]]') < first_creation
+    # Formatação sempre depois das guardas.
+    assert body.index("guard_img\ncryptsetup luksFormat") > 0
+    assert body.index("guard_mapper\n") < body.index('mkfs.ext4 -q -m 0 -L pulso-homolog-fs "$MAPPER"')
+    assert body.index('chattr +i "$MNT"') < body.index('mount -o nodev,nosuid,noexec "$MAPPER" "$MNT"')
+    assert "cryptsetup open --test-passphrase" in body  # a frase guardada prova que abre
+    # Dono: nunca $USER (no processo root é o root). SUDO_USER conferido contra SUDO_UID, uid >= 1000 e
+    # dono do repositório.
+    assert [line for line in commands if "$USER" in line] == []
+    assert '"${SUDO_UID:-}" == "$OWNER_UID"' in body and '"$(stat -c %u "$REPO")"' in body
+    assert 'chown "$OWNER_UID:$OWNER_GID" "$MNT"' in body
+    # Qualquer falha mostra o estado e como desfazer.
+    assert "trap on_exit EXIT" in body.split('say "-- 0.', 1)[0]
+    assert "luksHeaderBackup" not in body and "homolog.sh init" not in executed  # A7 e A8 ficam à parte

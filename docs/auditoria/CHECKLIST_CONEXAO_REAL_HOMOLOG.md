@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Data | 08/11/2026 (revisão 4: commit de referência local feito; P0 tecnicamente concluído) |
+| Data | 08/11/2026 (revisão 5: commit de referência `43bd918` registrado; P0 tecnicamente concluído; G8 segue NO-GO; diagnóstico do armazenamento cifrado e dos backups em revisão) |
 | Estado | **Preparado. NÃO executar sem a autorização expressa do Victor para o onboarding.** Nada do T0 foi feito |
 | Número | Cluster, final **6706**. Nunca escreva o número inteiro em log, print, chamado ou neste documento |
 | Ambiente | `docs/HOMOLOGACAO_LOCAL.md` (pilha local, ngrok, cofre, backup, envio único, cadastro do webhook §5.1) |
@@ -41,7 +41,7 @@
 | A4 | Cofre, backup e `restore-check` (Postgres descartável, sem rede, em tmpfs) | **Feito** com dados sintéticos |
 | A5 | Runbook do cadastro manual pelo Hub, com o cabeçalho Basic gerado sem aparecer na tela (`HOMOLOGACAO_LOCAL.md` §5.1) | **Feito** (só documentação; passos a reconferir na doc oficial na véspera) |
 | A6 | P0: substituir o número real nas fixtures e docs, regenerar PDFs, criar o teste de guarda | **Feito** (07/11, autorizado pelo Victor). Bloco sintético `98765-410x`; PRD com "número oficial da Cluster"; guarda `test_fixture_phones.py` reprova o `HEAD` antigo (17 arquivos) e aprova a árvore atual. `P0_TELEFONE_FIXTURE.md` §5 |
-| A7 | Revalidar tudo (`make test`, `make lint`, `make homolog-check`) depois da A6 e no commit homologado | **Feito no conteúdo exato do commit de referência** (08/11, export do índice com blobs idênticos, Python 3.12.16 do `uv`): `make lint` limpo; `make test` 2007 passaram (0 pulados; uma rodada anterior teve 1 falha intermitente em `test_e2e_stack.py::test_vite_gets_only_the_api_url`, corrida do teste com o Vite falso em segundo plano, que passou isolado 5/5 e na rodada completa seguinte); `make homolog-check` 38/38, p95 8,9 ms, sem chamada externa, Docker igual antes e depois; frontend 873 testes, typecheck e lint ok; `git diff --cached --check` ok. O hash do commit é o que introduziu esta revisão: `git log -1 --format=%H -- docs/auditoria/CHECKLIST_CONEXAO_REAL_HOMOLOG.md`. Repetir na pilha do commit homologado (B2, G9) |
+| A7 | Revalidar tudo (`make test`, `make lint`, `make homolog-check`) depois da A6 e no commit homologado | **Feito no conteúdo exato do commit de referência** (08/11, export do índice com blobs idênticos, Python 3.12.16 do `uv`): `make lint` limpo; `make test` 2007 passaram (0 pulados; uma rodada anterior teve 1 falha intermitente em `test_e2e_stack.py::test_vite_gets_only_the_api_url`, corrida do teste com o Vite falso em segundo plano, que passou isolado 5/5 e na rodada completa seguinte; corrigida depois do commit, só no teste: ele espera a linha do processo em segundo plano, e o `e2e_stack.sh` não mudou); `make homolog-check` 38/38, p95 8,9 ms, sem chamada externa, Docker igual antes e depois; frontend 873 testes, typecheck e lint ok; `git diff --cached --check` ok. Commit de referência local: `43bd91874fdb0757a7ee4888bc021af3a9941220` (pai `4d5f874`, 285 arquivos, sem push). Repetir na pilha do commit homologado (B2, G9) |
 | A8 | Auditoria local, só leitura (resultado abaixo) | **Feito** |
 
 **Auditoria local (07/11/2026, só comandos de leitura):**
@@ -58,7 +58,7 @@
 | Energia | Na tomada; suspensão na tomada desligada; `HandleLidSwitch` no padrão (fechar a tampa suspende) | Não, se a tampa ficar aberta |
 | Logs | Driver `json-file` em `/var/lib/docker` (fora do volume cifrado), rotação de 20 MB no compose; app sem telefone/texto; Postgres sem parâmetros | Não (risco aceito e documentado) |
 | Monitoramento | `homolog.sh watch` (notificação na área de trabalho + `watch.log`). Não há alerta fora da máquina | Não para a homologação; registrar o risco |
-| Reboot controlado | Sem destravamento automático do LUKS (de propósito); RTO manual (`HOMOLOGACAO_LOCAL.md` §2 e §8) | Não; ensaiar uma vez antes do T0 (B9) |
+| Reboot controlado | Sem destravamento automático do LUKS (de propósito); RTO manual (`HOMOLOGACAO_LOCAL.md` §2.5 e §8). Antes do desbloqueio o Postgres não sobe (testado com o volume ausente) | Não; ensaiar uma vez antes do T0 (B9, A13) |
 | Outros projetos | Rodando: `disparador-db` e `deal-catcher-postgres`. A homologação não usa nem altera nenhum dos dois | Não |
 
 ## B. Ações manuais do Victor
@@ -68,12 +68,12 @@ Cada linha marcada com ⚠ mexe no sistema operacional ou no Docker global: **s�
 | # | Ação | Risco | Evidência |
 |---|---|---|---|
 | B1 | Decidir o P0: autorizar a substituição (A6) e escolher a opção de histórico (`P0_TELEFONE_FIXTURE.md` §4) e o destino do PRD | Reescrever o histórico muda todos os hashes e exige force-push | Decisão escrita |
-| B2 | Commitar o estado atual e a A6 (o `build` recusa árvore suja) | — | Hash do commit homologado |
-| B3 | ⚠ Liberar espaço: `docker builder prune` (só cache de build; não apaga imagens, contêineres nem volumes de outros projetos) | Builds de outros projetos ficam mais lentos uma vez | `df -h /` ≥ 40 GB livres |
-| B4 | ⚠ Criar e montar o volume LUKS (`HOMOLOGACAO_LOCAL.md` §2) | Esquecer a frase = perder o banco local (por isso o cofre e a cópia fora) | `homolog.sh preflight`: "volume cifrado (dm-crypt)" |
+| B2 | Commitar o estado atual e a A6 (o `build` recusa árvore suja) | — | **Feito:** commit de referência `43bd91874fdb0757a7ee4888bc021af3a9941220` (08/11). O commit homologado será o que trouxer a validação do armazenamento cifrado; o `build` recusa árvore suja |
+| B3 | ✅ Liberar espaço seletivamente: `docker builder prune --filter until=2160h` (só cache sem uso há ≥ 90 dias: 2160 h; em 08/11 são 47,4 GB, todos de 6 a 8 meses) + `pip cache purge` (11,7 GB). Plano e previsão: `B3_ARMAZENAMENTO_CIFRADO.md` §3 (A1–A3) | Builds antigos de outros projetos recompilam do zero uma vez; nada de imagens, contêineres, volumes, Hugging Face ou Steam | `infra/homolog/space_report.sh` ≥ 60 GiB livres em `/`: ✅ **66,8 GiB em 08/11** depois da A1 e da A2 (eram 18,3); contêineres, imagens e volumes intactos (B3 §3) |
+| B4 | ⚠ Instalar o `cryptsetup`, rodar o ensaio descartável `sudo infra/homolog/luks_rehearsal.sh --run`, e criar e montar o volume LUKS2 de 32 GiB (`HOMOLOGACAO_LOCAL.md` §2.2; A4–A6) | Esquecer a frase = perder o banco local (por isso o pacote de configuração, os dumps e a cópia fora) | Saída do ensaio: ✅ 30 OK/0 falha (08/11). Volume: ✅ **criado em 10/11** (A6), `encryption-check` OK, `nodev,nosuid,noexec`, volume 31,3 GiB e `/` 35,1 GiB livres (B3 §7.2). `init` corrigido e testado (B3 §7.4). ✅ **A7 em 10/11** (B3 §7.6): estrutura e config 0600 no volume; `preflight` diz "todos os caminhos de dados estão no volume cifrado". Falta: `luksDump` anexado |
 | B5 | ⚠ Congelar o Docker e desligar as atualizações automáticas (§3.1) | Sem patches durante a janela; desfazer depois | `apt-mark showhold` |
-| B6 | ⚠ `sudo swapoff -a` no início da janela | Sem swap, um pico de memória mata processos (31 GB de RAM, uso ~9 GB) | `swapon --show` vazio |
-| B7 | Gerar o par GPG, trocar fingerprints com A por telefone, escolher e montar `PULSO_OFFSITE_DIR`; ensaio `vault-store` → `vault-verify` → `vault-restore` | Destino em nuvem no exterior = transferência internacional (D19 P8) | Saída dos comandos |
+| B6 | ⚠ `sudo swapoff -a` **antes do primeiro dado real** e durante toda a homologação; apport parado na janela (A10, A11) | Sem swap, um pico de memória mata processos (30 GiB de RAM, uso ~9 GB). O `swapoff` não apaga o que já foi para o swap | `swapon --show` vazio; `preflight` sem FALHA de swap. ✅ **Desligado em 10/11** pelo Victor, antes da A7 (B3 §7.6); o `/etc/fstab` o religa no boot. Apport ainda ativo |
+| B7 | Chave GPG do Arede gerada na máquina do Arede; fingerprints completos conferidos por telefone; disco externo próprio com LUKS e outra frase como `PULSO_OFFSITE_DIR` (A9); cópia do cabeçalho LUKS (A8); ensaio `backup` → decifrar com a chave do Arede → `restore --dry-run` → `restore` (mock) → `config-restore` → `vault-store`/`vault-verify`/`vault-restore` | Formatar o disco externo apaga o que houver nele. Destino em nuvem no exterior = transferência internacional (D19 P8) | Saída dos comandos (`B3_ARMAZENAMENTO_CIFRADO.md` §10). Ferramentas prontas em 10/11 (B3 §7.7): `offsite_create.sh` (A9) e `homolog.sh luks-header-backup` (A8); passos do Arede no runbook §3.3 |
 | B8 | Reservar o domínio fixo no painel do ngrok; preencher `PULSO_NGROK_URL` e `WEBHOOK_PUBLIC_URL`. O authtoken fica só no `ngrok.yml` | Abrir o túnel expõe o receptor (só `POST /webhooks/whatsapp` passa) | `POST` sem credencial pela URL pública → 401; `GET /` → 404 |
 | B9 | Subir a pilha no commit homologado (`init` → `build` → `preflight` → `migrate` → `up` → `admin` → `ca`), `backup` + `restore-check`, e **um reboot ensaiado** com volta pelo §8 | O reboot derruba o receptor (sem dado real ainda, sem perda) | Tempo de volta anotado |
 | B10 | `homolog.sh watch` estável por 30 min com o túnel aberto | — | `watch.log` sem alerta |
@@ -110,7 +110,9 @@ Todos os itens precisam estar **GO**. Qualquer NO-GO adia o T0.
 
 **Próximo marco (08/11/2026):** preparar o armazenamento criptografado e os backups da homologação local: volume LUKS em
 `/mnt/pulso-homolog`, espaço livre suficiente, Docker congelado, cofre com as duas chaves e destino fora da máquina
-(B3–B7, G6, G7), sem dados reais e sem chamada externa.
+(B3–B7, G6, G7), sem dados reais e sem chamada externa. **Estado:** código, runbook e ensaios preparados e validados com
+dados sintéticos; A1, A2, A4, A5 (08/11) e A6 (volume real, 10/11) executadas; A7 e A10
+(10/11, `B3_ARMAZENAMENTO_CIFRADO.md` §7.6) executadas; A8, A9 e A11–A14 aguardam autorização (§9). Pilha mock persistente autorizada em 10/11 só com `PULSO_HOMOLOG_MOCK_LOCAL=1` (§7.8): não muda G6 nem G7, que seguem NO-GO.
 
 | # | Critério | Como conferir | Estado em 07/11/2026 |
 |---|---|---|---|
@@ -119,9 +121,9 @@ Todos os itens precisam estar **GO**. Qualquer NO-GO adia o T0.
 | G3 | Direct Client confirmado por escrito | D1 | **NO-GO** (só relato inicial do suporte) |
 | G4 | D10 respondida por escrito; perfil do webhook decidido | D2 | **NO-GO** |
 | G5 | Procedimento do histórico confirmado (Q15–Q19) | D4 | **NO-GO** (perguntas não enviadas) |
-| G6 | Volume LUKS montado; `preflight` sem FALHA (Docker congelado, espaço, energia, swap) | B3–B6 | **NO-GO** (sem LUKS, sem hold, 19 GB livres) |
-| G7 | Cofre ensaiado com a chave de A e o destino fora da máquina | B7, C5 | **NO-GO** |
-| G8 | P0 resolvido: número real fora das fixtures (A6) e guarda ativa; decisão sobre o histórico registrada | B1, A6, A7 | **NO-GO**: P0 tecnicamente concluído (A6 e A7 feitas, commit de referência sem o número real); falta a decisão formal sobre o histórico do git (Cluster e Arede). Orientação provisória do Victor: manter os commits antigos no repositório privado e não fazer novos pushes até a manifestação |
+| G6 | Volume LUKS montado; `preflight` sem FALHA (Docker congelado, espaço, energia, swap) | B3–B6 | **NO-GO**. Feito: espaço (66,8 GiB antes; 35,1 GiB em `/` depois), `cryptsetup-bin`, ensaio 30/0 e volume LUKS2 real de 32 GiB montado `nodev,nosuid,noexec` com `encryption-check` OK (10/11, B3 §7.2). A7 feita e swap desligado (10/11, B3 §7.6). Falta: `luksDump` anexado, `preflight` sem FALHA (em 10/11: sem hold do Docker, `PULSO_IMAGE_TAG` vazio, destinatários e cópia de fora ausentes), swap fora do boot ou conferido a cada boot, reboot ensaiado (`B3_ARMAZENAMENTO_CIFRADO.md` §10, G6) |
+| G7 | Cofre ensaiado com a chave de A e o destino fora da máquina | B7, C5 | **NO-GO**. Backup com pacote de configuração para 2 chaves, restauração real e `config-restore` implementados e validados com chaves e dados sintéticos (`make homolog-check` §10–§10b). Preparados em 10/11 (B3 §7.7), sem execução: `offsite_create.sh` (A9, com guardas), `homolog.sh luks-header-backup` (A8) e a conferência de que o destino de fora é independente; passos do Arede no runbook §3.3. Falta: chave do Arede, disco externo, A9, A8 e os ensaios no volume real (`B3_ARMAZENAMENTO_CIFRADO.md` §10, G7) |
+| G8 | P0 resolvido: número real fora das fixtures (A6) e guarda ativa; decisão sobre o histórico registrada | B1, A6, A7 | **NO-GO**: P0 tecnicamente concluído (A6 e A7 feitas, commit de referência `43bd918` sem o número real); falta a decisão formal sobre o histórico do git (Cluster e Arede). Orientação provisória do Victor: manter os commits antigos no repositório privado e não fazer novos pushes até a manifestação |
 | G9 | Pilha no commit homologado; backup, `restore-check` e reboot ensaiados | B2, B9 | **NO-GO**: commit de referência feito e árvore limpa; faltam a pilha nesse commit, backup, `restore-check` e reboot ensaiados |
 | G10 | Túnel com domínio fixo; 401/404 pela URL pública; `watch` estável por 30 min | B8, B10 | **NO-GO** |
 | G11 | Cadastro do webhook: caminho decidido e runbook conferido na doc oficial | §5.1, B11, D3 | **Parcial:** decidido (manual, Hub); falta B11 e D3 |

@@ -7,6 +7,7 @@
 | Estado | **Ambiente preparado e validado só com dados sintéticos.** Número não conectado, onboarding não feito, nenhuma chamada à 360dialog/Meta, nenhuma mensagem enviada, `.env` real intacto, nenhum banco existente tocado |
 | Checklist da conexão | `docs/auditoria/CHECKLIST_CONEXAO_REAL_HOMOLOG.md` (papéis, passo a passo, GO/NO-GO) |
 | Bloqueio de dados reais | Nenhum dado real chega antes de: D19 mínima (P1–P8) decidida, volume cifrado montado e conferido (`homolog.sh preflight`), D10 respondida por escrito |
+| Armazenamento (B3, 08/11) | Volume LUKS2 de 32 GiB, backup completo e restauração **preparados e validados só com dados sintéticos**; volume real ainda não criado (falta liberar espaço: 19 GiB livres, exigidos 60 GiB). Relatório: `docs/auditoria/B3_ARMAZENAMENTO_CIFRADO.md` |
 
 ## 1. Arquitetura
 
@@ -49,35 +50,233 @@
 ## 2. Volume cifrado (obrigatório antes de qualquer dado real)
 
 O disco desta máquina é **ext4 sem LUKS** (`lsblk`: `nvme0n1p2 ext4 /`). Banco, cofre, backups locais e config
-precisam morar num volume cifrado. `homolog.sh` **recusa** `up`, `migrate` e `init` fora dele. A única exceção é
-`WA_PROVIDER=mock`, com o receptor desligado.
+precisam morar num volume cifrado. `homolog.sh` **recusa** `up`, `migrate`, `restore` e `init` fora dele. A única
+exceção é `WA_PROVIDER=mock`, com o receptor desligado. Auditoria, plano de espaço e lista de autorizações:
+`docs/auditoria/B3_ARMAZENAMENTO_CIFRADO.md`.
 
-**Espaço:** há **19 GB livres** na última conferência de 07/11/2026 (96 % do disco usado; eram 24 GB na conferência anterior do mesmo dia), abaixo dos 20 GB que o `preflight` exige. O cache de build do Docker ocupa 48,9 GB, dos quais 43,7 GB
-são recuperáveis (`docker system df`). Ele é compartilhado com outros projetos, então a decisão de limpar é sua:
-`docker builder prune` não apaga imagens, contêineres nem volumes. O `preflight` exige 20 GB livres, tanto no volume
-quanto no Docker.
+**Decisões do Victor (08/11/2026):**
+- arquitetura local-first;
+- LUKS2 num **arquivo-contêiner de 32 GiB**;
+- **pelo menos 60 GiB livres em `/`** antes de criar o volume;
+- nenhuma partição existente é alterada, e o data-root do Docker (`/var/lib/docker`) **não muda de lugar**;
+- desbloqueio sempre manual;
+- uma segunda cópia independente, fora da máquina, é requisito antes de dados reais.
 
-Comandos (Victor, com `sudo`; **não executados**). Exemplo com 20 GB num arquivo-contêiner:
+> Correção (08/11): o exemplo anterior criava 20 GB. Depois de formatado, um volume desses tem cerca de 18,6 GiB
+> úteis, abaixo dos 20 GiB livres que o `preflight` exige. O volume nasceria reprovado.
+
+### 2.1 Espaço antes e depois
+
+| Momento | Conferência | Esperado |
+|---|---|---|
+| Antes de tudo | `infra/homolog/space_report.sh` (só leitura) | `livre em /` ≥ 60 GiB. Em 08/11, depois da limpeza do B3 §3: 66,8 GiB |
+| Depois do `fallocate` | `df -B1G --output=avail /` | cerca de 32 GiB a menos que antes, e ainda ≥ 28 GiB |
+| Depois do `mkfs` e do `mount` | `df -BG --output=avail /mnt/pulso-homolog /` | volume ≥ 30 GiB livres; `/` ≥ 20 GiB (o `preflight` exige 20 GiB nos dois) |
+
+### 2.2 Criar o volume (Victor, com `sudo`; A6 **executada em 10/11/2026**, B3 §7.2)
+
+Versões conferidas no Ubuntu 26.04.1: kernel 7.0, `cryptsetup-bin` 2:2.8.4-1ubuntu4 (**instalado em 08/11, A4**),
+util-linux 2.41.3, e2fsprogs 1.47.2 e `/dev/loop-control` presente. O ensaio descartável (§2.4) passou em 08/11:
+30 OK, 0 falha.
+
+**Use o script, não os comandos soltos.** Colado linha a linha, o bloco abaixo não para quando uma conferência
+falha, e um `luksFormat` repetido destruiria um volume que já existisse.
 
 ```bash
-sudo apt install cryptsetup
-sudo fallocate -l 20G /var/lib/pulso-homolog.luks
-sudo cryptsetup luksFormat --type luks2 /var/lib/pulso-homolog.luks      # frase forte; guardar no cofre de senhas
-sudo cryptsetup open /var/lib/pulso-homolog.luks pulso-homolog
-sudo mkfs.ext4 -L pulso-homolog /dev/mapper/pulso-homolog
-sudo mkdir -p /mnt/pulso-homolog && sudo mount /dev/mapper/pulso-homolog /mnt/pulso-homolog
-sudo chown "$USER": /mnt/pulso-homolog && chmod 0700 /mnt/pulso-homolog
-infra/homolog/homolog.sh preflight          # deve mostrar "volume cifrado (dm-crypt)"
+infra/homolog/luks_create.sh                 # só mostra o roteiro e as guardas
+sudo infra/homolog/luks_create.sh --run      # A6: pede YES, a frase duas vezes e a prova da frase guardada
 ```
 
-- **Depois de um reboot** (RTO manual), o destravamento não é automático, de propósito:
-  `sudo cryptsetup open … && sudo mount … && infra/homolog/homolog.sh up`.
-  - Enquanto o volume não estiver montado, nada sobe e **webhooks se perdem**. Esse tempo conta como indisponibilidade (§8).
-- **O que fica fora do volume:**
-  - as imagens Docker, que não têm dados;
-  - os logs JSON dos contêineres, em `/var/lib/docker/containers`. A aplicação não registra telefone nem texto, e o
-    Postgres foi configurado para não registrar parâmetros (`log_parameter_max_length=0`);
-  - o swap, que pode receber páginas de memória. Mitigação: `sudo swapoff -a` durante a janela, com 31 GB de RAM.
+O `luks_create.sh`:
+- **Só cria do zero.** Para antes de tudo se `/var/lib/pulso-homolog`, o arquivo, `/dev/mapper/pulso-homolog` ou
+  `/mnt/pulso-homolog` já existirem.
+- **Exige espaço:** ≥ 60 GiB livres antes, ≥ 28 GiB depois do `fallocate`, volume ≥ 30 GiB e `/` ≥ 20 GiB no fim.
+- **Antes do `luksFormat`:** o alvo é um arquivo comum de exatamente 32 GiB, no disco de `/`, sem link e sem
+  assinatura (`blkid`, `isLuks`).
+- **Antes do `mkfs`:** o mapeamento está sobre o loop *desse* arquivo, é LUKS2 e não tem sistema de arquivos.
+- **Prova a recuperação da frase:** depois do `luksFormat`, pede que a frase seja guardada no gerenciador de senhas e
+  digitada de lá (`--test-passphrase`). Se não abrir, para.
+- **Nunca apaga nada sozinho:** se falhar, mostra o estado e os comandos de desfazer.
+
+Equivalente manual, só para leitura (é o que o script faz, na mesma ordem):
+
+```bash
+# 0. Espaço: ≥ 60 GiB livres em / (plano de limpeza: B3 §3)
+infra/homolog/space_report.sh
+sudo apt install --no-install-recommends cryptsetup-bin   # A4: só o binário; o pacote "cryptsetup" traria initramfs/dracut
+cryptsetup --version                                      # 2.8.4
+
+# 1. Arquivo-contêiner fora de /home e fora do data-root do Docker
+sudo install -d -m 0700 -o root -g root /var/lib/pulso-homolog
+sudo fallocate -l 32GiB /var/lib/pulso-homolog/pulso-homolog.luks
+sudo chmod 0600 /var/lib/pulso-homolog/pulso-homolog.luks
+df -B1G --output=avail /                                  # §2.1
+
+# 2. LUKS2. Pede YES e a frase duas vezes; frase forte, guardada no gerenciador de senhas do Victor
+sudo cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --pbkdf argon2id \
+  --label pulso-homolog /var/lib/pulso-homolog/pulso-homolog.luks
+sudo cryptsetup luksDump /var/lib/pulso-homolog/pulso-homolog.luks | grep -E '^Version|cipher:|Key:|PBKDF'
+
+# 3. Abrir e formatar. Num arquivo, o cryptsetup aloca o loop sozinho, com autoclear (some no close)
+sudo cryptsetup open /var/lib/pulso-homolog/pulso-homolog.luks pulso-homolog
+sudo mkfs.ext4 -m 0 -L pulso-homolog-fs /dev/mapper/pulso-homolog      # -m 0: sem os 5 % reservados ao root
+
+# 4. Ponto de montagem IMUTÁVEL, aplicado com o volume DESMONTADO
+sudo install -d -m 0755 -o root -g root /mnt/pulso-homolog
+sudo chattr +i /mnt/pulso-homolog
+lsattr -d /mnt/pulso-homolog                              # ----i---------e------- /mnt/pulso-homolog
+sudo touch /mnt/pulso-homolog/teste                       # PRECISA falhar, mesmo como root
+
+# 5. Montar e entregar ao usuário (o chown e o chmod valem para a raiz do volume montado)
+sudo mount -o nodev,nosuid,noexec /dev/mapper/pulso-homolog /mnt/pulso-homolog
+sudo chown "$USER": /mnt/pulso-homolog && chmod 0700 /mnt/pulso-homolog
+
+# 6. Conferir (§2.3) e criar a estrutura (A7: o init exige o volume da A6 e o swap desligado)
+infra/homolog/homolog.sh encryption-check /mnt/pulso-homolog
+infra/homolog/homolog.sh init --check                     # só confere; não escreve nada
+sudo swapoff -a && swapon --show                          # vazio
+infra/homolog/homolog.sh init
+```
+
+**Por que esta ordem:**
+- O `chattr +i` vem **antes** do primeiro `mount`. Com o volume montado, o mesmo comando atingiria a raiz do
+  volume, e a homologação inteira ficaria sem escrita.
+- O `mount` sobre um diretório imutável funciona: montar não altera o diretório.
+- Com o volume desmontado, nem o root cria `pgdata` no disco sem cifra.
+- O `noexec` não atrapalha: nada é executado a partir do volume.
+
+**Bind mounts e permissões.** Só o Postgres recebe dados do volume. A config entra nos contêineres como variáveis
+de ambiente (`env_file`), nunca como arquivo montado.
+
+| Caminho no volume | Dono, modo | Quem usa |
+|---|---|---|
+| `/mnt/pulso-homolog` | `victor`, 0700 | `homolog.sh` no host |
+| `config/` | `victor`, 0700; arquivos 0600 | CLI do `docker compose` (lê `compose.env` e `app.env`) |
+| `pgdata/` | uid do `postgres` do contêiner (70), 0700 | serviço `postgres`, pelo volume local `bind` (`PULSO_HOMOLOG_PGDATA_DIR`) |
+| `vault/`, `backups/`, `logs/`, `tmp/` | `victor`, 0700 | `homolog.sh` no host (cofre, dumps, `watch.log`, temporários) |
+
+O `homolog.sh init` cria `pgdata` vazio, e o entrypoint do Postgres o entrega ao uid 70 na primeira subida. A
+validação sintética confere dono e modo de cada linha.
+
+### 2.3 Como a montagem é conferida
+
+Não basta o diretório existir: desmontado, `/mnt/pulso-homolog` é um diretório vazio no disco sem cifra. O
+`homolog.sh` (`encrypted_mount`) confere, para **cada** caminho crítico:
+- raiz, `config/`, `compose.env`, `app.env`, `PULSO_HOMOLOG_PGDATA_DIR`, `vault/`, `backups/`, `logs/` e `tmp/`.
+
+Três verificações:
+1. `findmnt --target` resolve a montagem real do caminho (`realpath` antes, para seguir links simbólicos).
+2. A origem é um device-mapper.
+3. O uuid do dm, lido em `/sys/block/dm-N/dm/uuid` sem root, começa com `CRYPT-LUKS2-`. Isso exclui dm-crypt
+   `plain` e qualquer outro dm.
+
+Todos os caminhos precisam estar na **mesma** montagem. `preflight`, `up`, `migrate` e `restore` param se algum
+estiver fora. O `preflight` também acusa:
+- montagem sem `nodev,nosuid` (AVISO);
+- swap ativo (FALHA);
+- apport ativo (AVISO).
+
+Conferência manual, só leitura: `infra/homolog/homolog.sh encryption-check /mnt/pulso-homolog`.
+
+### 2.4 Cabeçalho LUKS: cópia, riscos e ensaio
+
+O cabeçalho (cerca de 16 MiB no início do arquivo) guarda os keyslots. Se ele se corromper, os dados se perdem
+mesmo com a frase certa. A cópia dele **também é uma chave**. Pela documentação oficial (`cryptsetup-luksHeaderBackup(8)`):
+- uma cópia, junto com qualquer frase válida **na hora da cópia**, decifra o volume, mesmo depois de a frase ser
+  trocada ou removida;
+- com uma cópia guardada, o `luksErase` não basta para destruir os dados.
+
+**Ensaio antes do disco real:** `sudo infra/homolog/luks_rehearsal.sh --run` (sem `--run`, só mostra o roteiro).
+- Volume de 64 MiB em `/dev/shm`, com chaves aleatórias. O ponto de montagem fica num ext4 de ensaio.
+- Ensaia 4 coisas: o `chattr +i`, o `mount` sobre o diretório imutável, o `encryption-check` e o autoclear do loop.
+- Mostra 2 riscos: depois da troca de senha, a senha antiga volta a abrir com o cabeçalho antigo; e o `luksErase`
+  não destrói os dados enquanto existir uma cópia do cabeçalho.
+- O ensaio **tenta** `--header-backup-file /dev/stdout` e registra o resultado, sem presumir. **Resultado de 08/11:**
+  recusado com código 1 ("Requested header backup file /dev/stdout already exists."), tanto com a saída num arquivo
+  quanto num pipe. A cópia em arquivo sai com modo 0400, dono root, 16 MiB. O procedimento abaixo não usa o stdout.
+
+**Procedimento real (A8): `infra/homolog/homolog.sh luks-header-backup`.** Rode como o seu usuário, sem `sudo` na
+frente: o comando pede o `sudo` só para o `cryptsetup` e para ler o cabeçalho.
+
+Pré-requisitos (o comando confere cada um e para antes de copiar qualquer coisa):
+- swap desligado;
+- volume da homologação no lugar;
+- `PULSO_OFFSITE_DIR` montado e independente (§3.4);
+- `PULSO_VAULT_RECIPIENTS` com as duas chaves (§3.3);
+- `/dev/shm` em tmpfs.
+
+O que o comando faz, em ordem:
+1. Confere que `/var/lib/pulso-homolog/pulso-homolog.luks` é um arquivo comum com o UUID da A6
+   (`52f0b7c9-402c-49e2-8bfb-199754bf6e37`).
+2. Grava o cabeçalho num diretório root 0700 em `/dev/shm`. A cópia também precisa ter o mesmo UUID.
+3. **Prova a recuperação antes de copiar:** `cryptsetup open --test-passphrase --readonly --header <cópia>`. Esse
+   teste não cria mapeamento, não grava e não lê o cabeçalho do arquivo real. Ele pede a frase atual.
+4. Cifra para as duas chaves no destino de fora (`luks/pulso-homolog.luksheader.<UTC>.gpg`) e confere os `ENC_TO`
+   sem chave privada.
+5. Grava o `.sha256` e confere no destino. Depois faz a ida e volta: decifra com a chave do Victor só para um pipe e
+   compara o SHA-256 com o do cabeçalho original. Acrescenta uma linha em `luks/INDEX.tsv` com o UTC, o arquivo, o
+   SHA-256 e o UUID.
+6. Apaga o `/dev/shm` na saída, inclusive se falhar ou for interrompido. Não usa `/dev/stdout` nem `tee`, e nada
+   além de nomes e SHA-256 vai para a tela.
+
+**Recuperação, se o cabeçalho do arquivo se corromper**, com o volume fechado e o swap desligado. O
+`luksHeaderRestore` vem só depois de o `--test-passphrase` com a cópia funcionar:
+
+```bash
+H=$(sudo mktemp -d /dev/shm/pulso-luks-restore.XXXXXX)
+gpg --decrypt "$PULSO_OFFSITE_DIR/luks/<arquivo>.gpg" | sudo tee "$H/cabecalho" >/dev/null   # tmpfs; nada vai para o disco
+sudo cryptsetup luksUUID "$H/cabecalho"                     # 52f0b7c9-402c-49e2-8bfb-199754bf6e37
+sudo cryptsetup open --test-passphrase --readonly --header "$H/cabecalho" /var/lib/pulso-homolog/pulso-homolog.luks
+sudo cryptsetup luksHeaderRestore /var/lib/pulso-homolog/pulso-homolog.luks --header-backup-file "$H/cabecalho"
+sudo rm -rf "$H"
+```
+
+O `tee` aqui só grava num arquivo do tmpfs (a saída vai para `/dev/null`). Num ensaio em outra máquina, sem o
+contêiner, basta decifrar para o `/dev/shm` e rodar `cryptsetup luksDump`: confere o UUID e os keyslots sem frase.
+O ensaio do `luksHeaderRestore` já foi feito num volume descartável (A5, passo 7).
+
+- A cópia só existe cifrada, no destino fora da máquina. A frase do LUKS fica só com o Victor. O Arede, com o
+  cabeçalho e sem a frase, não abre nada.
+- **Trocar a frase** (`luksChangeKey`) não invalida cópias antigas:
+  - faça uma cópia nova e destrua as antigas;
+  - se houver suspeita de que frase e cabeçalho vazaram juntos, trocar a frase não basta: crie um volume novo e
+    use o `restore` (§8.1), ou faça `cryptsetup reencrypt`.
+
+### 2.5 Reboot: desbloqueio manual, e o Postgres nunca sobe fora do volume
+
+Sem `crypttab`, sem arquivo de chave e sem desbloqueio automático, de propósito. Depois de um reboot:
+
+```bash
+sudo cryptsetup open /var/lib/pulso-homolog/pulso-homolog.luks pulso-homolog
+sudo mount -o nodev,nosuid,noexec /dev/mapper/pulso-homolog /mnt/pulso-homolog
+infra/homolog/homolog.sh encryption-check /mnt/pulso-homolog && infra/homolog/homolog.sh up
+```
+
+**Antes do desbloqueio** (RTO manual; o tempo conta como indisponibilidade, §8):
+- O Docker tenta religar os contêineres (`restart: unless-stopped`).
+- O Postgres **não sobe**: o volume `pgdata` é um bind de `/mnt/pulso-homolog/pgdata`, e esse caminho não existe com
+  o volume trancado. O diretório imutável impede que alguém, ou algum programa, o crie no disco sem cifra.
+- API e worker ficam sem banco; a entrada do webhook responde 502, nunca 200. Os webhooks desse intervalo se perdem.
+
+**Onde isso foi testado:**
+- `make homolog-check` §9b: com o `pgdata` ausente, `docker compose up` e `docker start` são recusados e nada é
+  recriado; `homolog.sh up` fora de um volume LUKS2 é recusado.
+- O ensaio (§2.4) prova o diretório imutável.
+- Falta o reboot real (B9).
+
+### 2.6 Desmontar e destruir
+
+- **Desmontar:** `homolog.sh down`, depois `sudo umount /mnt/pulso-homolog` e `sudo cryptsetup close pulso-homolog`.
+  - Se aparecer "target is busy", algum terminal está dentro do volume.
+- **Fim da homologação:** destruir o volume **e** todas as cópias do cabeçalho (§2.4). Os backups GPG fora da máquina
+  seguem a retenção da D19.
+  ```bash
+  sudo cryptsetup erase /var/lib/pulso-homolog/pulso-homolog.luks
+  sudo rm /var/lib/pulso-homolog/pulso-homolog.luks
+  sudo chattr -i /mnt/pulso-homolog
+  sudo rmdir /mnt/pulso-homolog
+  ```
+- O data-root do Docker nunca muda de lugar: as imagens não têm dados, e o que fica lá está no §9.
 
 ## 3. Preparar a máquina
 
@@ -113,20 +312,116 @@ sudo sed -i 's/Unattended-Upgrade "1"/Unattended-Upgrade "0"/' /etc/apt/apt.conf
 - Tampa fechada: confira `HandleLidSwitchExternalPower` em `/etc/systemd/logind.conf`, ou mantenha a tampa aberta.
 - Rede cabeada, se possível, e sem VPN que troque de rota no meio da janela.
 
-### 3.3 Chaves GPG e cópia fora da máquina
+### 3.3 Chaves GPG e cópia fora da máquina (requisito antes de dados reais)
 
-- Victor e Arede geram, cada um, um par GPG com senha e trocam as chaves públicas conferindo o fingerprint por
-  telefone. Os dois fingerprints vão em `PULSO_VAULT_RECIPIENTS`.
-  - A chave de Arede permite recuperar o cofre e os backups **sem** a máquina do Victor.
-- `PULSO_OFFSITE_DIR`: o destino fora da máquina ainda não foi escolhido (pendência D24). Opções:
-  - disco externo montado, levado para outro lugar depois da janela;
-  - pasta sincronizada com um serviço escolhido pelo controlador. Atenção à transferência internacional, P8 da D19.
-- Só arquivos cifrados vão para o destino.
+- **Duas chaves, duas pessoas.** Victor e Arede geram, cada um na própria máquina, um par GPG com senha, e trocam
+  as chaves públicas conferindo o fingerprint por telefone.
+  - Os dois fingerprints **completos** (40 hexadecimais) vão em `PULSO_VAULT_RECIPIENTS`.
+  - `homolog.sh` recusa menos de 2, fingerprint curto, repetido, ou chave revogada ou expirada.
+  - Cada arquivo cifrado é conferido **sem chave privada** (`gpg --list-only`): ele precisa abrir para cada um dos
+    dois.
+  - A chave do Arede permite recuperar o cofre, os backups e a configuração **sem** a máquina do Victor.
+  - Nenhuma chave privada é gerada, copiada ou exportada pelos scripts.
+- **Segunda cópia independente (`PULSO_OFFSITE_DIR`).** Recomendação do B3: um disco USB externo só para isso.
+  - Formatado em LUKS2 com **outra frase**, montado só durante a cópia e guardado em outro lugar entre as janelas.
+  - Os arquivos já chegam cifrados com GPG; o LUKS do disco esconde também nomes, tamanhos e horários.
+  - A formatação desse disco apaga o que houver nele: é uma autorização própria (B3, A9).
+  - Uma pasta sincronizada com um serviço só com decisão do controlador: transferência internacional, P8 da D19.
+- O que vai para o destino, sempre cifrado:
+  - dumps (`*.dump.gpg`);
+  - pacotes de configuração (`*.config.tar.gpg`);
+  - SHA-256 de cada um;
+  - cofre (`vault/`) e manifesto;
+  - cópia do cabeçalho LUKS (`luks/`, §2.4).
+
+**Passo a passo do Arede** (na máquina DELE; nada disto roda na máquina do Victor):
+
+```bash
+gpg --full-generate-key
+# (9) ECC (sign and encrypt) *default* → Curve 25519 (cria a subchave de cifragem cv25519). NÃO escolha "sign only"
+# validade: 2y · nome e e-mail reais · senha forte, guardada no gerenciador de senhas dele
+gpg --list-secret-keys --with-colons | grep -E '^(sec|ssb)'      # ssb com "e" no campo 12: subchave de cifragem
+gpg --output ~/revogacao-pulso.asc --gen-revoke <FPR_A>          # certificado de revogação, guardado fora da máquina
+gpg --armor --export <FPR_A> > arede-pulso.pub.asc               # SÓ a pública (nunca --export-secret-keys)
+gpg --fingerprint <FPR_A>                                        # anotar os 40 hexadecimais
+```
+
+- A chave privada nunca sai da máquina do Arede. Ele faz uma cópia de segurança dela (`--export-secret-keys`) num
+  pendrive cifrado próprio, guardado com ele: sem ela, ele não decifra nada se a máquina dele falhar.
+- Ele envia o `arede-pulso.pub.asc` por qualquer canal: e-mail, chat ou pendrive. A chave pública não é segredo.
+- **O fingerprint é conferido por outro canal:** uma ligação de voz, com o Arede lendo os 40 hexadecimais e o Victor
+  conferindo no próprio terminal. Nunca pela mesma mensagem que trouxe a chave.
+
+**No Victor**, depois da ligação:
+
+```bash
+gpg --import arede-pulso.pub.asc
+gpg --with-colons --list-keys <FPR_A> | awk -F: '$1=="pub"||$1=="sub"{print $1, "validade="$2, "uso="$12}'
+#   pub ... uso=scESC  (ou "scE": o E maiúsculo diz que a chave inteira serve para cifrar)
+#   sub ... uso=e      (validade diferente de r/e/i/d: não revogada, não expirada)
+gpg --fingerprint <FPR_A>        # igual ao que o Arede leu na ligação
+```
+
+Em `compose.env`: `PULSO_VAULT_RECIPIENTS=<FPR_V>,<FPR_A>`, os dois com 40 hexadecimais, sem espaço. Depois,
+`homolog.sh preflight` deve dar OK em "destinatários GPG". Uma chave sem subchave `e` é recusada na hora de cifrar,
+e o `verify_recipients` só aceita os pacotes `ENC_TO` de subchaves `e`.
+
+### 3.4 Disco externo da cópia independente (A9)
+
+Ferramenta: `infra/homolog/offsite_create.sh`.
+
+- **Sem argumento: só lista.** Sem root, mostra cada disco por caminho estável (`/dev/disk/by-id/…`) com o motivo
+  de ser aceito ou recusado. **Nunca escolhe** um disco sozinho.
+- **`sudo … --inspect /dev/disk/by-id/usb-…`: só leitura.** Mostra:
+  - modelo, número de série, WWN, capacidade em bytes e partições;
+  - as assinaturas que seriam apagadas (`wipefs -n`);
+  - os processos com o disco aberto (`fuser`).
+- **Recusas**, já na listagem:
+  - qualquer coisa que não seja `/dev/disk/by-id/usb-…`, como `/dev/sdX`, `nvme-…`, `ata-…` ou uma partição;
+  - transporte diferente de `usb`; disco não removível; só leitura; sem número de série; menor que 32 GiB
+    (`PULSO_OFFSITE_MIN_GIB`);
+  - o disco de qualquer montagem desta máquina, inclusive o NVMe do sistema;
+  - disco montado, com holder dm ou md, ou em uso como swap.
+- **`sudo … --run /dev/disk/by-id/usb-…` (A9, autorização própria):**
+  1. Refaz a inspeção.
+  2. Pede o **número de série lido no rótulo físico** e a frase `FORMATAR <série>`.
+  3. Refaz a identificação, para o caso de o disco ter sido trocado durante as perguntas.
+  4. Só então: `wipefs --all` (se havia assinaturas) e `luksFormat` LUKS2 com **outra frase**.
+  5. Prova que a frase guardada abre o disco, e que essa mesma frase **não** abre o volume da homologação.
+  6. `mkfs`, ponto `/mnt/pulso-offsite` imutável, montagem `nodev,nosuid,noexec` e `backups/`, `vault/`, `luks/` e
+     `IDENTIDADE.txt` (caminho estável, série, UUID LUKS e data; nenhum segredo).
+- **Impacto:** apaga tudo o que houver no disco, de forma irreversível. Use um disco **dedicado** e novo, ou um cujo
+  conteúdo já esteja copiado em outro lugar.
+- **Uso no dia a dia:** abrir e montar só durante a cópia; depois, `sync; sudo umount /mnt/pulso-offsite && sudo
+  cryptsetup close pulso-offsite`. Entre as janelas, o disco fica longe do notebook.
+- **O `homolog.sh` confere a independência** em `preflight`, `backup`, `vault-store` e `luks-header-backup`. O destino
+  precisa estar noutro volume dm-crypt LUKS2, que não seja o da homologação, sobre um disco físico que não seja o do
+  sistema. Um arquivo-contêiner em loop no mesmo NVMe é recusado.
+- **Recuperação:**
+  - **disco perdido ou com defeito:** os originais continuam no volume da homologação. Prepare outro disco (A9 de
+    novo), rode `backup`, `vault-store $ROOT/vault/originals/<sha>.json <sha>` para cada item do manifesto (recopia a versão
+    cifrada) e `luks-header-backup`;
+  - **frase do disco perdida:** o disco vira lixo; repita a A9 num disco limpo;
+  - **notebook perdido:** a cópia de fora tem o necessário para o §8.2, com a chave do Victor ou do Arede.
+
+**Alternativa: backup remoto cifrado** (não configurado; depende da D19).
+
+| | Disco USB dedicado (recomendado agora) | Serviço remoto (S3, B2, Drive…) com arquivos já cifrados por GPG |
+|---|---|---|
+| Independência | Física, se guardado longe do notebook; perde junto num incêndio ou roubo se ficar ao lado | Geográfica |
+| Dados pessoais | Não saem da posse do Victor | Mesmo cifrados, são dados pessoais tratados por um operador, possivelmente fora do Brasil: transferência internacional e contrato (D19, P8). **Decisão pendente do controlador** |
+| Credenciais e superfície | Nenhuma | Chave de acesso do serviço guardada na máquina; bucket mal configurado |
+| Metadados | O LUKS esconde nomes, tamanhos e horários | Nomes, tamanhos e horários visíveis ao provedor |
+| Custo e tempo | Um disco (≥ 64 GB); minutos | Assinatura, conta e configuração; exige decisão |
+| Disciplina | Lembrar de conectar, copiar e guardar | Automática |
+
+Com a D19 aberta, o caminho é o USB. O remoto pode ser uma **terceira** cópia depois da decisão, sem substituir o
+disco.
 
 ## 4. Subida (sem dado real)
 
 ```bash
-git commit … && infra/homolog/homolog.sh init     # volume montado; gera config com segredos (modo 0600)
+infra/homolog/homolog.sh init                     # volume da A6 montado e swap desligado; config com segredos (0600)
 # editar $ROOT/config/compose.env: PULSO_OFFSITE_DIR, PULSO_VAULT_RECIPIENTS, PULSO_NGROK_URL
 infra/homolog/homolog.sh build                    # tag = commit (recusa árvore suja)
 infra/homolog/homolog.sh preflight                # tudo OK antes de seguir
@@ -137,6 +432,41 @@ infra/homolog/homolog.sh up && infra/homolog/homolog.sh admin && infra/homolog/h
 - Painel: `https://app.localhost:28443`. Importe `$ROOT/config/caddy-root.crt` no Chrome (`homolog.sh ca` mostra
   como) e entre com `ADMIN_EMAIL` e `ADMIN_PASSWORD` do `app.env`.
 - Com `WA_PROVIDER=mock`, o receptor fica desligado (perfil `disabled`): nenhum evento é aceito, nem pelo ngrok.
+
+### 4.1 Pilha mock persistente antes da A8 e da A9 (`PULSO_HOMOLOG_MOCK_LOCAL=1`)
+
+Decisão do Victor (10/11/2026): validar a aplicação no volume da A6, só com mock e dados sintéticos, sem esperar o
+disco externo nem a chave do Arede.
+
+```bash
+export PULSO_HOMOLOG_MOCK_LOCAL=1
+infra/homolog/homolog.sh build && infra/homolog/homolog.sh preflight
+infra/homolog/homolog.sh migrate && infra/homolog/homolog.sh up && infra/homolog/homolog.sh admin
+```
+
+**O preflight roda inteiro.** No mock-local, só 3 FALHAS viram AVISO, porque protegem dados reais que ainda não
+existem: o hold do Docker, os destinatários GPG e o destino de fora. **Swap, tag da imagem, portas, T11 e o gate de
+criptografia continuam FALHA.**
+
+O mock-local acrescenta FALHAS próprias:
+- **Atalhos sintéticos:** `PULSO_HOMOLOG_SYNTHETIC`, `ALLOW_UNENCRYPTED` ou `SKIP_PREFLIGHT` definidos.
+- **Volume:** a raiz não é `/mnt/pulso-homolog`, ou o volume não confere com a identidade completa da A6 (o mesmo
+  gate do `init`).
+- **Projeto e banco:** projeto diferente de `pulso-homolog`, ou `pgdata` fora de `/mnt/pulso-homolog/pgdata`.
+- **`app.env`:** alguma atribuição de `WA_PROVIDER` diferente de `mock` (aceita espaço, `export` ou aspas), ou
+  alguma das 11 chaves de credencial ou identidade de canal preenchida (D360, Meta, `WA_BUSINESS_PHONE`). Ou
+  `WA_REAL_SEND_ENABLED` / `D360_DIRECT_WEBHOOK_CONFIRMED` iguais a `true`.
+- **Máquina:** swap ativo ou ngrok em execução.
+- **Configuração efetiva do Compose** (lida sem exibir valores), para `api`, `worker`, `migrate` e `tools`: provedor
+  diferente de `mock`, T11 diferente de `false`, `APP_ENV` diferente de `production` (é ele que mantém o receptor
+  desligado), credencial preenchida, banco que não seja o `postgres` do projeto, `pgdata` que não seja o bind do
+  volume, ou alguma porta fora do `127.0.0.1`.
+
+Outras regras:
+- `PULSO_HOMOLOG_SKIP_PREFLIGHT=1` agora só vale com `SYNTHETIC=1` e `ALLOW_UNENCRYPTED=1` (`make homolog-check`), e
+  nunca junto com o mock-local.
+- `homolog.sh ngrok` é recusado com `WA_PROVIDER=mock` e no mock-local.
+- Testes negativos: `backend/tests/unit/test_homolog_mock_local.py`.
 
 ## 5. Webhook pelo ngrok
 
@@ -273,9 +603,10 @@ guardar os bytes, não de saber lê-los. O leitor do Hub (HS2) fica para depois,
 4. `infra/homolog/homolog.sh vault-verify` confere o original, a cópia local e a cópia de fora, e
    `infra/homolog/homolog.sh backup` faz o dump cifrado do banco, conferido fora da máquina.
 5. **Recuperação:**
-   - `vault-restore <sha> <dir>` recupera da cópia de fora;
+   - `vault-restore <sha> <dir>` recupera da cópia de fora, só para um diretório do volume cifrado;
    - `restore-check <dump.gpg>` restaura num Postgres descartável sem rede e em RAM, e compara contagens e o SHA dos
-     bytes de webhook.
+     bytes de webhook;
+   - `restore <dump.gpg> [--dry-run]` e `config-restore` restauram de verdade (§8.1, §8.2).
 6. **Webhooks durante a importação:** a importação é a etapa C, depois do HS2, com autorização própria.
    - O receptor nunca para: ela roda como contêiner `tools`, separado da API, e os eventos continuam entrando em
      `webhook_events`.
@@ -293,33 +624,136 @@ guardar os bytes, não de saber lê-los. O leitor do Hub (HS2) fica para depois,
 | Falha | O que acontece | Recuperação |
 |---|---|---|
 | Docker reinicia (atualização) | ≈ 30 s fora; `restart: unless-stopped` volta tudo | Evitado pelo `apt-mark hold`; registrar a janela |
-| Reboot | Nada sobe até destravar o LUKS | `cryptsetup open` + `mount` + `homolog.sh up`; registrar a janela |
+| Reboot | Nada sobe até destravar o LUKS; o Postgres não inicia fora do volume (§2.5) | `cryptsetup open` + `mount` + `homolog.sh up`; registrar a janela |
 | Túnel do ngrok cai | 360dialog recebe erro; `watch` alerta | `homolog.sh ngrok` de novo (domínio fixo: a URL cadastrada não muda) |
 | API ou banco fora | Caddy responde 502/503, nunca 200 | `homolog.sh up` (testado) |
 | Worker parado | Eventos acumulam como pendentes, sem perda | `homolog.sh up` (testado) |
-| Banco corrompido | — | `restore-check` do último dump, depois restauração planejada (perde o que veio depois do dump) |
-| Máquina perdida | — | Cópia de fora + chave de Arede: cofre e dumps recuperáveis em outra máquina |
+| Banco corrompido ou apagado | — | `restore --dry-run`, depois `restore` do último dump (§8.1). Perde o que veio depois do dump |
+| Cabeçalho LUKS corrompido | A frase não abre | `luksHeaderRestore` com a cópia cifrada (§2.4, ensaiado no `luks_rehearsal.sh`) |
+| Frase do LUKS perdida | O volume não abre | Volume novo (§2.2), `config-restore` e `restore` do último dump fora da máquina (§8.2) |
+| Máquina perdida | — | §8.2 em outra máquina, com a cópia de fora e a chave do Arede |
 | Evento com canal errado (config) | Quarentena com bytes | Corrigir `app.env`, `homolog.sh up`, reenfileirar com justificativa (testado) |
+
+**O que cada backup contém (`homolog.sh backup`):**
+- `pulso-<UTC>.dump.gpg`: `pg_dump -Fc` do banco.
+- `pulso-<UTC>.config.tar.gpg`: lista fechada, sem cache, sessão, log, CA do Caddy ou temporário:
+  - `config/compose.env` e `config/app.env`;
+  - `RECOVERY.txt`, com commit, tag da imagem, revisão do schema, projeto, destinatários e o SHA-256 dos dois
+    arquivos.
+- Os dois arquivos:
+  - são cifrados para as duas chaves e conferidos sem chave privada;
+  - ganham um `.sha256` cada;
+  - são copiados para `PULSO_OFFSITE_DIR`, onde as cópias são conferidas.
+- Destinatários inválidos recusam o backup antes do `pg_dump`.
+
+### 8.1 Restauração do banco (`homolog.sh restore`)
+
+1. **Ensaio, sempre antes:** `homolog.sh restore <pulso-*.dump.gpg> --dry-run`. Confere, sem alterar o banco em uso:
+   - o destino;
+   - a integridade (SHA-256);
+   - as duas chaves e a chave privada local (`pg_restore --list` num contêiner sem rede, só leitura);
+   - uma restauração completa num Postgres descartável em RAM (`restore-check`).
+2. **Restauração real:** `homolog.sh restore <pulso-*.dump.gpg>`.
+   1. **Destino:**
+      - projeto `pulso-homolog`;
+      - contêiner `pulso-homolog-postgres-1`;
+      - volume `pulso-homolog_pgdata` apontando para `PULSO_HOMOLOG_PGDATA_DIR`, no volume cifrado.
+      - O Postgres de desenvolvimento, os bancos de teste, o do E2E e os de outros projetos ficam fora de alcance.
+   2. Integridade, chaves e espaço (banco atual + 8 × o dump + 1 GiB).
+   3. Mostra as contagens atuais e o plano. Exige digitar `RESTAURAR <arquivo>`.
+   4. Backup cifrado do estado atual, com cópia fora da máquina.
+   5. Para a API e o worker. A entrada responde 502, nunca 200; webhooks desse intervalo podem se perder, então só
+      restaure fora da janela ou registre o intervalo.
+   6. Restaura num banco **novo** (`pulso_restore_<UTC>`), com mesmo dono, codificação, collation e privilégios do
+      banco original.
+   7. Valida antes de trocar:
+      - revisão igual ao head da imagem;
+      - nenhum byte de webhook com SHA-256 divergente;
+      - privilégios do banco idênticos;
+      - `pulso_app` sem DDL.
+   8. Troca os nomes numa transação. O banco anterior **nunca é sobrescrito**: fica como `pulso_prev_<UTC>`, sem
+      conexões.
+   9. Religa a pilha e confere: saúde, entrada 401, heartbeat do worker, `migrate current` no head e contagens.
+   - Se falhar **antes** da troca: o banco temporário é apagado, a API e o worker voltam, e nada mudou.
+   - Se falhar **depois** da troca: o script imprime os comandos para voltar ao banco anterior.
+3. Depois de conferir no painel: `homolog.sh restore-drop-previous pulso_prev_<UTC>`.
+   - Só aceita esse padrão de nome e exige digitar `APAGAR <nome>`.
+
+### 8.2 Máquina perdida ou frase do LUKS perdida
+
+1. Volume novo (§2.2) e chave privada do Victor ou do Arede no chaveiro dessa máquina.
+2. `homolog.sh config-restore <pulso-*.config.tar.gpg> /mnt/pulso-homolog/recuperado`:
+   - confere SHA-256 e conteúdo;
+   - grava num diretório **novo** do volume cifrado, modo 0600;
+   - recusa diretório existente e destino fora do volume.
+3. Conferir `PULSO_HOMOLOG_ROOT`, `PULSO_APP_ENV_FILE`, `PULSO_HOMOLOG_PGDATA_DIR` e `PULSO_OFFSITE_DIR`. Depois
+   `mv recuperado/config /mnt/pulso-homolog/config` e criar `pgdata/`, `vault/`, `backups/`, `logs/` e `tmp/` em 0700.
+4. `git checkout <commit do RECOVERY.txt>`, `homolog.sh build`, e `homolog.sh restore <dump> --dry-run` seguido de
+   `homolog.sh restore <dump>`.
+   - O Postgres novo nasce com as senhas da config recuperada, e o restore troca o banco vazio pelo do dump.
+5. Cofre: `vault-restore` de cada SHA do manifesto (§7).
 
 ## 9. Riscos da máquina local e medidas mínimas
 
+### 9.1 Onde um dado pode ficar fora do LUKS (auditoria do B3, 08/11/2026)
+
+| Caminho | Quem grava | O que pode conter | Medida | Risco residual |
+|---|---|---|---|---|
+| `$ROOT/pgdata` | Postgres | o banco inteiro | volume cifrado (bind, §2.2); o Postgres não inicia sem ele (§2.5) | — |
+| Camada gravável dos contêineres (`/var/lib/docker`, sem cifra) | todos | arquivos temporários, histórico do `psql` | **todos** com raiz só leitura (`read_only`). Postgres: tmpfs para o socket e `/tmp`, `PSQL_HISTORY=/dev/null`; o `pgsql_tmp` fica no próprio `pgdata` | — (testado: escrita fora do volume recusada) |
+| tmpfs (`/tmp`, `/dev/shm` do Postgres, restore-check) | API, worker, Postgres | dados em processamento | RAM | o tmpfs vai para o swap se o swap estiver ligado |
+| Swap (`/swap.img`, 8 GiB, sem cifra) | kernel | qualquer página de memória | `sudo swapoff -a` **antes do primeiro dado real** e durante toda a homologação; o `preflight` reprova com swap ativo | o `swapoff` não apaga o que já foi para o swap. Desligar antes do T0, nunca depois |
+| Core dumps | processos que caem | a memória do processo | contêineres com `ulimit core 0`. O apport 2.34 não grava falha de contêiner (encaminha para o apport do contêiner, que não existe nas imagens) | processo do **host** (`gpg`, `psql`, `docker`) que cai vira relatório com memória em `/var/crash`. O `preflight` avisa; desligar o apport na janela é autorização à parte (B3, A11) |
+| Logs dos contêineres (`/var/lib/docker/containers`, JSON) | todos | linhas de log | a aplicação não registra telefone nem texto; o Postgres registra sem parâmetros (`log_parameter_max_length=0`); rotação 20 MB × 5; o Caddy não tem log de acesso | mensagens de erro inesperadas ficam sem cifra até a rotação. O data-root não muda de lugar (decisão do Victor) |
+| `caddy_data`, `caddy_config` (volumes no data-root) | web | CA interna e certificados de `*.localhost` | sem dado pessoal; a CA só vale para os nomes locais | aceito |
+| Navegador (cache e perfil do Chrome, `~/.cache/google-chrome`) | Chrome | respostas da API; downloads | API com `Cache-Control: no-store` (testado); o export do Hub baixa direto em `$ROOT/vault/incoming` (§7.1); o assistente de campanha não guarda CSV nem linhas inválidas | histórico de URLs e cookies da sessão do Hub no perfil. Usar um perfil só para a janela e apagá-lo no fim |
+| `~/Downloads` | Chrome | export do Hub | "Perguntar onde salvar"; o `vault-store` avisa se a origem está fora do volume | erro humano (o SSD não garante `shred`) |
+| `~/.config/ngrok/ngrok.yml` (0600) | ngrok | authtoken | fora do repositório | credencial fora do volume: revogar o token no fim |
+| `~/.gnupg` | gpg | chave privada do Victor | protegida por senha | aceito |
+| Destinos de dado decifrado | `vault-restore`, `config-restore` | originais do Hub, configuração | recusam destino fora do volume cifrado | — |
+| Temporários do `homolog.sh` | backup | `RECOVERY.txt` (sem segredo) | em `$ROOT/tmp` (no volume), apagado depois do uso | — |
+| Scripts de histórico | `import_history` recusa `APP_ENV=production` (M9); o `history_rehearsal` só usa dados sintéticos e o banco de desenvolvimento | — | não rodam na homologação | — |
+
+### 9.2 Riscos da máquina
+
 | Risco | Medida mínima |
 |---|---|
-| Disco sem cifra (dados pessoais da Cluster em repouso) | Volume LUKS obrigatório (§2); preflight bloqueia; swap desligado na janela |
+| Disco sem cifra (dados pessoais da Cluster em repouso) | Volume LUKS2 obrigatório (§2); `preflight`, `up`, `migrate` e `restore` conferem todos os caminhos; swap desligado |
 | Atualização automática reinicia o Docker (aconteceu) | `apt-mark hold` + atualizações automáticas desligadas na janela |
 | Suspensão, bateria, tampa, Wi-Fi | Tomada, suspensão desligada, tampa aberta, rede cabeada |
-| Disco quase cheio (24 GB) | Liberar o cache de build (43,7 GB recuperáveis); preflight exige 20 GB; `watch` alerta abaixo de 10 GB |
+| Disco quase cheio (19 GiB em 08/11) | Limpeza seletiva do B3 (≥ 60 GiB antes do volume); `preflight` exige 20 GiB no volume e em `/`; `watch` alerta abaixo de 10 GB |
 | Webhooks perdidos durante indisponibilidade | `watch` + plantão humano; registro de janelas; conferência posterior com o app e o Hub |
-| Máquina pessoal com outros projetos e navegador | Banco isolado e sem porta; painel só no loopback; o ngrok expõe só o webhook; sessão do Hub só no perfil do Chrome usado na janela |
-| Furto ou perda | LUKS + cópia cifrada fora + chave de Arede |
-| Logs do Docker fora do volume cifrado | App sem telefone/texto nos logs; Postgres sem parâmetros (`log_parameter_max_length=0`) |
+| Máquina pessoal com outros projetos e navegador | Banco isolado e sem porta; painel só no loopback; o ngrok expõe só o webhook; perfil do Chrome só da janela |
+| Furto ou perda | LUKS + cópia cifrada fora (disco próprio) + chave do Arede + pacote de configuração (§8.2) |
+| Cópia antiga do cabeçalho LUKS | Destruir cópias antigas ao trocar a frase; destruir todas no fim (§2.4, §2.6) |
 | Uma pessoa só com o conhecimento | Checklist com papéis; Arede com a chave e o procedimento |
 | Transferência e tratamento sem base formal | **D19 mínima antes do T0** (NO-GO sem ela) |
 
-## 10. Validação executada (07/11/2026, só dados sintéticos)
+## 10. Validação executada (só dados sintéticos)
 
 `make homolog-check` sobe a pilha real descartável com o perfil `d360_production_direct`, um canal fictício e os hosts
-dos provedores bloqueados, e envia os eventos pela entrada do ngrok. Resultado: **38 verificações OK**.
+dos provedores bloqueados, e envia os eventos pela entrada do ngrok. Resultado em 08/11/2026: **52 verificações OK**
+(eram 38 em 07/11). Docker igual antes e depois; os Postgres dos outros projetos não reiniciaram.
+
+**Novo no B3 (08/11):**
+- **Caminhos e permissões:**
+  - `pgdata` do uid do Postgres em 0700; raiz, config, cofre, backups, logs e tmp em 0700;
+  - Postgres, API, worker e web com raiz só leitura, core dump 0 e `psql` sem histórico;
+  - escrita do Postgres fora do volume recusada;
+  - API com `Cache-Control: no-store`.
+- **Volume ausente (§9b):** com o `pgdata` fora do lugar, `docker compose up` e `docker start` são recusados e nada é
+  recriado; `homolog.sh up` fora de LUKS2 é recusado; `encryption-check` diz NÃO; o volume de volta sobe tudo.
+- **Backup completo:**
+  - dump e pacote de configuração (só `compose.env`, `app.env` e `RECOVERY.txt`), cifrados para 2 chaves;
+  - a 2ª chave, num chaveiro separado e sozinha, decifra os dois;
+  - 1 fingerprint só → backup recusado antes do `pg_dump`.
+- **Restauração (§10b):**
+  - `--dry-run` não altera nada;
+  - dump adulterado, dump sem a chave de cada pessoa e confirmação errada → recusados, banco e API intactos;
+  - restauração real: backup prévio, banco novo validado e trocado, evento posterior ao backup ausente, banco
+    anterior preservado; depois disso, head, entrada 401, webhook aceito e processado;
+  - `restore-drop-previous` recusa o banco em uso;
+  - `config-restore` devolve arquivos idênticos em 0600, e recusa diretório existente e destino fora do volume.
 
 1. **Preparação e subida:** `init`, `migrate`, `up`, `admin` e `ca` da operação. O banco fica no diretório da
    homologação, as portas só no loopback e a 360dialog resolve para 0.0.0.0.
@@ -345,12 +779,12 @@ dos provedores bloqueados, e envia os eventos pela entrada do ngrok. Resultado: 
      locais.
 10. **Envio único** (mock): recusado com a T11 fechada, recusado para outro número sem gastar a autorização, 1 envio
     aceito, a repetição recusada, e o worker em uso sempre com `false`.
-11. **Latência do receptor** (entrada local → 200 com commit, 45 eventos): mediana 9,3 ms, p95 12,5 ms, máximo
-    33,7 ms. O ngrok soma a latência da internet.
+11. **Latência do receptor** (entrada local → 200 com commit, 45 eventos, 08/11): mediana 4,6 ms, p95 9,2 ms,
+    máximo 24,9 ms. O ngrok soma a latência da internet.
 
 O que **não** foi validado, porque exige ação externa ou `sudo`:
 - o túnel do ngrok e a política na borda;
-- o LUKS real;
+- o LUKS real, o ensaio `luks_rehearsal.sh --run`, o `chattr +i` e o reboot (preparados; B3 §9);
 - o `apt-mark hold`;
 - o cadastro do webhook;
 - qualquer evento real.

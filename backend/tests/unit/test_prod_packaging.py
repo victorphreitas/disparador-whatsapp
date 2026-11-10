@@ -119,6 +119,21 @@ def test_app_containers_are_hardened(services: dict[str, dict[str, Any]]) -> Non
         assert svc["cap_drop"] == ["ALL"], name
 
 
+def test_postgres_writes_only_to_its_data_volume(services: dict[str, dict[str, Any]]) -> None:
+    """Fora do volume de dados só há tmpfs (RAM): nada de banco na camada do contêiner (data-root)."""
+    postgres = services["postgres"]
+    assert postgres["read_only"] is True
+    assert {entry.split(":")[0] for entry in postgres["tmpfs"]} == {"/var/run/postgresql", "/tmp"}
+    assert postgres["volumes"][0] == "pgdata:/var/lib/postgresql/data"
+    assert postgres["environment"]["PSQL_HISTORY"] == "/dev/null"
+
+
+def test_no_service_dumps_core(services: dict[str, dict[str, Any]]) -> None:
+    """Core dump é a memória do processo (texto, telefone, segredos) gravada em disco: desligado em todos."""
+    for name in (*LONG_RUNNING, "migrate", "tools"):
+        assert services[name]["ulimits"]["core"] == {"soft": 0, "hard": 0}, name
+
+
 def test_api_trusts_forwarded_headers_only_from_edge(services: dict[str, dict[str, Any]]) -> None:
     api = services["api"]
     assert "--proxy-headers" in api["command"]
@@ -217,6 +232,9 @@ def test_caddyfile_limits_and_hides_internals() -> None:
     assert text.count("tls {$PULSO_TLS}") == 2
     assert "frame-ancestors 'none'" in text and "Strict-Transport-Security" in text
     assert "bind 127.0.0.1" in text  # healthcheck só no loopback
+    # O navegador nunca guarda respostas da API (contatos, conversas) no cache em disco.
+    api_block = text.split("{$PULSO_API_HOST} {", 1)[1].split("\n}\n", 1)[0]
+    assert 'header Cache-Control "no-store"' in api_block
 
 
 def test_database_roles_are_least_privilege() -> None:
