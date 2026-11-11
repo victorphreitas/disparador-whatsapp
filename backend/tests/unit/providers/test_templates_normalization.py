@@ -63,3 +63,43 @@ def test_templates_from_api_skips_invalid_with_warning() -> None:
     assert (
         skipped[0]["name"] == "ruim" and skipped[0]["category"] == "???" and skipped[0]["provider"] == "meta"
     )
+
+
+def _named_item(**extra: object) -> dict[str, object]:
+    # Forma da 360dialog (/v1/configs/templates) observada em 11/11/2026: template NAMED sem parameter_format.
+    return {
+        "name": "lembrete",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "status": "PENDING",
+        "components": [
+            {
+                "type": "BODY",
+                "text": "Oi, {{nome}}! O evento {{evento}} é amanhã.",
+                "example": {"body_text_named_params": [{"param_name": "nome", "example": "Ana"}]},
+            }
+        ],
+        **extra,
+    }
+
+
+def test_missing_parameter_format_with_named_placeholders_is_named() -> None:
+    assert template_from_api(_named_item()).parameter_format is ParameterFormat.NAMED
+
+
+def test_missing_parameter_format_with_numeric_placeholders_stays_positional() -> None:
+    item = _named_item(
+        components=[{"type": "BODY", "text": "Oi, {{1}}!", "example": {"body_text": [["Ana"]]}}]
+    )
+    assert template_from_api(item).parameter_format is ParameterFormat.POSITIONAL
+
+
+def test_mixed_placeholders_keep_the_default_and_are_flagged_later() -> None:
+    item = _named_item(components=[{"type": "BODY", "text": "Oi, {{1}} e {{nome}}!"}])
+    assert template_from_api(item).parameter_format is ParameterFormat.POSITIONAL
+
+
+def test_explicit_parameter_format_always_wins() -> None:
+    assert template_from_api(_named_item(parameter_format="POSITIONAL")).parameter_format is (
+        ParameterFormat.POSITIONAL
+    )

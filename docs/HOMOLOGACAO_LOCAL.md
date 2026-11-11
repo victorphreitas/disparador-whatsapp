@@ -647,6 +647,65 @@ Para, no futuro, enviar **exatamente uma** mensagem (template aprovado) para o W
 - **Atenção:** é uma exceção pontual à regra "abrir a T11 exige mudança revisada do compose" (D23/D24). Ela vale só
   para este teste, com autorização do Victor no próprio dia, e não substitui o Gate D.
 
+### 6.2 Campanha restrita: só Victor e Arede, no máximo 2 envios (decisão do Victor, 11/11/2026)
+
+Uma campanha criada pela interface, enviada só para os números digitados na autorização, com teto absoluto de
+2 POSTs. A T11 abre **só** no executor descartável; `api` e `worker` continuam com `false`. Script:
+`backend/scripts/restricted_campaign.py`.
+
+1. **Interface.**
+   - Crie e valide a campanha com template APROVADO e exatamente 2 linhas válidas.
+   - Os 2 contatos precisam de opt-in registrado com data. "sim" no CSV ou edição manual, com evidência.
+   - **Iniciar.** Com a T11 fechada, nada sai: o worker permanente não reivindica nenhuma linha, e a campanha
+     fica "Em andamento" com 0 enviadas.
+2. **`homolog.sh campaign-check --campaign ID`** (só leitura, dry-run). Mostra:
+   - destinatários válidos, finais, status;
+   - template e status dele;
+   - opt-in, origem e data;
+   - outras campanhas executáveis;
+   - T11 deste processo.
+
+   Termina em `PRONTA` ou `NÃO PRONTA` com os motivos.
+3. **`homolog.sh campaign-authorize --campaign ID --minutes 60`** (T11 fechada). Recusa:
+   - campanha fora de `running`;
+   - menos de 1 ou mais de 2 linhas válidas;
+   - outra campanha agendada, rodando ou pausada;
+   - opt-in sem data;
+   - contato suprimido ou descadastrado;
+   - template não aprovado;
+   - linha já tentada;
+   - campanha que já teve autorização.
+
+   Cada número é digitado 2 vezes, sem eco, e precisa casar 1:1 com as linhas, com as variantes do 9º dígito.
+   Depois, digita-se `AUTORIZO A CAMPANHA RESTRITA`.
+   - Fica em `system_status` (`restricted_campaign:<id>`): HMAC dos números, finais, teto, prazo e o corte de
+     eventos (maior `webhook_events.id` no momento).
+4. **`homolog.sh campaign-run --campaign ID`.**
+   - Pede `ABRIR T11 PARA A CAMPANHA RESTRITA` e roda `worker` descartável com `-e WA_REAL_SEND_ENABLED=true`.
+   - Recusa antes de consumir: T11 fechada no processo, fora da janela de envio, ou qualquer item do passo 3 que
+     tenha mudado (inclusive linha acrescentada).
+   - **Consome a autorização com commit antes do primeiro POST.** Uso único.
+   - Reivindica só as linhas desta campanha.
+   - A porta do sender confere tudo de sempre (opt-in, supressão, template, janela) e mais:
+     - contato fora da allowlist → linha `skipped`, sem POST;
+     - **teto**: um UPDATE condicionado em `system_status`, na mesma transação do `locked_at`, conta cada POST
+       autorizado (`sends_used < max_sends ≤ 2`). Esgotado, nada é autorizado.
+   - 'unknown' nunca é repetido.
+   - Termina em `finished` com o resumo.
+5. **`homolog.sh campaign-events --campaign ID --follow-minutes 60`** (contêiner `tools`, sem internet).
+   - Processa só eventos com id acima do corte, do campo `messages`, em que **todo** evento lógico é mensagem
+     recebida ou status de um número autorizado.
+   - Usa o processador normal: status não regride, SAIR vira supressão global, a Inbox e o funil atualizam.
+   - Ficam pendentes, sem toque: histórico, `smb_app_state_sync`, ecos, eventos anteriores ao corte e outros
+     clientes.
+   - Vale por 72 h a partir da autorização. O `run` faz o mesmo entre os envios.
+6. **`campaign-show`** mostra a autorização (sem HMAC); **`campaign-revoke`** encerra uma autorização ativa e
+   barra os POSTs seguintes.
+
+- **Testes:**
+  - `tests/integration/test_restricted_campaign.py`;
+  - `tests/unit/test_homolog_packaging.py`: a T11 só abre nos 2 contêineres descartáveis.
+
 ## 7. Histórico: receber, conferir, cifrar, copiar e recuperar
 
 O arquivo original do Hub é **insubstituível**: a janela não se repete sem offboard. O procedimento só depende de

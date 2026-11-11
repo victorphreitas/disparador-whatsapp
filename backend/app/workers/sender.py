@@ -223,6 +223,33 @@ class Sender:
         self._post_started = False  # o POST da linha corrente já começou?
         self._real_send_blocked_logged = False
 
+    # ---------------- ganchos do executor restrito (scripts/restricted_campaign.py) ----------------
+    # No worker normal são neutros. O executor descartável os sobrescreve para enviar só uma campanha, só para
+    # números da allowlist e no máximo N POSTs, contados no Postgres na própria porta.
+
+    def _campaign_scope(self) -> ColumnElement[bool]:
+        """Filtro extra das campanhas que este processo pode reivindicar."""
+        return true()
+
+    def _recipient_scope(self) -> ColumnElement[bool]:
+        """Filtro extra das linhas que este processo pode reivindicar."""
+        return true()
+
+    async def _scope_refusal(
+        self,
+        session: AsyncSession,
+        row: Claimed,
+        campaign: Campaign,
+        recipient: CampaignRecipient,
+        contact: Contact,
+    ) -> "_Skip | None":
+        """Recusa extra na porta, antes da vaga do número. None = segue."""
+        return None
+
+    async def _take_post_budget(self, session: AsyncSession, campaign: Campaign) -> bool:
+        """Último passo da porta, na mesma transação do locked_at. False = não autoriza o POST."""
+        return True
+
     def _real_send_open(self) -> bool:
         """T11: lido na hora (nunca guardado). Registra no log só a mudança de estado, não cada ciclo."""
         allowed = self._settings.real_send_allowed
@@ -267,7 +294,9 @@ class Sender:
         settings = self._settings
         async with self._sessionmaker() as session, session.begin():
             campaigns = list(
-                await session.scalars(select(Campaign).where(Campaign.status == CampaignStatus.RUNNING))
+                await session.scalars(
+                    select(Campaign).where(Campaign.status == CampaignStatus.RUNNING, self._campaign_scope())
+                )
             )
             rates = {
                 c.id: min(
@@ -295,6 +324,7 @@ class Sender:
                     CampaignRecipient.campaign_id.in_(open_ids),
                     CampaignRecipient.status.in_(QUEUE_STATUSES),
                     CampaignRecipient.next_attempt_at <= now,
+                    self._recipient_scope(),
                 )
                 .order_by(CampaignRecipient.next_attempt_at, CampaignRecipient.id)
                 .limit(min(settings.worker_batch_size, available))
@@ -534,6 +564,9 @@ class Sender:
                 title="Requisição de envio inválida",
                 detail=str(exc)[:1000],
             )
+        scoped = await self._scope_refusal(session, row, campaign, recipient, contact)
+        if scoped is not None:
+            return scoped
         # Último passo da porta: a vaga do número, só se já estiver livre (o lock da linha vai até o commit).
         take = await self._limiter.try_take(
             session,
@@ -543,6 +576,9 @@ class Sender:
         )
         if not take.taken:
             return _Wait(take.wait_seconds, take.requested_at)
+        if not await self._take_post_budget(session, campaign):
+            # Teto de POSTs do executor restrito esgotado: nada autorizado; volta à fila sem tentativa.
+            return partial(self._release_many, [row], reason="teto de envios do executor restrito")
         snapshot = build_send_snapshot(recipient, campaign, template, request, now)
         recipient.send_snapshot = snapshot
         recipient.locked_at = now  # autoriza o POST: precisa estar no banco antes de o HTTP começar

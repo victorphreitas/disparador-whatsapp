@@ -1,5 +1,6 @@
 """Interface única dos provedores WhatsApp + utilitários HTTP compartilhados."""
 
+import re
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
@@ -223,6 +224,33 @@ def normalize_parameter_format(value: Any) -> ParameterFormat:
         raise InvalidProviderTemplate(f"parameter_format desconhecido: {value!r}") from None
 
 
+_PLACEHOLDER = re.compile(r"{{\s*([^}]*?)\s*}}")
+
+
+def infer_parameter_format(components: list[Any]) -> ParameterFormat | None:
+    """Formato dos parâmetros pelos componentes, para quando o provedor omite parameter_format.
+
+    A 360dialog (/v1/configs/templates) pode não mandar o campo em templates NAMED: o `example` vem com
+    `*_named_params` e os placeholders são nomes. Só nomes → NAMED; só números → POSITIONAL; misturado ou sem
+    placeholder → None (fica o padrão, e a validação do template aponta a inconsistência).
+    """
+    names: set[bool] = set()
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        example = component.get("example")
+        if isinstance(example, dict) and any(str(k).endswith("_named_params") for k in example):
+            names.add(True)
+        text = component.get("text")
+        if isinstance(text, str):
+            names.update(not p.isdigit() for p in _PLACEHOLDER.findall(text))
+    if names == {True}:
+        return ParameterFormat.NAMED
+    if names == {False}:
+        return ParameterFormat.POSITIONAL
+    return None
+
+
 def template_from_api(item: dict[str, Any]) -> ProviderTemplate:
     """Levanta InvalidProviderTemplate quando um campo crítico não pode ser interpretado."""
     quality = item.get("quality_score")
@@ -234,7 +262,11 @@ def template_from_api(item: dict[str, Any]) -> ProviderTemplate:
         language=str(item.get("language", "")),
         category=normalize_category(item.get("category")),
         status=normalize_status(item.get("status")),
-        parameter_format=normalize_parameter_format(item.get("parameter_format")),
+        parameter_format=(
+            normalize_parameter_format(item.get("parameter_format"))
+            if item.get("parameter_format") not in (None, "")
+            else infer_parameter_format(list(item.get("components") or [])) or ParameterFormat.POSITIONAL
+        ),
         components=list(item.get("components") or []),
         provider_template_id=str(item["id"]) if item.get("id") is not None else None,
         quality=str(quality) if quality else None,

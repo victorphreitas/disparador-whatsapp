@@ -28,6 +28,8 @@
 #   single-send-authorize ...  autoriza UM envio (T11 fechada; nada é enviado). Ex.: --template T --lang pt_BR
 #   single-send ...            faz o envio autorizado: abre a T11 SÓ num contêiner descartável deste comando
 #   single-send-show | single-send-revoke --authorization ID
+#   campaign-check|campaign-authorize|campaign-events|campaign-show|campaign-revoke --campaign ID
+#   campaign-run --campaign ID  executa a campanha restrita: T11 aberta SÓ num contêiner descartável
 #
 # Variáveis: PULSO_HOMOLOG_ENV (padrão /mnt/pulso-homolog/config/compose.env). PULSO_HOMOLOG_MOCK_LOCAL=1: pilha
 # persistente só com mock no volume da A6 (gate próprio; preflight inteiro; §4 do runbook).
@@ -1285,6 +1287,27 @@ cmd_single_send_authorize() { load; "${DC[@]}" run --rm tools python -m scripts.
 cmd_single_send_show() { load; "${DC[@]}" run --rm tools python -m scripts.single_send show; }
 cmd_single_send_revoke() { load; "${DC[@]}" run --rm tools python -m scripts.single_send revoke "$@"; }
 
+# Campanha restrita (docs/HOMOLOGACAO_LOCAL.md §6.2): allowlist, no máximo 2 envios, T11 só no executor.
+# check/authorize/events/show/revoke rodam no tools (sem saída para a internet, T11 fechada).
+RC=(python -m scripts.restricted_campaign)
+cmd_campaign_check() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" check "$@"; }
+cmd_campaign_authorize() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" authorize "$@"; }
+cmd_campaign_events() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" events "$@"; }
+cmd_campaign_show() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" show "$@"; }
+cmd_campaign_revoke() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" revoke "$@"; }
+
+cmd_campaign_run() {
+  load
+  local phrase
+  "${DC[@]}" ps --format '{{.Service}} {{.Health}}' | grep -q '^postgres healthy' || die "banco fora do ar"
+  say "ATENÇÃO: abre a trava T11 (WA_REAL_SEND_ENABLED=true) SÓ num contêiner descartável, para a campanha"
+  say "restrita autorizada: só os números da allowlist, no máximo 2 envios contados no banco. api e worker"
+  say "continuam com a trava fechada. Desfecho desconhecido NUNCA é repetido. Procedimento: HOMOLOGACAO_LOCAL §6.2."
+  read -r -p "Digite ABRIR T11 PARA A CAMPANHA RESTRITA para continuar: " phrase
+  [[ "$phrase" == "ABRIR T11 PARA A CAMPANHA RESTRITA" ]] || die "confirmação não digitada: nada foi enviado"
+  "${DC[@]}" run --rm --no-deps -e WA_REAL_SEND_ENABLED=true worker "${RC[@]}" run "$@"
+}
+
 cmd_single_send() {
   load
   local phrase
@@ -1329,6 +1352,12 @@ main() {
     single-send) cmd_single_send "$@" ;;
     single-send-show) cmd_single_send_show "$@" ;;
     single-send-revoke) cmd_single_send_revoke "$@" ;;
+    campaign-check) cmd_campaign_check "$@" ;;
+    campaign-authorize) cmd_campaign_authorize "$@" ;;
+    campaign-run) cmd_campaign_run "$@" ;;
+    campaign-events) cmd_campaign_events "$@" ;;
+    campaign-show) cmd_campaign_show "$@" ;;
+    campaign-revoke) cmd_campaign_revoke "$@" ;;
     *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; [[ -z "$cmd" ]] || exit 2 ;;
   esac
 }

@@ -135,9 +135,15 @@ def test_operation_script_guards() -> None:
     assert rule in allowed
     assert "up -d --no-build --wait" in text and " down --timeout 60" in text
     assert " down -v" not in text and "--volumes" not in text
-    # A T11 só abre no contêiner descartável do envio único, nunca no up.
-    assert text.count("-e WA_REAL_SEND_ENABLED=true") == 1  # o resto são mensagens ao operador
+    # A T11 só abre em contêiner descartável (envio único e executor da campanha restrita), nunca no up.
+    assert text.count("-e WA_REAL_SEND_ENABLED=true") == 2  # o resto são mensagens ao operador
     assert "run --rm --no-deps -e WA_REAL_SEND_ENABLED=true worker python -m scripts.single_send send" in text
+    assert 'run --rm --no-deps -e WA_REAL_SEND_ENABLED=true worker "${RC[@]}" run "$@"' in text
+    assert "RC=(python -m scripts.restricted_campaign)" in text
+    runner = _function(text, "cmd_campaign_run")
+    assert 'read -r -p "Digite ABRIR T11 PARA A CAMPANHA RESTRITA' in runner
+    for name in ("check", "authorize", "events", "show", "revoke"):
+        assert f'run --rm --no-deps tools "${{RC[@]}}" {name} "$@"' in _function(text, f"cmd_campaign_{name}")
     # O restore nunca escreve dados restaurados em disco: Postgres descartável sem rede e em tmpfs.
     assert "--network none" in text and "type=tmpfs,destination=/var/lib/postgresql/data" in text
     # Backup só sai cifrado e conferido.

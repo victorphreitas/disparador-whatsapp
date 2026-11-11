@@ -32,7 +32,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, WebhookAuthProfile
@@ -128,12 +128,13 @@ class EventProcessor:
         if self._fault is not None:
             await self._fault(stage, event_id)
 
-    async def process_one(self) -> bool:
+    async def process_one(self, *, only_id: int | None = None) -> bool:
+        """Um envelope pendente; only_id restringe a este evento (processamento restrito)."""
         now = self._clock()
         async with self._sessionmaker() as session, session.begin():
             row = await session.scalar(
                 select(WebhookEvent)
-                .where(pending_filter(now))
+                .where(pending_filter(now), WebhookEvent.id == only_id if only_id is not None else true())
                 .order_by(WebhookEvent.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
