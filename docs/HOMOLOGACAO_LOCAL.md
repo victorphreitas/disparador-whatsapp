@@ -647,17 +647,20 @@ Para, no futuro, enviar **exatamente uma** mensagem (template aprovado) para o W
 - **Atenção:** é uma exceção pontual à regra "abrir a T11 exige mudança revisada do compose" (D23/D24). Ela vale só
   para este teste, com autorização do Victor no próprio dia, e não substitui o Gate D.
 
-### 6.2 Campanha restrita: só Victor e Arede, no máximo 2 envios (decisão do Victor, 11/11/2026)
+### 6.2 Campanha restrita: só os participantes autorizados, no máximo 3 envios (decisões do Victor, 11/11/2026)
 
 Uma campanha criada pela interface, enviada só para os números digitados na autorização, com teto absoluto de
-2 POSTs. A T11 abre **só** no executor descartável; `api` e `worker` continuam com `false`. Script:
+3 POSTs (era 2; passou a 3 para Victor, Arede e Roberto, opção A de 11/11/2026). A T11 abre **só** no executor descartável; `api` e `worker` continuam com `false`. Script:
 `backend/scripts/restricted_campaign.py`.
 
 1. **Interface.**
-   - Crie e valide a campanha com template APROVADO e exatamente 2 linhas válidas.
-   - Os 2 contatos precisam de opt-in registrado com data. "sim" no CSV ou edição manual, com evidência.
+   - Crie e valide a campanha com template APROVADO e de 1 a 3 linhas válidas.
+   - Os contatos precisam de opt-in registrado com data. "sim" no CSV ou edição manual, com evidência.
    - **Iniciar.** Com a T11 fechada, nada sai: o worker permanente não reivindica nenhuma linha, e a campanha
      fica "Em andamento" com 0 enviadas.
+   - A revisão e o detalhe da campanha (provedor real, de rascunho a pausada) mostram o aviso "Envio real
+     automático desabilitado neste ambiente", lido de `GET /system/status` (trava fechada em todos os workers
+     ativos). O aviso só informa: o botão Iniciar continua igual.
 2. **`homolog.sh campaign-check --campaign ID`** (só leitura, dry-run). Mostra:
    - destinatários válidos, finais, status;
    - template e status dele;
@@ -668,7 +671,7 @@ Uma campanha criada pela interface, enviada só para os números digitados na au
    Termina em `PRONTA` ou `NÃO PRONTA` com os motivos.
 3. **`homolog.sh campaign-authorize --campaign ID --minutes 60`** (T11 fechada). Recusa:
    - campanha fora de `running`;
-   - menos de 1 ou mais de 2 linhas válidas;
+   - menos de 1 ou mais de 3 linhas válidas;
    - outra campanha agendada, rodando ou pausada;
    - opt-in sem data;
    - contato suprimido ou descadastrado;
@@ -689,7 +692,7 @@ Uma campanha criada pela interface, enviada só para os números digitados na au
    - A porta do sender confere tudo de sempre (opt-in, supressão, template, janela) e mais:
      - contato fora da allowlist → linha `skipped`, sem POST;
      - **teto**: um UPDATE condicionado em `system_status`, na mesma transação do `locked_at`, conta cada POST
-       autorizado (`sends_used < max_sends ≤ 2`). Esgotado, nada é autorizado.
+       autorizado (`sends_used < max_sends ≤ 3`). Esgotado, nada é autorizado.
    - 'unknown' nunca é repetido.
    - Termina em `finished` com o resumo.
 5. **`homolog.sh campaign-events --campaign ID --follow-minutes 60`** (contêiner `tools`, sem internet).

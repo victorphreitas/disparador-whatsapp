@@ -1,4 +1,4 @@
-"""Campanha restrita (scripts/restricted_campaign.py): allowlist, teto de 2 POSTs, T11 só no executor e
+"""Campanha restrita (scripts/restricted_campaign.py): allowlist, teto de 3 POSTs, T11 só no executor e
 processamento só dos eventos novos dos números autorizados.
 
 Dados sintéticos (bloco 98765-41xx), MockProvider contando chamadas, banco de teste. Nenhum HTTP real.
@@ -51,7 +51,8 @@ from tests.integration.test_worker import (
 
 ANA = "5521987654140"
 BIA = "5521987654141"
-CAIO = "5521987654142"  # nunca autorizado
+CAIO = "5521987654142"  # nunca autorizado, salvo nos testes de 3 participantes
+DUDA = "5521987654144"  # o 4º: sempre acima do teto
 CONFIRM = rc.CONFIRMATION
 
 
@@ -166,9 +167,10 @@ async def test_check_is_read_only_and_reports_two_recipients(
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ("three", r"3 destinatário\(s\) válido\(s\)"),
+        ("four", r"4 destinatário\(s\) válido\(s\): o teste aceita de 1 a 3"),
         ("other_running", "outras campanhas executáveis"),
         ("draft", "inicie pela interface"),
+        ("cancelled", "campanha em 'cancelled'"),
         ("no_opt_in_date", "sem opt-in registrado com data"),
         ("opted_out", "sem opt-in registrado com data"),
         ("suppressed", "descadastrado ou suprimido"),
@@ -184,13 +186,17 @@ async def test_authorize_refuses_unsafe_campaigns(
     change: str,
     reason: str,
 ) -> None:
-    phones = [ANA, BIA, CAIO] if change == "three" else [ANA, BIA]
+    phones = [ANA, BIA, CAIO, DUDA] if change == "four" else [ANA, BIA]
     campaign = await restricted(db_session, owner, oferta, phones)
     if change == "other_running":
         await make_campaign(db_session, owner, oferta, ["5521987654143"])
     if change == "draft":
         await db_session.execute(
             update(Campaign).where(Campaign.id == campaign.id).values(status=CampaignStatus.DRAFT)
+        )
+    if change == "cancelled":
+        await db_session.execute(
+            update(Campaign).where(Campaign.id == campaign.id).values(status=CampaignStatus.CANCELLED)
         )
     if change == "no_opt_in_date":
         await db_session.execute(update(Contact).where(Contact.phone_e164 == BIA).values(opt_in_at=None))
@@ -247,6 +253,61 @@ async def test_authorize_binds_exactly_the_typed_numbers(
     assert "allowlist" not in audit.data
     with pytest.raises(rc.Refused, match="já teve autorização"):
         await authorize(settings, sessionmaker, campaign.id)
+
+
+async def test_three_participants_are_checked_authorized_and_sent_once(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Teto atual (3, opção A de 11/11/2026): PRONTA, autoriza os 3 e cada um recebe um único POST."""
+    assert rc.MAX_SENDS == 3
+    campaign = await restricted(db_session, owner, oferta, [ANA, BIA, CAIO])
+    text = "\n".join(await rc.check(settings, sessionmaker, campaign.id))
+    assert "válidas=3" in text and "PRONTA para autorizar" in text
+    value = await authorize(settings, sessionmaker, campaign.id, ANA, BIA, CAIO)
+    assert value["max_sends"] == 3 and value["allowlist_last4"] == ["4140", "4141", "4142"]
+    summary, provider = await run(settings, sessionmaker, campaign.id)
+    assert len(provider.requests) == 3 and set(provider.calls.values()) == {1}
+    assert {r.to for r in provider.requests} == {ANA, BIA, CAIO}
+    assert summary["state"] == "finished" and summary["sends_used"] == 3
+    rows = await recipients_by_phone(db_session, campaign.id)
+    assert {r.status for r in rows.values()} == {RecipientStatus.SENT}
+    with pytest.raises(rc.Refused, match="não há autorização restrita pendente"):
+        await run(settings, sessionmaker, campaign.id)
+    assert len(provider.requests) == 3  # repetir o run não gera envio novo
+
+
+async def test_budget_above_code_ceiling_authorizes_no_post(
+    db_session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    owner: User,
+    oferta: Template,
+) -> None:
+    """Registro adulterado com max_sends 4: o UPDATE condicionado recusa (≤ MAX_SENDS) e nada sai."""
+    phones = [ANA, BIA, CAIO, DUDA]
+    campaign = await restricted(db_session, owner, oferta, phones)
+    allow = {rc.number_digest(settings, p) for p in phones}
+    db_session.add(
+        SystemStatus(
+            key=rc.key_of(campaign.id),
+            value={"state": "running", "allowlist": sorted(allow), "max_sends": 4, "sends_used": 0},
+        )
+    )
+    await db_session.commit()
+    provider = CountingProvider(settings)
+    sender = rc.RestrictedSender(
+        sessionmaker, provider, settings, clock=Clock(), campaign_id=campaign.id, allowlist=allow
+    )
+    for _ in range(3):
+        await sender.run_once()
+    assert provider.requests == []
+    rows = await recipients_by_phone(db_session, campaign.id)
+    assert all(r.status is RecipientStatus.QUEUED and r.attempts == 0 for r in rows.values())
+    assert (await record(db_session, campaign.id) or {})["sends_used"] == 0
 
 
 # ---------------- run ----------------

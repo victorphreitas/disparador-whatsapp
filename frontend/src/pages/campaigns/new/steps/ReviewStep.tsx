@@ -14,6 +14,7 @@ import { ListError, ListSkeleton } from '@/components/ListStates'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
+import { RealSendNotice } from '../../RealSendNotice'
 import { toServerCampaign } from '../campaignDetails'
 import { ConfigReview } from '../review/ConfigReview'
 import { CostSummary } from '../review/CostSummary'
@@ -118,6 +119,7 @@ export function ReviewStep({
             onRetry={() => void estimate.refetch()}
             onAdjust={() => onEdit(1, SECTION_IDS.budget)}
           />
+          <RealSendNotice campaign={campaign.data} />
           <ScheduleField state={state} dispatch={dispatch} />
           <RecipientPreview
             campaignId={campaign.data.id}

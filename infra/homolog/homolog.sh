@@ -1287,7 +1287,7 @@ cmd_single_send_authorize() { load; "${DC[@]}" run --rm tools python -m scripts.
 cmd_single_send_show() { load; "${DC[@]}" run --rm tools python -m scripts.single_send show; }
 cmd_single_send_revoke() { load; "${DC[@]}" run --rm tools python -m scripts.single_send revoke "$@"; }
 
-# Campanha restrita (docs/HOMOLOGACAO_LOCAL.md §6.2): allowlist, no máximo 2 envios, T11 só no executor.
+# Campanha restrita (docs/HOMOLOGACAO_LOCAL.md §6.2): allowlist, no máximo 3 envios, T11 só no executor.
 # check/authorize/events/show/revoke rodam no tools (sem saída para a internet, T11 fechada).
 RC=(python -m scripts.restricted_campaign)
 cmd_campaign_check() { load; "${DC[@]}" run --rm --no-deps tools "${RC[@]}" check "$@"; }
@@ -1301,7 +1301,7 @@ cmd_campaign_run() {
   local phrase
   "${DC[@]}" ps --format '{{.Service}} {{.Health}}' | grep -q '^postgres healthy' || die "banco fora do ar"
   say "ATENÇÃO: abre a trava T11 (WA_REAL_SEND_ENABLED=true) SÓ num contêiner descartável, para a campanha"
-  say "restrita autorizada: só os números da allowlist, no máximo 2 envios contados no banco. api e worker"
+  say "restrita autorizada: só os números da allowlist, no máximo 3 envios contados no banco. api e worker"
   say "continuam com a trava fechada. Desfecho desconhecido NUNCA é repetido. Procedimento: HOMOLOGACAO_LOCAL §6.2."
   read -r -p "Digite ABRIR T11 PARA A CAMPANHA RESTRITA para continuar: " phrase
   [[ "$phrase" == "ABRIR T11 PARA A CAMPANHA RESTRITA" ]] || die "confirmação não digitada: nada foi enviado"

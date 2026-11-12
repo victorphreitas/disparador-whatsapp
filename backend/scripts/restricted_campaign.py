@@ -1,4 +1,4 @@
-"""Campanha restrita da homologação: UMA campanha, só para os números da allowlist, no máximo 2 POSTs.
+"""Campanha restrita da homologação: UMA campanha, só para os números da allowlist, no máximo 3 POSTs.
 
 Fluxo (docs/HOMOLOGACAO_LOCAL.md §6.2):
 1. A campanha é criada, validada e iniciada pela interface. Com a T11 fechada, nada sai: o worker permanente
@@ -9,7 +9,7 @@ Fluxo (docs/HOMOLOGACAO_LOCAL.md §6.2):
    confirma. O banco guarda só o HMAC dos números (chave JWT_SECRET), os finais, o teto e o corte de eventos.
 4. `run --campaign ID`: num contêiner descartável com a T11 aberta SÓ nele. Consome a autorização com commit
    antes de qualquer POST, envia só as linhas desta campanha cujos contatos estão na allowlist e conta cada
-   POST no Postgres, na própria porta do sender e na mesma transação do locked_at. O teto nunca passa de 2.
+   POST no Postgres, na própria porta do sender e na mesma transação do locked_at. O teto nunca passa de 3.
 5. `events --campaign ID`: processa só eventos NOVOS (id acima do corte da autorização), do campo `messages`,
    em que todo evento lógico é de um número da allowlist: mensagens recebidas (opt-out incluso) e status.
    Histórico, smb_app_state_sync, ecos, eventos antigos e outros clientes ficam pendentes, sem toque.
@@ -54,7 +54,7 @@ from scripts import send_test
 
 KEY_PREFIX = "restricted_campaign:"
 ENTITY = "restricted_campaign"
-MAX_SENDS = 2  # teto absoluto, no código: nenhuma autorização passa disso
+MAX_SENDS = 3  # teto absoluto, no código: nenhuma autorização passa disso
 MAX_MINUTES = 120
 EVENTS_VALID_HOURS = 72  # por quanto tempo depois da autorização o `events` aceita processar
 CONFIRMATION = "AUTORIZO A CAMPANHA RESTRITA"

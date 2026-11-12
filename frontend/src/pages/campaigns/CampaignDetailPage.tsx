@@ -20,6 +20,7 @@ import { CampaignStatusBadge } from './CampaignStatusBadge'
 import { FailuresTab } from './FailuresTab'
 import { FunnelTab } from './FunnelTab'
 import { ALL_RECIPIENT_STATUSES } from './labels'
+import { RealSendNotice } from './RealSendNotice'
 import { RecipientsTab } from './RecipientsTab'
 
 function approval({ approved_by_name: name, approved_at: at, approved_by: id }: Campaign): string {
@@ -85,6 +86,8 @@ function CampaignDetail({ campaign }: { campaign: Campaign }) {
           <AlertDescription>{campaign.pause_reason}</AlertDescription>
         </Alert>
       )}
+
+      <RealSendNotice campaign={campaign} />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
