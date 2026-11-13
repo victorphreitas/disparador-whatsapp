@@ -16,6 +16,10 @@
 #   watch [segundos]           vigia contínua com alerta na área de trabalho (padrão 60 s)
 #   backup                     pg_dump + pacote de configuração, cifrados (GPG, 2+ chaves), SHA-256 e cópia fora
 #   restore-check <arquivo>    restaura um backup cifrado num Postgres descartável em RAM e compara contagens
+#   backup-local               EXCEÇÃO (só receive-only, T11 fechada, fila parada): pg_dump SÓ no LUKS, sem GPG e
+#                              sem cópia fora da máquina; nunca conta como backup oficial (§8.3 do runbook)
+#   restore-check-local <arq>  restaura o backup local num Postgres descartável em RAM, compara com o banco em uso
+#                              e grava o atestado <arq>.verified, único jeito de o migrate aceitar a exceção
 #   restore <arquivo> [--dry-run]  restauração REAL no banco da homologação (confirmação digitada; §8.1)
 #   restore-drop-previous <db> apaga o banco anterior preservado pelo restore (confirmação digitada)
 #   config-restore <arq> <dir> recupera o pacote de configuração num diretório novo do volume cifrado (§8.2)
@@ -772,6 +776,265 @@ latest_backup_age_min() {
   echo $((($(date +%s) - $(stat -c %Y "$latest")) / 60))
 }
 
+# ---------- Exceção operacional: backup só no LUKS (decisão do Victor, 13/11/2026) ----------
+# Sem o disco externo e sem as chaves GPG (A8/A9), a única cópia do banco fica no próprio volume cifrado. Só existe
+# no receive-only, onde a cópia única no LUKS já é RISCO ACEITO (tolerable_copy), e NUNCA conta como backup
+# oficial: latest_backup_age_min só olha backups/pulso-*.dump.gpg. O migrate só aceita a exceção com o arquivo
+# nomeado em PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION, atestado pelo restore-check-local, com menos de 60 min e com a
+# frase digitada. Cada uso fica em logs/exceptions.log. Nada do dump passa pelo terminal, pelos logs do Docker
+# (--log-driver none) ou por diretório fora do LUKS; as mensagens de erro do pg_dump/pg_restore, que podem citar
+# valores, vão para logs/ no volume cifrado (0600).
+LOCAL_BACKUP_DIR_NAME=backups-local
+LOCAL_BACKUP_MAX_AGE_S=3600
+LOCAL_BACKUP_PHRASE="MIGRAR SEM COPIA FORA DA MAQUINA"
+# Só recebem linhas enquanto o webhook está aberto (T11 fechada, processador desligado): no restore-check-local o
+# banco em uso pode ter MAIS linhas que o backup, nunca menos. Nas demais tabelas a contagem é exata.
+APPEND_ONLY_TABLES=" webhook_events webhook_raw_bodies audit_logs "
+TABLE_TOTAL_SQL="SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'"
+# Uma linha por tabela do schema public com a contagem exata (não a estatística). Não lê conteúdo.
+TABLE_COUNTS_SQL="SELECT c.relname || ' ' || (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname"
+# Impressão digital do schema: colunas, tipos, nulos, padrões, restrições e índices (sem dono nem privilégio).
+SCHEMA_MD5_SQL="SELECT md5(string_agg(x, E'\n' ORDER BY x)) FROM (SELECT concat_ws('|', 'col', table_name, column_name, data_type, is_nullable, column_default) AS x FROM information_schema.columns WHERE table_schema = 'public' UNION ALL SELECT concat_ws('|', 'con', conrelid::regclass::text, conname, pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace UNION ALL SELECT concat_ws('|', 'idx', tablename, indexdef) FROM pg_indexes WHERE schemaname = 'public') s"
+# Estado operacional dos destinatários, comparado só por hash (nenhum valor sai do banco).
+RECIPIENTS_MD5_SQL="SELECT md5(coalesce(string_agg(concat_ws('|', id, campaign_id, contact_id, status, attempts, wamid, last_error_code, last_error_title, pricing_category, deferred_count, endpoint_used, next_attempt_at, locked_at), ',' ORDER BY id), '')) FROM campaign_recipients"
+# Fila parada: nenhuma reserva ou POST autorizado ('sending', locked_at), nenhum 'unknown' e nenhuma campanha running.
+SEND_IDLE_SQL="SELECT (SELECT count(*) FROM campaign_recipients WHERE status IN ('sending', 'unknown') OR locked_at IS NOT NULL) || ' ' || (SELECT count(*) FROM campaigns WHERE status = 'running')"
+
+local_backup_dir() { printf '%s/%s' "$REAL_ROOT" "$LOCAL_BACKUP_DIR_NAME"; }
+
+# Para cada contêiner do projeto em execução: "<nome> <CHAVE>=<valor>" SÓ da T11 e do escopo do go-live. O resto
+# do ambiente (segredos) só passa pelo pipe e nunca é impresso. Os testes substituem esta função.
+container_send_env() {
+  local project cid name
+  project=$(envval "$ENV_FILE" PULSO_PROJECT)
+  for cid in $(docker ps -q --filter "label=com.docker.compose.project=${project}"); do
+    name=$(docker inspect -f '{{.Name}}' "$cid")
+    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" |
+      awk -v n="${name#/}" -F= '$1 == "WA_REAL_SEND_ENABLED" || $1 == "WA_SEND_CAMPAIGN_IDS" {print n " " $0}'
+  done
+}
+
+# A T11 fechada nos contêineres que estão rodando de verdade, não só na configuração: nenhum com
+# WA_REAL_SEND_ENABLED diferente de false, nenhum com escopo de go-live, e o worker com false explícito.
+real_send_closed_gate() {
+  local lines open worker
+  lines=$(container_send_env) || die "não foi possível ler o ambiente dos contêineres do projeto"
+  open=$(awk '{k = substr($2, 1, index($2, "=") - 1); v = substr($2, index($2, "=") + 1)}
+    (k == "WA_REAL_SEND_ENABLED" && v != "false") || (k == "WA_SEND_CAMPAIGN_IDS" && v != "") {print $1 ":" k}' <<<"$lines")
+  [[ -z "$open" ]] || die "T11 aberta ou go-live ativo em contêiner em execução: $(tr '\n' ' ' <<<"$open")"
+  for worker in $(awk '$1 ~ /-worker-[0-9]+$/ {print $1}' <<<"$lines" | sort -u) \
+    $(docker_running_workers); do
+    grep -qx "$worker WA_REAL_SEND_ENABLED=false" <<<"$lines" ||
+      die "worker $worker sem WA_REAL_SEND_ENABLED=false explícito: T11 não comprovada"
+  done
+  ok "T11 fechada nos contêineres em execução (worker com WA_REAL_SEND_ENABLED=false, sem escopo de go-live)"
+}
+
+# Workers do projeto em execução (nome), para exigir a T11 explícita mesmo se a variável faltar no ambiente.
+docker_running_workers() {
+  docker ps --filter "label=com.docker.compose.project=$(envval "$ENV_FILE" PULSO_PROJECT)" \
+    --filter "label=com.docker.compose.service=worker" --format '{{.Names}}'
+}
+
+send_idle_gate() {
+  local idle
+  idle=$(psql_admin "$SEND_IDLE_SQL") || die "não foi possível conferir a fila de envio"
+  [[ "$idle" == "0 0" ]] ||
+    die "fila não está parada (linhas sending/unknown/locked_at e campanhas running: $idle): nada foi feito"
+  ok "fila parada: nenhuma linha sending, unknown ou com POST autorizado; nenhuma campanha running"
+}
+
+# Tudo o que a exceção exige, conferido de novo a cada comando (o estado pode mudar entre eles).
+local_backup_gate() {
+  local flag dir
+  [[ "${PULSO_HOMOLOG_RECEIVE_ONLY:-}" == "1" ]] ||
+    die "backup local é exceção do receive-only (PULSO_HOMOLOG_RECEIVE_ONLY=1); fora dele use homolog.sh backup"
+  for flag in PULSO_HOMOLOG_SYNTHETIC PULSO_HOMOLOG_ALLOW_UNENCRYPTED PULSO_HOMOLOG_SKIP_PREFLIGHT PULSO_HOMOLOG_MOCK_LOCAL; do
+    [[ -z "${!flag:-}" ]] || die "$flag definido: o backup local não se combina com outros modos"
+  done
+  [[ "$(realpath -m -- "$ROOT")" == "$REAL_ROOT" ]] || die "PULSO_HOMOLOG_ROOT=$ROOT: o backup local só vale em $REAL_ROOT"
+  init_volume_gate "$REAL_ROOT" # o volume da A6, montado e com a identidade completa (morre se não for)
+  FAILURES=0
+  encryption_gate
+  ((FAILURES == 0)) || die "caminhos de dados fora do volume cifrado: backup local recusado"
+  dir=$(local_backup_dir)
+  [[ ! -L "$dir" ]] || die "$dir é link simbólico"
+  (umask 077 && mkdir -p -- "$dir")
+  [[ "$(realpath -e -- "$dir")" == "$dir" ]] || die "$dir tem link simbólico num componente"
+  [[ "$(stat -c %u -- "$dir")" == "$EUID" ]] || die "$dir não pertence ao usuário atual"
+  chmod 0700 -- "$dir"
+  [[ "$(encrypted_mount "$dir")" == "$(encrypted_mount "$REAL_ROOT")" ]] || die "$dir fora do volume cifrado"
+  real_send_closed_gate
+  send_idle_gate
+}
+
+# Caminho canônico de um backup local, conferido: em backups-local, nome pulso-<UTC>.local.dump, SHA-256 confere.
+local_backup_file() {
+  local file dir
+  dir=$(local_backup_dir)
+  file=$(realpath -e -- "$1" 2>/dev/null) || die "arquivo não encontrado: $1"
+  [[ "$(dirname -- "$file")" == "$dir" && "$(basename -- "$file")" =~ ^pulso-[0-9]{8}T[0-9]{6}Z\.local\.dump$ ]] ||
+    die "esperado um pulso-<UTC>.local.dump em $dir (recebido: $1)"
+  [[ -f "$file" && -f "$file.sha256" && ! -L "$file.sha256" ]] || die "sem $file.sha256: integridade não verificável"
+  (cd "$dir" && sha256sum -c --quiet "$(basename -- "$file").sha256" >/dev/null 2>&1) ||
+    die "SHA-256 não confere: $(basename -- "$file") está corrompido ou foi trocado"
+  printf '%s' "$file"
+}
+
+# Índice do dump (só nomes de objetos, nunca dados), lido num contêiner sem rede, só leitura e sem log.
+dump_toc() {
+  docker run --rm --network none --read-only --log-driver none \
+    --mount type=bind,source="$1",destination=/backup.dump,readonly "$PG_IMAGE" pg_restore --list /backup.dump 2>/dev/null
+}
+
+cmd_backup_local() {
+  load
+  local_backup_gate
+  local dir ts out err db started toc listed tables
+  dir=$(local_backup_dir)
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  out="$dir/pulso-${ts}.local.dump"
+  err="$REAL_ROOT/logs/backup-local-${ts}.err"
+  db=$(envval "$ENV_FILE" POSTGRES_DB)
+  started=$(date +%s)
+  # pg_dump -Fc: um snapshot único e consistente. O fluxo vai do pipe do exec direto ao arquivo 0600 no LUKS; nada
+  # passa pelo terminal. Autenticação pelo socket local do contêiner: nenhuma senha.
+  if ! (umask 077 && "${DC[@]}" exec -T postgres pg_dump -U pulso_admin -d "$db" -Fc --no-password >"$out.partial" 2>"$err"); then
+    rm -f -- "$out.partial"
+    die "pg_dump falhou: nada foi gravado (mensagens em $err, no volume cifrado)"
+  fi
+  [[ -s "$out.partial" ]] || { rm -f -- "$out.partial"; die "pg_dump vazio: nada foi gravado"; }
+  # Completo: o índice lê o arquivo até o fim e tem os dados de todas as tabelas do banco em uso.
+  toc=$(dump_toc "$out.partial") || { rm -f -- "$out.partial"; die "dump ilegível ou truncado: nada foi gravado"; }
+  listed=$(grep -c ' TABLE DATA public ' <<<"$toc" || true)
+  tables=$(psql_admin "$TABLE_TOTAL_SQL")
+  [[ "$listed" == "$tables" ]] || { rm -f -- "$out.partial"; die "dump incompleto: dados de $listed de $tables tabelas"; }
+  mv -- "$out.partial" "$out"
+  (cd "$dir" && sha256sum "$(basename -- "$out")" >"$(basename -- "$out").sha256")
+  chmod 0400 -- "$out" "$out.sha256"
+  [[ -s "$err" ]] || rm -f -- "$err"
+  warn "backup LOCAL: única cópia, no próprio volume da homologação. NÃO há proteção fora da máquina."
+  say "Backup local: $out ($(du -h -- "$out" | cut -f1), $tables tabelas, $(($(date +%s) - started)) s)"
+  say "Próximo passo obrigatório: homolog.sh restore-check-local $out"
+}
+
+# Tabelas fora de APPEND_ONLY_TABLES batem exatamente; as append-only podem ter mais linhas em uso, nunca menos.
+compare_table_counts() { # compare_table_counts <restaurado> <em uso>
+  local restored=$1 live=$2 table n live_n bad=0
+  [[ "$(awk '{print $1}' <<<"$restored")" == "$(awk '{print $1}' <<<"$live")" ]] || { warn "conjunto de tabelas diferente"; bad=1; }
+  while read -r table n; do
+    [[ -n "$table" ]] || continue
+    live_n=$(awk -v t="$table" '$1 == t {print $2}' <<<"$live")
+    if [[ -z "$live_n" ]]; then
+      warn "tabela $table só existe no backup"; bad=1
+    elif [[ "$APPEND_ONLY_TABLES" == *" $table "* ]]; then
+      ((live_n >= n)) || { warn "$table: $n linhas no backup e $live_n em uso (menos em uso)"; bad=1; }
+    elif [[ "$live_n" != "$n" ]]; then
+      warn "$table: $n linhas no backup e $live_n em uso"; bad=1
+    fi
+  done <<<"$restored"
+  return "$bad"
+}
+
+cmd_restore_check_local() {
+  load
+  local_backup_gate
+  local file sha ts err name started elapsed ready v_rev v_counts v_tables v_schema v_rec l_counts l_tables l_schema l_rec
+  file=$(local_backup_file "${1:?informe o arquivo pulso-<UTC>.local.dump}") || exit 1
+  sha=$(cut -d' ' -f1 <"$file.sha256")
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  err="$REAL_ROOT/logs/restore-check-local-${ts}.err"
+  name="pulso-homolog-restore-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  RESTORE_CONTAINER=$name
+  trap 'docker rm -f "$RESTORE_CONTAINER" >/dev/null 2>&1 || true' EXIT
+  # Postgres isolado: sem rede, dados só em RAM (tmpfs), sem log do Docker, o dump montado somente leitura. Nada
+  # restaurado toca o disco e nada passa por stdin/stdout. Mesma imagem do Postgres em uso.
+  docker run -d --name "$name" --network none --log-driver none \
+    --mount type=tmpfs,destination=/var/lib/postgresql/data,tmpfs-size="${PULSO_RESTORE_TMPFS:-4g}" \
+    --mount type=bind,source="$file",destination=/backup.dump,readonly \
+    -e POSTGRES_PASSWORD=restore -e POSTGRES_DB=restore "$PG_IMAGE" >/dev/null || die "Postgres descartável não subiu"
+  ready=0
+  for _ in $(seq 1 60); do docker exec "$name" pg_isready -U postgres -d restore >/dev/null 2>&1 && { ready=1; break; }; sleep 1; done
+  ((ready)) || die "Postgres descartável não ficou pronto"
+  started=$(date +%s)
+  # Restauração efetiva, não só o índice: tabelas, dados, índices e restrições (FK e CHECK validados na carga),
+  # numa única transação; qualquer erro aborta.
+  if ! (umask 077 && docker exec "$name" pg_restore -U postgres -d restore --no-owner --no-acl --exit-on-error \
+    --single-transaction /backup.dump >/dev/null 2>"$err"); then
+    die "pg_restore falhou: este backup NÃO serve para recuperação (mensagens em $err, no volume cifrado)"
+  fi
+  [[ -s "$err" ]] || rm -f -- "$err"
+  elapsed=$(($(date +%s) - started))
+  rq() { docker exec "$RESTORE_CONTAINER" psql -U postgres -d restore -X -v ON_ERROR_STOP=1 -Atc "$1"; }
+  v_rev=$(rq "SELECT version_num FROM alembic_version")
+  v_counts=$(rq "$COUNTS_SQL")
+  v_tables=$(rq "$TABLE_COUNTS_SQL")
+  v_schema=$(rq "$SCHEMA_MD5_SQL")
+  v_rec=$(rq "$RECIPIENTS_MD5_SQL")
+  l_counts=$(psql_admin "$COUNTS_SQL")
+  l_tables=$(psql_admin "$TABLE_COUNTS_SQL")
+  l_schema=$(psql_admin "$SCHEMA_MD5_SQL")
+  l_rec=$(psql_admin "$RECIPIENTS_MD5_SQL")
+  say "Restaurado em ${elapsed} s: $(grep -c . <<<"$v_tables") tabelas"
+  say "Backup (revisão, eventos, bytes, divergentes, mensagens): $v_counts"
+  say "Em uso                                                  : $l_counts"
+  [[ -n "$v_rev" && "$v_rev" == "${l_counts%% *}" ]] || die "revisão do backup (${v_rev:-?}) diferente do banco em uso"
+  [[ "$(cut -d' ' -f4 <<<"$v_counts")" == "0" ]] || die "bytes de webhook com SHA-256 divergente no backup"
+  [[ "$v_schema" == "$l_schema" ]] || die "schema restaurado diferente do banco em uso"
+  [[ "$v_rec" == "$l_rec" ]] || die "destinatários de campanha diferentes do banco em uso: refaça o backup-local"
+  compare_table_counts "$v_tables" "$l_tables" || die "contagens por tabela divergentes: o backup não é atestado"
+  (
+    umask 077
+    {
+      say "atestado=restore-check-local"
+      say "verificado_utc=$(utc)"
+      say "arquivo=$(basename -- "$file")"
+      say "sha256=$sha"
+      say "revisao=$v_rev"
+      say "contagens=$v_counts"
+      say "tabelas=$(grep -c . <<<"$v_tables")"
+      say "schema_md5=$v_schema"
+      say "destinatarios_md5=$v_rec"
+      say "restaurado_em_s=$elapsed"
+      say "fora_da_maquina=NAO"
+    } >"$file.verified.partial"
+  )
+  mv -- "$file.verified.partial" "$file.verified"
+  chmod 0400 -- "$file.verified"
+  ok "restauração efetiva e comparação com o banco em uso OK; atestado: $file.verified"
+  say "O Postgres descartável é apagado agora (dados só em RAM)."
+}
+
+# Exceção do migrate. Confere de novo o volume, a T11 e a fila; o arquivo (lugar, nome e SHA-256); o atestado do
+# MESMO SHA; a idade (< 60 min); que schema e destinatários não mudaram desde o atestado; e a frase digitada.
+local_backup_exception() { # local_backup_exception <arquivo>
+  local file sha cert age_s phrase l_schema l_rec
+  local_backup_gate
+  file=$(local_backup_file "$1") || exit 1
+  sha=$(cut -d' ' -f1 <"$file.sha256")
+  cert="$file.verified"
+  [[ -f "$cert" && ! -L "$cert" ]] || die "exceção recusada: $(basename -- "$file") sem atestado do restore-check-local"
+  if ! grep -qx 'atestado=restore-check-local' "$cert" || ! grep -qx "sha256=$sha" "$cert"; then
+    die "exceção recusada: o atestado não corresponde a este arquivo"
+  fi
+  (($(stat -c %Y -- "$cert") >= $(stat -c %Y -- "$file"))) || die "exceção recusada: atestado anterior ao arquivo"
+  age_s=$(($(date +%s) - $(stat -c %Y -- "$file")))
+  ((age_s >= 0 && age_s < LOCAL_BACKUP_MAX_AGE_S)) ||
+    die "exceção recusada: backup local com $((age_s / 60)) min (precisa ter menos de $((LOCAL_BACKUP_MAX_AGE_S / 60)))"
+  l_schema=$(psql_admin "$SCHEMA_MD5_SQL")
+  grep -qx "schema_md5=$l_schema" "$cert" || die "exceção recusada: o schema mudou desde o atestado"
+  l_rec=$(psql_admin "$RECIPIENTS_MD5_SQL")
+  grep -qx "destinatarios_md5=$l_rec" "$cert" ||
+    die "exceção recusada: destinatários mudaram desde o atestado; refaça backup-local e restore-check-local"
+  warn "EXCEÇÃO: migration com backup SÓ no LUKS ($(basename -- "$file"), $((age_s / 60)) min). NÃO há cópia fora da máquina."
+  phrase="$LOCAL_BACKUP_PHRASE $(basename -- "$file")"
+  exec 3<&0
+  confirm "$phrase"
+  (umask 077 && printf '%s migrate exceção=backup-local arquivo=%s sha256=%s idade_min=%s usuario=%s\n' \
+    "$(utc)" "$(basename -- "$file")" "$sha" "$((age_s / 60))" "$(id -un)" >>"$REAL_ROOT/logs/exceptions.log")
+  ok "exceção confirmada e registrada em $REAL_ROOT/logs/exceptions.log"
+}
+
 cmd_migrate() {
   strict_preflight
   "${DC[@]}" up -d --no-build --wait postgres
@@ -781,7 +1044,10 @@ cmd_migrate() {
     events=$(psql_admin "SELECT count(*) FROM webhook_events")
   fi
   if ((events > 0)) && (($(latest_backup_age_min) > BACKUP_MAX_AGE_MIN)); then
-    die "banco com ${events} evento(s) e sem backup dos últimos ${BACKUP_MAX_AGE_MIN} min: rode homolog.sh backup antes"
+    # Padrão: sem backup oficial recente, recusa. A exceção só vale nomeada, atestada e digitada.
+    [[ -n "${PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION:-}" ]] ||
+      die "banco com ${events} evento(s) e sem backup dos últimos ${BACKUP_MAX_AGE_MIN} min: rode homolog.sh backup antes"
+    local_backup_exception "$PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION"
   fi
   "${DC[@]}" run --rm migrate
   "${DC[@]}" run --rm migrate current
@@ -1400,6 +1666,8 @@ main() {
     status) cmd_status "$@" ;;
     watch) cmd_watch "$@" ;;
     backup) cmd_backup "$@" ;;
+    backup-local) cmd_backup_local "$@" ;;
+    restore-check-local) cmd_restore_check_local "$@" ;;
     restore-check) cmd_restore_check "$@" ;;
     restore) cmd_restore "$@" ;;
     restore-drop-previous) cmd_restore_drop_previous "$@" ;;

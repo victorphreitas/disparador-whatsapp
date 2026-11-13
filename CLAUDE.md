@@ -32,6 +32,10 @@ make ngrok
   template seguidos, 130429 repetido) e alertas ficam no Postgres (system_status), nunca em memória.
   GET /system/status mostra o estado global; o que for só a config da API vem rotulado como tal.
 
+- Homologação: o backup oficial é `homolog.sh backup` (GPG 2+ chaves e cópia fora da máquina). Exceção só no
+  receive-only: `backup-local` + `restore-check-local` + `PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION` no `migrate`, com
+  frase digitada (docs/HOMOLOGACAO_LOCAL.md §8.3); nunca conta como backup oficial.
+
 ## Regras invioláveis
 1. Nunca commitar segredos. Toda config vem de app/core/config.py (Settings). Toda variável nova entra no
    backend/.env.example com comentário em português.

@@ -864,6 +864,51 @@ guardar os bytes, não de saber lê-los. O leitor do Hub (HS2) fica para depois,
    - O Postgres novo nasce com as senhas da config recuperada, e o restore troca o banco vazio pelo do dump.
 5. Cofre: `vault-restore` de cada SHA do manifesto (§7).
 
+### 8.3 Backup local excepcional (decisão do Victor, 13/11/2026)
+
+Exceção para migrar o banco **sem o disco externo e sem as chaves GPG** (A8/A9 pendentes). A cópia fica **só no
+LUKS**: **não há proteção fora da máquina**. Não substitui o `homolog.sh backup`, que continua o padrão e o único
+backup oficial; o `latest_backup_age_min` ignora `backups-local/`.
+
+```bash
+export PULSO_HOMOLOG_RECEIVE_ONLY=1
+infra/homolog/homolog.sh backup-local                               # → backups-local/pulso-<UTC>.local.dump
+infra/homolog/homolog.sh restore-check-local <arquivo .local.dump>  # → <arquivo>.verified
+PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION=<arquivo .local.dump> infra/homolog/homolog.sh migrate
+# digitar: MIGRAR SEM COPIA FORA DA MAQUINA pulso-<UTC>.local.dump
+```
+
+- **Gate de cada um dos três comandos** (conferido de novo a cada comando):
+  - receive-only, sem modo sintético, sem cifra ou mock-local;
+  - `/mnt/pulso-homolog` montado no volume da A6 (identidade completa) e todos os caminhos de dados nele;
+  - `backups-local/` 0700, sem link, no mesmo volume;
+  - T11 fechada **nos contêineres em execução**, não só na configuração: nenhum com `WA_REAL_SEND_ENABLED`
+    diferente de `false`, nenhum com escopo de go-live, e o worker com `false` explícito;
+  - fila parada: nenhuma linha `sending`, `unknown` ou com `locked_at`, nenhuma campanha `running`.
+- **`backup-local`:**
+  - `pg_dump -Fc` (snapshot único) do pipe do `exec` direto para um arquivo 0600 no volume; nada passa pelo
+    terminal. Depois 0400, com `.sha256`;
+  - completo: o índice, lido num contêiner sem rede, só leitura e sem log, precisa ter os dados de todas as
+    tabelas do banco. Falha ou dump vazio: nada fica gravado.
+- **`restore-check-local`:**
+  - restauração **efetiva** (`pg_restore --single-transaction --exit-on-error`: dados, índices, FK e CHECK) num
+    Postgres sem rede, dados em tmpfs, sem log do Docker, com o dump montado só leitura;
+  - compara com o banco em uso: revisão, bytes de webhook com SHA-256 divergente (0), impressão digital do schema,
+    hash de todos os destinatários e a contagem exata de cada tabela. Só `webhook_events`, `webhook_raw_bodies` e
+    `audit_logs` podem ter mais linhas em uso, nunca menos;
+  - só então grava o atestado `<arquivo>.verified` (0400).
+- **Exceção do `migrate`:**
+  - sem `PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION`, nada muda: recusa sem backup oficial recente;
+  - com ela: o gate de novo, o arquivo em `backups-local/` com SHA-256 conferido, atestado do mesmo SHA, backup com
+    **menos de 60 min**, schema e destinatários iguais aos do atestado, e a frase digitada;
+  - cada uso fica em `logs/exceptions.log`.
+- **Erros do `pg_dump`/`pg_restore`**, que podem citar valores, vão para `logs/*.err` (0600, no LUKS), nunca
+  para o terminal.
+- **Recuperação:** o `homolog.sh restore` **não** aceita o backup local (exige o oficial). Restaurar dele é
+  manual, com autorização expressa, nos mesmos passos do §8.1. Webhooks recebidos depois do dump não estão nele.
+- **Depois da A8/A9:** `homolog.sh backup` oficial e apagar o `backups-local/` (`chmod u+w` antes do `rm`).
+- **Testes:** `backend/tests/unit/test_homolog_local_backup.py`.
+
 ## 9. Riscos da máquina local e medidas mínimas
 
 ### 9.1 Onde um dado pode ficar fora do LUKS (auditoria do B3, 08/11/2026)
