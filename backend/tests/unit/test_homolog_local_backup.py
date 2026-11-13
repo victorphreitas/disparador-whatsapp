@@ -78,7 +78,22 @@ encrypted_mount() {
   esac
 }
 container_send_env() { [[ -z "${FAKE_CONTAINERS:-}" ]] || printf '%s\n' "$FAKE_CONTAINERS"; }
-strict_preflight() { load; echo "PREFLIGHT_OK"; }
+strict_preflight() {
+  # Só o trecho do cmd_preflight que decide o modo e as cópias, com o tolerable_copy REAL.
+  # FAKE_NO_COPY=1 (padrão) = a máquina de hoje: sem PULSO_VAULT_RECIPIENTS e sem PULSO_OFFSITE_DIR.
+  load
+  FAILURES=0 MOCK_LOCAL_MODE=0 RECEIVE_ONLY_MODE=0
+  [[ "${PULSO_HOMOLOG_RECEIVE_ONLY:-}" != "1" ]] || RECEIVE_ONLY_MODE=1
+  if [[ "${FAKE_NO_COPY:-1}" == 1 ]]; then
+    tolerable_copy "destinatários GPG: PULSO_VAULT_RECIPIENTS vazio."
+    tolerable_copy "PULSO_OFFSITE_DIR vazio ou indisponível"
+  fi
+  if ((FAILURES > 0)); then
+    echo "Pré-verificação: ${FAILURES} falhas."
+    die "pré-verificação falhou: nada foi iniciado"
+  fi
+  echo "PREFLIGHT_OK"
+}
 psql_admin() {
   case "$1" in
     "$SEND_IDLE_SQL") echo "${FAKE_IDLE:-0 0}" ;;
@@ -190,7 +205,7 @@ def fingerprint(lines: str) -> str:
     return proc.stdout.strip()
 
 
-def run(root: Path, *args: str, stdin: str = "", **extra: str) -> tuple[int, str]:
+def run(root: Path, *args: str, stdin: str = "", **extra: str | None) -> tuple[int, str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/tmp"),
@@ -213,10 +228,10 @@ def run(root: Path, *args: str, stdin: str = "", **extra: str) -> tuple[int, str
         "SCHEMA_RESTORED": SCHEMA_RESTORED,
         **extra,
     }
-    env = {k: v for k, v in env.items() if v is not None}
+    clean: dict[str, str] = {k: v for k, v in env.items() if v is not None}
     proc = subprocess.run(
         [BASH, "-c", HARNESS, "harness", *args],
-        env=env,
+        env=clean,
         input=stdin,
         capture_output=True,
         text=True,
@@ -252,7 +267,7 @@ def phrase(dump: Path) -> str:
     return f"MIGRAR SEM COPIA FORA DA MAQUINA {dump.name}\n"
 
 
-def migrate(root: Path, dump: Path | str | None, stdin: str = "", **extra: str) -> tuple[int, str]:
+def migrate(root: Path, dump: Path | str | None, stdin: str = "", **extra: str | None) -> tuple[int, str]:
     if dump is not None:
         extra["PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION"] = str(dump)
     return run(root, "migrate", stdin=stdin, **extra)
@@ -626,4 +641,43 @@ def test_confirmation_survives_docker_commands_that_read_stdin(root: Path) -> No
     rc, out = migrate(root, dump, stdin=phrase(dump), FAKE_EAT_STDIN="1")
     assert rc == 0 and "MIGRATE_RAN" in out, out
     rc, out = migrate(root, dump, stdin="MIGRAR\n", FAKE_EAT_STDIN="1")
+    assert rc != 0 and "MIGRATE_RAN" not in out
+
+
+# ------------------------------------- preflight × exceção (13/11/2026, falha vista no terminal do Victor)
+
+
+def test_exception_without_receive_only_is_refused_before_any_docker(root: Path) -> None:
+    # O comando que falhou: exceção definida, sem PULSO_HOMOLOG_RECEIVE_ONLY=1, sem GPG nem offsite.
+    dump = make_verified(root)
+    for value in (None, "0"):
+        rc, out = migrate(
+            root, dump, stdin=phrase(dump), FAKE_EAT_STDIN="1", PULSO_HOMOLOG_RECEIVE_ONLY=value
+        )
+        assert rc != 0 and "só vale no receive-only" in out and "PULSO_HOMOLOG_RECEIVE_ONLY=1" in out, out
+        assert "PREFLIGHT_OK" not in out and "MIGRATE_RAN" not in out
+        assert "Pré-verificação" not in out  # recusa antes do preflight e de qualquer comando Docker
+    assert not (root / "logs" / "exceptions.log").exists()
+
+
+def test_official_path_without_gpg_or_offsite_is_still_refused(root: Path) -> None:
+    # Sem a exceção e fora do receive-only, o preflight oficial continua exigindo GPG e destino fora.
+    rc, out = run(root, "migrate", PULSO_HOMOLOG_RECEIVE_ONLY=None)
+    assert rc != 0 and "Pré-verificação: 2 falhas." in out and "pré-verificação falhou" in out, out
+    assert "FALHA   destinatários GPG" in out and "FALHA   PULSO_OFFSITE_DIR" in out
+    assert "MIGRATE_RAN" not in out
+
+
+def test_valid_exception_passes_the_receive_only_preflight_only_as_accepted_risk(root: Path) -> None:
+    dump = make_verified(root)
+    rc, out = migrate(root, dump, stdin=phrase(dump), FAKE_EAT_STDIN="1")
+    assert rc == 0 and "PREFLIGHT_OK" in out and "MIGRATE_RAN" in out, out
+    assert out.count("RISCO ACEITO no receive-only") == 2 and "FALHA" not in out
+
+
+def test_receive_only_preflight_alone_never_replaces_the_backup(root: Path) -> None:
+    # O preflight passar não basta: sem exceção (ou com uma inválida) e sem backup oficial, nada migra.
+    rc, out = migrate(root, None)
+    assert rc != 0 and "PREFLIGHT_OK" in out and "MIGRATE_RAN" not in out
+    rc, out = migrate(root, root / "backups-local" / "pulso-20261113T000000Z.local.dump", stdin="x\n")
     assert rc != 0 and "MIGRATE_RAN" not in out

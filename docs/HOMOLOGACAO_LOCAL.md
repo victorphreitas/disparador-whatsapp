@@ -879,7 +879,9 @@ PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION=<arquivo .local.dump> infra/homolog/homolog
 ```
 
 - **Gate de cada um dos três comandos** (conferido de novo a cada comando):
-  - receive-only, sem modo sintético, sem cifra ou mock-local;
+  - receive-only, sem modo sintético, sem cifra ou mock-local. O `migrate` com a exceção e sem
+    `PULSO_HOMOLOG_RECEIVE_ONLY=1` é recusado antes do preflight: só o preflight completo do receive-only tolera a
+    falta do GPG e do destino fora (como RISCO ACEITO); sem a exceção, o caminho oficial não muda;
   - `/mnt/pulso-homolog` montado no volume da A6 (identidade completa) e todos os caminhos de dados nele;
   - `backups-local/` 0700, sem link, no mesmo volume;
   - T11 fechada **nos contêineres em execução**, não só na configuração: nenhum com `WA_REAL_SEND_ENABLED`

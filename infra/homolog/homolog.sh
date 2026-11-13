@@ -1059,7 +1059,13 @@ local_backup_exception() { # local_backup_exception <arquivo>
 cmd_migrate() {
   # A frase da exceção é lida do stdin ORIGINAL (fd 3), guardado antes de qualquer docker: o `compose up` e o
   # `compose exec -T` repassam o stdin ao contêiner e engoliriam a resposta (como no restore).
-  [[ -z "${PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION:-}" ]] || exec 3<&0 </dev/null
+  if [[ -n "${PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION:-}" ]]; then
+    # A exceção é do receive-only: só o preflight completo desse modo (receive_only_gate) tolera a falta do GPG e
+    # do destino fora. Sem ele o preflight é o oficial e os exige; recusa já, antes de qualquer docker.
+    [[ "${PULSO_HOMOLOG_RECEIVE_ONLY:-}" == "1" ]] ||
+      die "a exceção de backup local só vale no receive-only: rode com PULSO_HOMOLOG_RECEIVE_ONLY=1 (nada foi iniciado)"
+    exec 3<&0 </dev/null
+  fi
   strict_preflight
   "${DC[@]}" up -d --no-build --wait postgres
   local events
