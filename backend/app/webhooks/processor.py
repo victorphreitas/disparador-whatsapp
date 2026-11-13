@@ -22,6 +22,10 @@ chunks canônicos (services/history_canonical) e passam pela conferência de IDE
 configurado antes de qualquer efeito, em qualquer perfil: canal divergente → channel_mismatch; canal não
 declarado ou não configurado → invalid_format. Depois, um único caminho de projeção (services/history_apply).
 
+Histórico separado do operacional: com EVENT_PROCESSOR_INCLUDE_HISTORY=false (padrão) o envelope de
+histórico nem é reivindicado (history_envelope, em SQL) e fica pendente, intacto, até a importação
+controlada; mensagens, status, echoes e sincronização de agenda seguem sendo processados na ordem de chegada.
+
 Status sem mensagem conhecida (POST ainda em curso, ou webhook antes da gravação do wamid) fica 'unmatched'
 e o re-casador tenta de novo a cada EVENT_REMATCH_SECONDS por EVENT_REMATCH_HOURS; depois vira 'orphan'.
 
@@ -32,7 +36,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, true, update
+from sqlalchemy import and_, cast, delete, func, or_, select, true, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, WebhookAuthProfile
@@ -50,7 +55,7 @@ from app.services.history_canonical import (
     partner_history_chunks,
 )
 from app.services.inbound import apply_echo, apply_inbound
-from app.webhooks.channel import channel_verdict
+from app.webhooks.channel import EXPECTED_OBJECT, channel_verdict
 from app.webhooks.parser import (
     EchoInfo,
     InboundInfo,
@@ -95,6 +100,28 @@ def pending_filter(now: datetime) -> Any:
     )
 
 
+_HISTORY_CHANGE = '$.entry[*].changes[*] ? (@.field == "history")'
+
+
+def history_envelope() -> Any:
+    """Envelope de histórico, em SQL: as mesmas regras de has_meta_history e is_partner_history.
+
+    Um envelope da Meta nunca mistura `history` com outros fields (cada webhook traz um só); se misturasse,
+    ficaria do lado do histórico, que é o lado que espera.
+    """
+    payload = WebhookEvent.payload
+    meta = and_(
+        payload["object"].astext == EXPECTED_OBJECT,
+        func.jsonb_path_exists(payload, cast(_HISTORY_CHANGE, JSONPATH)),
+    )
+    partner = and_(
+        ~payload.has_key("object"),
+        payload["event"].astext == "history",
+        func.jsonb_typeof(payload["data"]["history"]) == "array",
+    )
+    return or_(meta, partner)
+
+
 class EventProcessor:
     def __init__(
         self,
@@ -103,11 +130,17 @@ class EventProcessor:
         *,
         clock: Callable[[], datetime] = _utcnow,
         fault: FaultHook | None = None,
+        include_history: bool | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._settings = settings
         self._clock = clock
         self._fault = fault
+        # Sem histórico (EVENT_PROCESSOR_INCLUDE_HISTORY=false): o envelope de histórico nem é reivindicado
+        # e fica pendente, intacto. O resto da fila não espera por ele (ordem por id, entre os operacionais).
+        self._include_history = (
+            settings.event_processor_include_history if include_history is None else include_history
+        )
 
     async def run_once(self) -> int:
         """Processa até EVENT_BATCH_SIZE envelopes (um por transação). Devolve quantos tirou da fila."""
@@ -134,7 +167,11 @@ class EventProcessor:
         async with self._sessionmaker() as session, session.begin():
             row = await session.scalar(
                 select(WebhookEvent)
-                .where(pending_filter(now), WebhookEvent.id == only_id if only_id is not None else true())
+                .where(
+                    pending_filter(now),
+                    WebhookEvent.id == only_id if only_id is not None else true(),
+                    true() if self._include_history else ~history_envelope(),
+                )
                 .order_by(WebhookEvent.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -389,9 +426,19 @@ async def events_summary(session: AsyncSession, now: datetime) -> dict[str, Any]
         await session.scalar(select(func.count()).where(WaEvent.result == WaEventResult.UNMATCHED)) or 0
     )
     orphan = await session.scalar(select(func.count()).where(WaEvent.result == WaEventResult.ORPHAN)) or 0
+    history = await session.scalar(select(func.count()).where(open_rows, history_envelope())) or 0
+    oldest_operational = await session.scalar(
+        select(func.min(WebhookEvent.received_at)).where(open_rows, ~history_envelope())
+    )
     return {
         "at": now.isoformat(),
         "pending": int(pending),
+        # O histórico parado à espera da importação não é atraso do operacional: os dois aparecem separados.
+        "pending_history": int(history),
+        "pending_operational": int(pending) - int(history),
+        "oldest_operational_seconds": (
+            int((now - oldest_operational).total_seconds()) if oldest_operational else None
+        ),
         "oldest_pending_seconds": int((now - oldest).total_seconds()) if oldest else None,
         "quarantined": int(quarantined),
         "unmatched": int(unmatched),

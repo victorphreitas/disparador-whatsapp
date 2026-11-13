@@ -52,6 +52,12 @@ def test_settings() -> Settings:
             "wa_number_rate_limit": 100_000.0,
             # Cerca de ritmo (M1b.1) larga nos testes em geral: hooks lentos de teste não viram RATE_DEFERRED.
             "wa_rate_max_start_lag_ms": 60_000.0,
+            # Os testes de histórico processam envelopes `history` pelo processador; a separação operacional
+            # (padrão false) é testada à parte, em test_event_processor_history_split.py.
+            "event_processor_include_history": True,
+            # Sem pausa do número no 429 nos testes em geral (o limitador usa o relógio real do Postgres);
+            # test_go_live_controls.py liga a pausa explicitamente.
+            "wa_rate_limit_cooldown_seconds": 0.0,
         }
     )
 

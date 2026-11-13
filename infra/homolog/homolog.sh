@@ -30,6 +30,9 @@
 #   single-send-show | single-send-revoke --authorization ID
 #   campaign-check|campaign-authorize|campaign-events|campaign-show|campaign-revoke --campaign ID
 #   campaign-run --campaign ID  executa a campanha restrita: T11 aberta SÓ num contêiner descartável
+#   golive-check --campaign ID  confere (só leitura) se a campanha pode entrar no go-live controlado
+#   golive-on --campaign ID [--rate N]  recria SÓ o worker com a T11 aberta para ESSA campanha (golive.override.yml)
+#   golive-off                  recria o worker sem o override: T11 fechada de novo (rollback)
 #
 # Variáveis: PULSO_HOMOLOG_ENV (padrão /mnt/pulso-homolog/config/compose.env). PULSO_HOMOLOG_MOCK_LOCAL=1: pilha
 # persistente só com mock no volume da A6 (gate próprio; preflight inteiro; §4 do runbook).
@@ -1321,6 +1324,65 @@ cmd_single_send() {
   "${DC[@]}" run --rm --no-deps -e WA_REAL_SEND_ENABLED=true worker python -m scripts.single_send send "$@"
 }
 
+# Go-live controlado (docs/HOMOLOGACAO_LOCAL.md §6.3): o worker permanente envia SÓ a campanha informada
+# (WA_SEND_CAMPAIGN_IDS), com o processador operacional ligado e o histórico de fora. api e web não mudam.
+GOLIVE_OVERRIDE="$REPO/infra/homolog/golive.override.yml"
+
+golive_campaign_arg() { # golive_campaign_arg "$@" → GOLIVE_ID e GOLIVE_RATE
+  GOLIVE_ID="" GOLIVE_RATE=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --campaign) GOLIVE_ID=${2:-}; shift 2 ;;
+      --rate) GOLIVE_RATE=${2:-}; shift 2 ;;
+      *) die "argumento desconhecido: $1" ;;
+    esac
+  done
+  [[ "$GOLIVE_ID" =~ ^[1-9][0-9]*$ ]] || die "informe --campaign com o ID numérico da campanha aprovada"
+  [[ "$GOLIVE_RATE" =~ ^(0\.[1-9]|[1-9])$|^[1-9]\.[0-9]$ ]] || die "--rate aceita de 0.1 a 9.9 msg/s"
+}
+
+# Só leitura. Imprime contagens (nunca telefones) e devolve 1 se algo impede o go-live.
+golive_check() {
+  local id=$1 row others pending
+  row=$(psql_admin "SELECT status || ' ' || wa_provider FROM campaigns WHERE id = $id") || die "consulta falhou"
+  [[ -n "$row" ]] || { bad "campanha $id não existe"; return 1; }
+  say "campanha $id: $row"
+  psql_admin "SELECT '  ' || status || ': ' || count(*) FROM campaign_recipients WHERE campaign_id = $id GROUP BY status ORDER BY status"
+  others=$(psql_admin "SELECT count(*) FROM campaigns WHERE id <> $id AND status IN ('scheduled','running','paused')")
+  pending=$(psql_admin "SELECT count(*) FROM campaign_recipients r JOIN campaigns c ON c.id = r.campaign_id WHERE c.id <> $id AND r.status IN ('queued','sending','deferred','unknown')")
+  local failures=0
+  [[ "$row" == "scheduled d360" || "$row" == "running d360" ]] || { bad "a campanha precisa estar agendada ou em andamento, provedor d360"; failures=1; }
+  [[ "$others" == "0" ]] || { bad "$others outra(s) campanha(s) agendada(s), em andamento ou pausada(s)"; failures=1; }
+  [[ "$pending" == "0" ]] || { bad "$pending linha(s) executáveis em outras campanhas"; failures=1; }
+  [[ "$failures" == "0" ]] && ok "nenhuma outra campanha executável; campanha $id pode entrar no go-live"
+  return "$failures"
+}
+
+cmd_golive_check() { load; golive_campaign_arg "$@"; golive_check "$GOLIVE_ID"; }
+
+cmd_golive_on() {
+  load
+  golive_campaign_arg "$@"
+  local phrase
+  "${DC[@]}" ps --format '{{.Service}} {{.Health}}' | grep -q '^postgres healthy' || die "banco fora do ar"
+  golive_check "$GOLIVE_ID" || die "go-live recusado: nada foi alterado"
+  say "ATENÇÃO: recria o worker PERMANENTE com a trava T11 aberta (WA_REAL_SEND_ENABLED=true) SÓ para a campanha"
+  say "$GOLIVE_ID, ritmo até $GOLIVE_RATE msg/s, processador operacional ligado (histórico de fora). api e web não"
+  say "mudam. Rollback: homolog.sh golive-off. Procedimento: docs/HOMOLOGACAO_LOCAL.md §6.3."
+  read -r -p "Digite ABRIR T11 PARA A CAMPANHA $GOLIVE_ID para continuar: " phrase
+  [[ "$phrase" == "ABRIR T11 PARA A CAMPANHA $GOLIVE_ID" ]] || die "confirmação não digitada: nada foi alterado"
+  PULSO_GOLIVE_CAMPAIGN_IDS="$GOLIVE_ID" PULSO_GOLIVE_RATE="$GOLIVE_RATE" \
+    "${DC[@]}" -f "$GOLIVE_OVERRIDE" up -d --no-build --no-deps --wait --wait-timeout 180 worker
+  "${DC[@]}" ps worker
+}
+
+cmd_golive_off() {
+  load
+  say "Recriando o worker sem o override do go-live: T11 fechada (WA_REAL_SEND_ENABLED=false)."
+  "${DC[@]}" up -d --no-build --no-deps --wait --wait-timeout 180 worker
+  "${DC[@]}" ps worker
+}
+
 main() {
   local cmd=${1:-}
   shift || true
@@ -1358,6 +1420,9 @@ main() {
     campaign-events) cmd_campaign_events "$@" ;;
     campaign-show) cmd_campaign_show "$@" ;;
     campaign-revoke) cmd_campaign_revoke "$@" ;;
+    golive-check) cmd_golive_check "$@" ;;
+    golive-on) cmd_golive_on "$@" ;;
+    golive-off) cmd_golive_off "$@" ;;
     *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; [[ -z "$cmd" ]] || exit 2 ;;
   esac
 }

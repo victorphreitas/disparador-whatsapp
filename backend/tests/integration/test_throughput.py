@@ -650,7 +650,9 @@ async def test_retries_consume_authorizations(
 
     def force(req: SendTemplateRequest) -> SendResult | None:
         seen[req.to or ""] += 1
-        return rejected(130429) if seen[req.to or ""] == 1 else None  # 1ª tentativa: rate limit da Meta
+        # 1ª tentativa: retentável (131056, par remetente-destinatário). O 130429 repetido pausa a campanha
+        # (test_go_live_controls.py); aqui só importa que a retentativa também toma vaga do número.
+        return rejected(131056) if seen[req.to or ""] == 1 else None
 
     clock = Clock()
     provider = TracingProvider(settings, force=force)

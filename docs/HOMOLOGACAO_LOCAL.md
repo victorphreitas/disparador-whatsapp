@@ -709,6 +709,42 @@ Uma campanha criada pela interface, enviada só para os números digitados na au
   - `tests/integration/test_restricted_campaign.py`;
   - `tests/unit/test_homolog_packaging.py`: a T11 só abre nos 2 contêineres descartáveis.
 
+### 6.3 Go-live controlado: o worker permanente envia SÓ a campanha aprovada (preparado em 12/11/2026)
+
+Motor normal de campanhas (frontend → start/agendamento → worker → 360dialog), sem segundo sender e sem
+executor restrito. A abertura é uma decisão explícita de entrada em operação, autorizada à parte.
+
+- **O que muda só no worker** (`infra/homolog/golive.override.yml`; api, web e tools continuam com a T11
+  fechada):
+  - `WA_REAL_SEND_ENABLED=true`;
+  - `WA_SEND_CAMPAIGN_IDS=<ID>` (obrigatório; sem ele o Compose recusa subir). O sender só reivindica essas
+    campanhas, e a porta confere de novo antes do POST. Qualquer outra campanha fica na fila, sem tentativa;
+  - `EVENT_PROCESSOR_ENABLED=true` com `EVENT_PROCESSOR_INCLUDE_HISTORY=false`: status, respostas, opt-outs
+    (SAIR vira supressão global), ecos e sincronização da agenda são processados; os envelopes de histórico
+    ficam pendentes e intactos para a importação controlada (§7);
+  - `SEND_RATE_PER_SECOND` = `--rate` (padrão 1 msg/s).
+- **HTTP 429 / 130429:** o número fica sem POST por `WA_RATE_LIMIT_COOLDOWN_SECONDS` (60 s) ou pelo
+  Retry-After, o maior (até 15 min), em todos os workers. A linha volta à fila com backoff. Três ocorrências
+  em 5 min pausam a campanha com alerta; o operador retoma pelo frontend. Retry-After e ids de requisição
+  ficam em `last_error_detail`; nunca cabeçalhos de autenticação.
+- **Comandos:**
+
+  ```bash
+  infra/homolog/homolog.sh golive-check --campaign ID   # só leitura: status, linhas e outras campanhas
+  infra/homolog/homolog.sh golive-on --campaign ID [--rate 1]
+  # pede: ABRIR T11 PARA A CAMPANHA ID; recria SÓ o worker (--no-deps)
+  infra/homolog/homolog.sh golive-off                   # rollback: recria o worker sem o override
+  ```
+
+- O `golive-on` recusa se a campanha não estiver agendada ou em andamento na d360, se houver outra campanha
+  agendada, em andamento ou pausada, ou se houver linha executável (queued, sending, deferred, unknown) noutra
+  campanha.
+- Pausar e cancelar continuam pelo frontend: a porta vê a mudança antes do próximo POST.
+- **Rollback:** `golive-off` (SIGTERM: o envio em curso termina e o resto volta à fila). Se o worker não
+  responder: `docker stop pulso-homolog-worker-1`; nada fica 'sending' sem POST autorizado, e o que estava
+  autorizado vira 'unknown' (nunca reenviado).
+- **Testes:** `tests/integration/test_go_live_controls.py` e `tests/unit/test_homolog_packaging.py`.
+
 ## 7. Histórico: receber, conferir, cifrar, copiar e recuperar
 
 O arquivo original do Hub é **insubstituível**: a janela não se repete sem offboard. O procedimento só depende de

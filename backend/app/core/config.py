@@ -120,6 +120,10 @@ class Settings(BaseSettings):
     # T11: trava global de envio real. Com qualquer provedor que faz HTTP (Meta ou 360dialog, inclusive o
     # sandbox), nada sai sem WA_REAL_SEND_ENABLED=true. Ausente/vazio = false; outro valor recusa o boot.
     wa_real_send_enabled: bool = False
+    # Escopo do envio real (go-live controlado): IDs de campanha, separados por vírgula, que o sender pode
+    # reivindicar e autorizar. Vazio = todas as campanhas em andamento (operação normal). Com IDs, qualquer
+    # outra campanha fica na fila, intacta. Valor que não seja lista de inteiros positivos recusa o boot.
+    wa_send_campaign_ids: CommaList = []
 
     # --- Meta Cloud API ---
     meta_graph_base_url: str = "https://graph.facebook.com"
@@ -175,6 +179,10 @@ class Settings(BaseSettings):
     # Status sem mensagem conhecida (ex.: o sender ainda não gravou o wamid): re-casamento até virar órfão.
     event_rematch_seconds: float = Field(default=60, gt=0)
     event_rematch_hours: float = Field(default=48, gt=0)
+    # Envelopes de histórico (field "history" da Meta e evento "history" da 360dialog) só são processados com
+    # true. Com false (padrão) o processador cuida só dos eventos operacionais (mensagens, status, echoes,
+    # sincronização de agenda) e o histórico fica pendente, intacto, para a importação controlada.
+    event_processor_include_history: bool = False
     ngrok_authtoken: SecretStr = SecretStr("")
 
     # ================= MOCK =================
@@ -204,6 +212,9 @@ class Settings(BaseSettings):
     marketing_frequency_cap_days: int = Field(default=7, ge=0)
     max_send_attempts: int = Field(default=5, ge=1)
     retry_base_seconds: int = Field(default=30, gt=0)
+    # HTTP 429 ou erro 130429: o NÚMERO para de autorizar POSTs por este tempo (ou pelo Retry-After do
+    # provedor, se for maior, até o teto de 15 min), em todos os workers. Evita a rajada de recusas.
+    wa_rate_limit_cooldown_seconds: float = Field(default=60, ge=1, le=900)
     defer_131049_hours: int = Field(default=24, ge=24)
     stale_sending_minutes: int = Field(default=10, gt=0)
     attribution_window_days: int = Field(default=7, gt=0)
@@ -231,6 +242,23 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @field_validator("wa_send_campaign_ids", mode="before")
+    @classmethod
+    def _split_campaign_ids(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("wa_send_campaign_ids")
+    @classmethod
+    def _validate_campaign_ids(cls, value: list[str]) -> list[str]:
+        invalid = [item for item in value if not item.isdigit() or int(item) <= 0]
+        if invalid:
+            raise ValueError(
+                f"WA_SEND_CAMPAIGN_IDS aceita só IDs inteiros positivos separados por vírgula: {invalid}"
+            )
+        return [str(int(item)) for item in value]
 
     @field_validator("send_window_start", "send_window_end", mode="before")
     @classmethod
@@ -455,6 +483,11 @@ class Settings(BaseSettings):
         `is True`: um Settings montado sem validadores com um valor qualquer (ex.: a string "1") não libera.
         """
         return not self.sends_real_messages or self.wa_real_send_enabled is True
+
+    @property
+    def send_campaign_scope(self) -> frozenset[int] | None:
+        """Campanhas que o sender pode enviar; None = todas (WA_SEND_CAMPAIGN_IDS vazio)."""
+        return frozenset(int(item) for item in self.wa_send_campaign_ids) or None
 
     @property
     def is_sandbox(self) -> bool:

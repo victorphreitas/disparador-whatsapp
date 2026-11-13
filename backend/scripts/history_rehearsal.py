@@ -410,6 +410,7 @@ async def _rehearse(args: argparse.Namespace) -> dict[str, Any]:
                 "wa_provider": "mock",
                 "mock_emit_webhooks": False,
                 "event_processor_enabled": True,
+                "event_processor_include_history": True,  # o ensaio projeta o histórico
                 "database_url": SecretStr(urls[0]),
             }
         )

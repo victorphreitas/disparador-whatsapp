@@ -284,6 +284,8 @@ async def test_a_new_window_can_alert_again(
         return rejected(130429, 429)
 
     for start in (NOW, NOW + timedelta(minutes=10)):
+        # A repetição pausa a campanha (pausa controlada): o operador retoma antes da janela seguinte.
+        await db_session.execute(update(Campaign).values(status=CampaignStatus.RUNNING))
         for _ in range(RATE_LIMIT_ALERT_HITS):
             clock = Clock(start)
             worker = Sender(

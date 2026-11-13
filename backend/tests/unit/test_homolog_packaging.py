@@ -253,3 +253,33 @@ def test_luks_create_only_creates_from_scratch_and_never_deletes() -> None:
     # Qualquer falha mostra o estado e como desfazer.
     assert "trap on_exit EXIT" in body.split('say "-- 0.', 1)[0]
     assert "luksHeaderBackup" not in body and "homolog.sh init" not in executed  # A7 e A8 ficam à parte
+
+
+GOLIVE = HOMOLOG / "golive.override.yml"
+
+
+def test_golive_override_opens_t11_only_in_the_worker_and_only_with_a_campaign_scope() -> None:
+    data: dict[str, Any] = yaml.safe_load(GOLIVE.read_text())
+    assert set(data) == {"services"} and set(data["services"]) == {"worker"}  # api, web e tools intactos
+    env = data["services"]["worker"]["environment"]
+    assert set(data["services"]["worker"]) == {"environment"}
+    assert env["WA_REAL_SEND_ENABLED"] == "true"
+    assert env["WA_SEND_CAMPAIGN_IDS"].startswith("${PULSO_GOLIVE_CAMPAIGN_IDS:?")  # sem escopo, não sobe
+    assert env["EVENT_PROCESSOR_ENABLED"] == "true"
+    assert env["EVENT_PROCESSOR_INCLUDE_HISTORY"] == "false"  # histórico antigo nunca entra pelo go-live
+    assert env["SEND_RATE_PER_SECOND"] == "${PULSO_GOLIVE_RATE:-1}"
+
+
+def test_golive_commands_guard_and_rollback() -> None:
+    text = SCRIPT.read_text()
+    assert text.count('"$GOLIVE_OVERRIDE"') == 1  # só o golive-on usa o override
+    on = _function(text, "cmd_golive_on")
+    assert 'golive_check "$GOLIVE_ID" || die' in on
+    assert 'read -r -p "Digite ABRIR T11 PARA A CAMPANHA $GOLIVE_ID para continuar: " phrase' in on
+    assert '-f "$GOLIVE_OVERRIDE" up -d --no-build --no-deps --wait --wait-timeout 180 worker' in on
+    off = _function(text, "cmd_golive_off")
+    assert "GOLIVE_OVERRIDE" not in off
+    assert "up -d --no-build --no-deps --wait --wait-timeout 180 worker" in off
+    check = _function(text, "golive_check")
+    assert "status IN ('scheduled','running','paused')" in check
+    assert "r.status IN ('queued','sending','deferred','unknown')" in check

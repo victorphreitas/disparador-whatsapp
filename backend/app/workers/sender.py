@@ -71,7 +71,7 @@ from app.models.enums import (
     SuppressionSource,
     TemplateCategory,
 )
-from app.providers.base import WhatsAppProvider
+from app.providers.base import WhatsAppProvider, retry_after_seconds
 from app.providers.errors import ERROR_TABLE
 from app.providers.permits import CURRENT_PERMIT, SendPermit
 from app.providers.types import (
@@ -112,13 +112,17 @@ from app.workers.window import is_open
 logger = get_logger(__name__)
 
 REAL_SEND_DISABLED_REASON = "envio real desabilitado (WA_REAL_SEND_ENABLED=false)"
+OUT_OF_SCOPE_REASON = "campanha fora do escopo de envio (WA_SEND_CAMPAIGN_IDS)"
+RATE_LIMIT_HTTP_STATUS = 429
+MAX_RATE_LIMIT_COOLDOWN_SECONDS = 900.0
 
 # Advisory lock da reivindicação: dois workers não leem o mesmo "available" ao mesmo tempo.
 CLAIM_LOCK_KEY = 8_000_801
 TEMPLATE_FATAL_PAUSE_AFTER = 3
 ALERT_ON_FIRST = {132015, 132016}  # template pausado/desativado pela Meta por qualidade
 RATE_LIMIT_CODE = 130429  # a Meta limitou o ritmo do número
-RATE_LIMIT_ALERT_HITS = 3  # 130429 nesta quantidade, numa janela, gera UM alerta (em todo o sistema)
+# 130429 ou HTTP 429 nesta quantidade, numa janela, gera UM alerta e pausa a campanha (em todo o sistema)
+RATE_LIMIT_ALERT_HITS = 3
 RATE_LIMIT_ALERT_WINDOW = timedelta(minutes=5)
 JITTER_MAX_SECONDS = 10.0
 _MEDIA = {HeaderType.IMAGE: "image", HeaderType.VIDEO: "video", HeaderType.DOCUMENT: "document"}
@@ -169,6 +173,20 @@ class _Wait:
 
 # Desfecho da porta quando a linha não deve ser enviada: ação executada depois que a transação fecha.
 _Skip = Callable[[], Awaitable[None]]
+
+
+def is_rate_limited(result: SendResult) -> bool:
+    """O provedor limitou o ritmo: HTTP 429 (360dialog/gateway) ou o código 130429 da Meta."""
+    code = result.error.code if result.error else None
+    return result.http_status == RATE_LIMIT_HTTP_STATUS or code == RATE_LIMIT_CODE
+
+
+def rate_limit_cooldown(settings: Settings, result: SendResult) -> float:
+    """Pausa do número: WA_RATE_LIMIT_COOLDOWN_SECONDS ou o Retry-After, o maior, até 15 min."""
+    if settings.wa_rate_limit_cooldown_seconds <= 0:
+        return 0.0
+    retry_after = retry_after_seconds(result.diagnostics) or 0.0
+    return min(max(settings.wa_rate_limit_cooldown_seconds, retry_after), MAX_RATE_LIMIT_COOLDOWN_SECONDS)
 
 
 def _no_marketing_in_flight() -> ColumnElement[bool]:
@@ -230,6 +248,18 @@ class Sender:
     def _campaign_scope(self) -> ColumnElement[bool]:
         """Filtro extra das campanhas que este processo pode reivindicar."""
         return true()
+
+    def _configured_scope(self) -> ColumnElement[bool]:
+        """WA_SEND_CAMPAIGN_IDS (go-live controlado): só estas campanhas são reivindicadas. Vazio = todas.
+
+        Fica fora dos ganchos: nenhum executor derivado o desliga.
+        """
+        scope = self._settings.send_campaign_scope
+        return true() if scope is None else Campaign.id.in_(sorted(scope))
+
+    def _in_configured_scope(self, campaign_id: int) -> bool:
+        scope = self._settings.send_campaign_scope
+        return scope is None or campaign_id in scope
 
     def _recipient_scope(self) -> ColumnElement[bool]:
         """Filtro extra das linhas que este processo pode reivindicar."""
@@ -295,7 +325,11 @@ class Sender:
         async with self._sessionmaker() as session, session.begin():
             campaigns = list(
                 await session.scalars(
-                    select(Campaign).where(Campaign.status == CampaignStatus.RUNNING, self._campaign_scope())
+                    select(Campaign).where(
+                        Campaign.status == CampaignStatus.RUNNING,
+                        self._configured_scope(),
+                        self._campaign_scope(),
+                    )
                 )
             )
             rates = {
@@ -434,7 +468,9 @@ class Sender:
             to=mask_phone(prepared.phone),
             result=outcome,
             code=code,
+            http_status=result.http_status,
             latency_ms=latency_ms,
+            **result.diagnostics,
         )
 
     def _fallback_endpoint(self) -> SendEndpoint:
@@ -497,6 +533,10 @@ class Sender:
             # T11, conferido de novo na porta (que é refeita depois de cada espera de vaga): antes da vaga do
             # número e do locked_at. A linha volta à fila sem gastar tentativa.
             return partial(self._release_many, [row], reason=REAL_SEND_DISABLED_REASON)
+        if not self._in_configured_scope(campaign.id):
+            # Defesa em profundidade: um executor derivado pode reivindicar por outro filtro. Fora do escopo,
+            # nenhum POST: a linha volta à fila sem gastar tentativa.
+            return partial(self._release_many, [row], reason=OUT_OF_SCOPE_REASON)
         contact = (
             await session.get(Contact, recipient.contact_id, with_for_update={"read": True})
             if recipient.contact_id
@@ -659,8 +699,8 @@ class Sender:
                     row, RecipientStatus.QUEUED, error=error, endpoint=result, next_attempt_at=next_at
                 )
                 label = "retry"
-            if code == RATE_LIMIT_CODE:  # depois de gravar o resultado: monitorar nunca muda o envio
-                await self._record_rate_limit_hit(row.campaign_id)
+            if is_rate_limited(result):  # depois de gravar o resultado da linha
+                await self._rate_limited(row.campaign_id, result)
             return label
         if kind is ErrorKind.DEFER_24H:
             if prepared.deferred_count == 0:
@@ -923,34 +963,90 @@ class Sender:
             logger.warning("template_fatal_count_failed", campaign_id=campaign_id, error=type(exc).__name__)
             return 0
 
-    async def _record_rate_limit_hit(self, campaign_id: int) -> None:
+    async def _rate_limited(self, campaign_id: int, result: SendResult) -> None:
+        """HTTP 429/130429: pausa o NÚMERO (todas as campanhas, todos os workers) e conta a ocorrência.
+
+        Sem isso, o resto do lote seguiria batendo no limite, uma recusa por vaga: cada recusa conta no limite
+        de erros do provedor. A linha recusada já voltou à fila com backoff (nunca reenvio imediato).
+        """
+        settings = self._settings
+        seconds = rate_limit_cooldown(settings, result)
+        if seconds <= 0:  # só em teste (model_copy sem validação): o Settings exige pelo menos 1 s
+            await self._record_rate_limit_hit(campaign_id, result)
+            return
         try:
-            await self._count_rate_limit_hit(campaign_id)
-        except Exception as exc:  # o resultado do envio já foi gravado; só o alerta se perde
+            until = await self._limiter.hold(
+                settings.sender_number_key, seconds, settings.number_rate_per_second
+            )
+            logger.warning(
+                "rate_limit_cooldown",
+                campaign_id=campaign_id,
+                http_status=result.http_status,
+                seconds=seconds,
+                until=until.isoformat(),
+                **result.diagnostics,
+            )
+        except Exception as exc:  # sem a pausa, o backoff da linha e a contagem abaixo ainda valem
+            logger.warning("rate_limit_cooldown_failed", campaign_id=campaign_id, error=type(exc).__name__)
+        await self._record_rate_limit_hit(campaign_id, result)
+
+    async def _record_rate_limit_hit(self, campaign_id: int, result: SendResult | None = None) -> None:
+        try:
+            await self._count_rate_limit_hit(campaign_id, result)
+        except Exception as exc:  # o resultado do envio já foi gravado; só o alerta e a pausa se perdem
             logger.warning("rate_limit_count_failed", campaign_id=campaign_id, error=type(exc).__name__)
 
-    async def _count_rate_limit_hit(self, campaign_id: int) -> None:
+    async def _count_rate_limit_hit(self, campaign_id: int, result: SendResult | None = None) -> None:
+        """Conta o 429/130429 do número; na N-ésima da janela, UM alerta e a pausa controlada da campanha.
+
+        Contagem, alerta e pausa na mesma transação: ou acontecem juntos, ou nenhum (a contagem volta).
+        """
         settings = self._settings
+        code = result.error.code if result is not None and result.error else RATE_LIMIT_CODE
+        label = (
+            str(code)
+            if code is not None
+            else f"HTTP {result.http_status if result else RATE_LIMIT_HTTP_STATUS}"
+        )
+        now = self._clock()
+        paused = False
         async with self._sessionmaker() as session, session.begin():
             hits = await record_rate_limit_hit(
                 session,
                 settings.sender_number_key,
-                self._clock(),
+                now,
                 window=RATE_LIMIT_ALERT_WINDOW,
                 threshold=RATE_LIMIT_ALERT_HITS,
             )
-            if hits is not None:
-                minutes = int(RATE_LIMIT_ALERT_WINDOW.total_seconds() // 60)
-                message = (
-                    f"O provedor limitou o ritmo do número (130429) {hits} vezes em {minutes} minutos. "
-                    f"Ritmo efetivo configurado: {settings.number_rate_per_second:g} msg/s. "
-                    "Reduza WA_NUMBER_RATE_LIMIT se continuar."
+            if hits is None:
+                return
+            minutes = int(RATE_LIMIT_ALERT_WINDOW.total_seconds() // 60)
+            message = (
+                f"O provedor limitou o ritmo do número ({label}) {hits} vezes em {minutes} minutos. "
+                f"Ritmo efetivo configurado: {settings.number_rate_per_second:g} msg/s. "
+                "A campanha foi pausada: reduza o ritmo se preciso e retome."
+            )
+            # Pausa controlada: o operador decide quando retomar. As outras campanhas seguem sob a pausa do
+            # número (send_rate_slots), sem rajada de recusas.
+            campaign = await session.get(Campaign, campaign_id, with_for_update=True, populate_existing=True)
+            if campaign is not None and campaign.status is CampaignStatus.RUNNING:
+                await transition(
+                    session,
+                    campaign,
+                    CampaignStatus.PAUSED,
+                    user=None,
+                    reason=message[:500],
+                    data={"reason_code": "rate_limited"},
                 )
-                await add_alert(
-                    session, at=self._clock(), message=message, campaign_id=campaign_id, code=RATE_LIMIT_CODE
-                )
-        if hits is not None:
-            logger.warning("rate_limit_repeated", hits=hits, number_key=settings.sender_number_key)
+                paused = True
+            await add_alert(session, at=now, message=message, campaign_id=campaign_id, code=RATE_LIMIT_CODE)
+        logger.warning(
+            "rate_limit_repeated",
+            hits=hits,
+            number_key=settings.sender_number_key,
+            campaign_id=campaign_id,
+            paused=paused,
+        )
 
     async def _alert(self, campaign_id: int, message: str, code: int | None) -> None:
         async with self._sessionmaker() as session, session.begin():

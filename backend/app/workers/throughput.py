@@ -75,6 +75,18 @@ _ENSURE = text(
     ON CONFLICT (key) DO NOTHING
     """
 )
+# Pausa do número (HTTP 429/130429): empurra a próxima vaga para, no mínimo, agora + segundos. GREATEST nunca
+# encurta uma pausa maior já gravada por outro worker.
+_HOLD = text(
+    """
+    INSERT INTO send_rate_slots AS s (key, next_slot_at, last_rate, updated_at)
+    VALUES (:key, clock_timestamp() + make_interval(secs => :seconds), :rate, clock_timestamp())
+    ON CONFLICT (key) DO UPDATE SET
+        next_slot_at = GREATEST(s.next_slot_at, clock_timestamp() + make_interval(secs => :seconds)),
+        updated_at = clock_timestamp()
+    RETURNING s.next_slot_at
+    """
+)
 _REMAINING = text(
     "SELECT EXTRACT(EPOCH FROM (next_slot_at - clock_timestamp())) FROM send_rate_slots WHERE key = :key"
 )
@@ -152,6 +164,19 @@ class SharedRateLimiter:
         if taken is not None:
             return Take(key=key, requested_at=requested_at, taken_at=taken)
         return Take(key=key, requested_at=requested_at, wait_seconds=max(float(remaining or 0), 0.0))
+
+    async def hold(self, key: str, seconds: float, rate: float) -> datetime:
+        """Nenhuma vaga desta chave antes de agora + seconds, em todos os workers. Transação curta própria.
+
+        Quem já espera uma vaga refaz a porta quando acordar e encontra a vaga ocupada: espera de novo.
+        """
+        if seconds <= 0:
+            raise ValueError("seconds precisa ser positivo")
+        async with self._sessionmaker() as session, session.begin():
+            until: datetime = (
+                await session.execute(_HOLD, {"key": key, "seconds": seconds, "rate": rate})
+            ).scalar_one()
+        return until
 
     async def wait(self, seconds: float) -> bool:
         """Espera fora de transação. False se o worker foi parado."""

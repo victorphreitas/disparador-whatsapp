@@ -67,6 +67,49 @@ def _accepted_wamid(body: Any) -> str | None:
     return None
 
 
+# Só estes cabeçalhos da resposta são guardados (allowlist): nenhum outro, e nunca os da requisição.
+DIAGNOSTIC_HEADERS = {
+    "retry-after": "retry_after",
+    "x-fb-trace-id": "fb_trace_id",
+    "x-fb-request-id": "fb_request_id",
+    "x-request-id": "request_id",
+    "x-amzn-requestid": "request_id",
+}
+_SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/+=, -]{1,128}")
+MAX_RETRY_AFTER_SECONDS = 24 * 3600
+
+
+def response_diagnostics(response: httpx.Response) -> dict[str, str]:
+    """Retry-After e ids de requisição, para diagnosticar recusas (ex.: HTTP 429) com o provedor.
+
+    Valor fora do formato esperado (curto, sem caracteres de controle) é descartado em vez de truncado.
+    """
+    found: dict[str, str] = {}
+    for header, key in DIAGNOSTIC_HEADERS.items():
+        value = response.headers.get(header)
+        if value is not None and key not in found and _SAFE_VALUE.fullmatch(value.strip()):
+            found[key] = value.strip()
+    return found
+
+
+def retry_after_seconds(diagnostics: dict[str, str]) -> float | None:
+    """Retry-After em segundos (forma numérica); a forma de data HTTP e valores absurdos são ignorados."""
+    value = diagnostics.get("retry_after", "")
+    if not value.isdigit():
+        return None
+    seconds = int(value)
+    return float(seconds) if seconds <= MAX_RETRY_AFTER_SECONDS else None
+
+
+def _with_diagnostics(error: ProviderError, diagnostics: dict[str, str]) -> ProviderError:
+    """Anexa os metadados ao detalhe do erro, que é o que fica gravado na linha (last_error_detail)."""
+    if not diagnostics:
+        return error
+    tags = "; ".join(f"{key}={value}" for key, value in sorted(diagnostics.items()))
+    details = f"{error.details} [{tags}]" if error.details else f"[{tags}]"
+    return error.model_copy(update={"details": details[:1000]})
+
+
 def _has_structured_error(body: Any) -> bool:
     """A Cloud API respondeu com um erro dela (tem código) — e não um gateway/proxy no caminho."""
     if not isinstance(body, dict):
@@ -115,6 +158,7 @@ async def post_message(
     body = _json_or_text(response)
     raw = body if isinstance(body, dict) else {"text": str(body)[:2000]}
     status = response.status_code
+    diagnostics = response_diagnostics(response)
 
     if response.is_success:
         wamid = _accepted_wamid(body)
@@ -138,6 +182,7 @@ async def post_message(
             http_status=status,
             endpoint_used=endpoint,
             raw=raw,
+            diagnostics=diagnostics,
         )
 
     if status >= 500 and not _has_structured_error(body):
@@ -145,15 +190,19 @@ async def post_message(
             outcome=SendOutcome.UNKNOWN,
             http_status=status,
             endpoint_used=endpoint,
-            error=_unknown_outcome_error(status, "Erro de gateway sem resposta da Cloud API."),
+            error=_with_diagnostics(
+                _unknown_outcome_error(status, "Erro de gateway sem resposta da Cloud API."), diagnostics
+            ),
             raw=raw,
+            diagnostics=diagnostics,
         )
     return SendResult(
         outcome=SendOutcome.REJECTED,
         http_status=status,
         endpoint_used=endpoint,
-        error=parse_error(status, body),
+        error=_with_diagnostics(parse_error(status, body), diagnostics),
         raw=raw,
+        diagnostics=diagnostics,
     )
 
 

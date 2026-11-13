@@ -125,6 +125,8 @@ class SendResult(_Frozen):
     endpoint_used: SendEndpoint
     error: ProviderError | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
+    # Metadados seguros da resposta HTTP (Retry-After, ids de requisição). Nunca cabeçalhos de autenticação.
+    diagnostics: dict[str, str] = Field(default_factory=dict)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

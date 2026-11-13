@@ -102,11 +102,14 @@ class Worker:
             "version": __version__,
             "provider": settings.wa_provider,
             "event_processor": settings.event_processor_enabled,
+            "event_processor_include_history": settings.event_processor_include_history,
             # T11: a configuração EFETIVA deste worker (a da API pode ser outra).
             "real_send": {
                 "real_provider": settings.sends_real_messages,
                 "enabled": settings.wa_real_send_enabled is True,
                 "allowed": settings.real_send_allowed,
+                # null = todas as campanhas; lista = só estas podem enviar (WA_SEND_CAMPAIGN_IDS).
+                "campaign_ids": sorted(scope) if (scope := settings.send_campaign_scope) else None,
             },
             "rate": {
                 "number_key": settings.sender_number_key,

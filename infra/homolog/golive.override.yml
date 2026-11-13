@@ -1,0 +1,17 @@
+# Go-live controlado (docs/HOMOLOGACAO_LOCAL.md §6.3). NUNCA entra no `up` comum: só `homolog.sh golive-on`
+# usa este arquivo, e `homolog.sh golive-off` recria o worker sem ele (T11 fechada de novo).
+#
+# Muda SÓ o worker: api, web e tools continuam com WA_REAL_SEND_ENABLED=false do docker-compose.prod.yml.
+# - WA_REAL_SEND_ENABLED=true: decisão explícita de entrada em operação (Gate D), não um contorno da T11;
+# - WA_SEND_CAMPAIGN_IDS: obrigatório; só estas campanhas podem ser reivindicadas e autorizadas na porta;
+# - EVENT_PROCESSOR_ENABLED=true com EVENT_PROCESSOR_INCLUDE_HISTORY=false: status, respostas, opt-outs e
+#   echoes são processados; o histórico antigo fica pendente, intacto, para a importação controlada;
+# - SEND_RATE_PER_SECOND: teto de ritmo das campanhas neste worker (conservador por padrão).
+services:
+  worker:
+    environment:
+      WA_REAL_SEND_ENABLED: "true"
+      WA_SEND_CAMPAIGN_IDS: ${PULSO_GOLIVE_CAMPAIGN_IDS:?defina PULSO_GOLIVE_CAMPAIGN_IDS (ID da campanha aprovada)}
+      EVENT_PROCESSOR_ENABLED: "true"
+      EVENT_PROCESSOR_INCLUDE_HISTORY: "false"
+      SEND_RATE_PER_SECOND: ${PULSO_GOLIVE_RATE:-1}

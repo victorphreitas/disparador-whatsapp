@@ -25,7 +25,8 @@ make ngrok
 - Webhook: POST /webhooks/whatsapp autentica, grava o evento em webhook_events (JSONB + SHA-256) e os bytes
   originais em webhook_raw_bodies (D11) na mesma transação, e responde 200 só após o commit (falha ao gravar
   → 503). O worker processa depois, só com EVENT_PROCESSOR_ENABLED=true (padrão false); o mesmo laço apaga os
-  bytes vencidos (WEBHOOK_RAW_RETENTION_DAYS) de eventos já encerrados. Retenção de conversas/mensagens: M7, D19.
+  bytes vencidos (WEBHOOK_RAW_RETENTION_DAYS) de eventos já encerrados. Envelopes de histórico só são processados
+  com EVENT_PROCESSOR_INCLUDE_HISTORY=true (padrão false: ficam pendentes, intactos, para a importação controlada). Retenção de conversas/mensagens: M7, D19.
 - Worker separado (python -m app.workers.run) com laços: agendador, envio, processador de eventos,
   heartbeat. Pode haver vários workers e processos: heartbeat por worker e contadores de decisão (erros de
   template seguidos, 130429 repetido) e alertas ficam no Postgres (system_status), nunca em memória.
@@ -86,6 +87,10 @@ make ngrok
 - Trava global de envio real (T11): com meta ou d360 (inclusive sandbox), nenhum POST de envio sem
   WA_REAL_SEND_ENABLED=true (padrão false; valor inválido recusa o boot). Bloqueio = SEND_DISABLED: volta à fila
   sem tentativa, sem supressão, nunca 'unknown'. Mock isento. Todo caminho de envio novo respeita a trava.
+  WA_SEND_CAMPAIGN_IDS (vazio = todas) limita as campanhas reivindicadas e é conferido de novo na porta; o go-live
+  da homologação abre a T11 só no worker e só com esse escopo (infra/homolog/golive.override.yml).
+- HTTP 429/130429: o número fica sem POST por WA_RATE_LIMIT_COOLDOWN_SECONDS (ou Retry-After, até 15 min); 3 na
+  janela de 5 min pausam a campanha com alerta. Retry-After e ids de requisição vão para last_error_detail.
 
 ## Funil (definições oficiais)
 - enviadas = aceitas pela API (têm wamid)
