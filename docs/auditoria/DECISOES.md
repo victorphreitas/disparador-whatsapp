@@ -159,6 +159,39 @@ Sem essas fixtures, a regra (iv) fica como está e a (iii) só vale para o forma
 - Recomendação para a D15b: manter a janela só para venda manual, com o analista vendo o nível de correlação na tela.
 - **D15b decidida pelo Victor (05/11/2026):** venda manual pode ser atribuída dentro da janela, com **seleção explícita da campanha**, usuário, horário e justificativa auditados. A métrica de vendas atribuídas manualmente fica **separada do funil técnico**.
 
+### D15 — Revisão 2 (13/11/2026, decisão do Victor após a auditoria da campanha 8)
+
+A regra acima deixava quase toda resposta real fora do funil (a maioria responde sem citar a mensagem; o template
+da campanha 8 não tem botões). Evolução determinística, sem IA e sem transformar inferência em fato:
+
+| Nível (`messages.correlation`) | Critério | Onde conta |
+|---|---|---|
+| `strong` (origem `context`/`button`) | citação do wamid ou botão conferido (inalterado) | "Responderam" (confirmadas), desfecho |
+| `strong` (origem `reaction`) | `reaction.message_id` = wamid do envio, mesmo contato | só "Reagiram" (sem replied_at, sem desfecho) |
+| `manual` (origem `operator`) | um usuário confirmou inferida, ambígua ou fraca, escolhendo a campanha, auditado | "Responderam" (confirmadas pela equipe) |
+| `inferred` (origem `time_window`) | sem citação; um único envio aceito ao contato nas últimas `INFERRED_REPLY_WINDOW_HOURS` (24 h) antes da mensagem; nenhuma outra mensagem nossa ao contato no meio | "Respostas inferidas", fora de "Responderam" e de desfecho |
+| `ambiguous` (origem `time_window`) | sem citação; mais de um envio na janela curta, ou outra mensagem nossa no meio | "Ambíguas, aguardando revisão" (candidatas guardadas) |
+| `weak` (origem `time_window`) | sem citação; nenhum envio na janela curta e algum em `ATTRIBUTION_WINDOW_DAYS` (um só: candidata única; vários: todos guardados, o usuário escolhe) | "Possivelmente relacionadas" (só a de candidata única, como antes); revisável |
+| `none` | citação de outra mensagem (vínculo explícito com outro assunto), mensagem anterior ao envio, sem candidata | nada |
+| `rejected` | um usuário rejeitou a sugestão | nada |
+
+- Métricas por destinatário (cada contato uma vez): confirmadas (diretas + pela equipe), inferidas, identificadas
+  (confirmadas + inferidas, disjuntas), ambíguas (por mensagem e contato) e Reagiram. Resposta não é interesse:
+  desfecho só por botão, palavra de opt-out ou registro manual.
+- Janela de 24 h (`INFERRED_REPLY_WINDOW_HOURS`): regra de ATRIBUIÇÃO, configurável e independente da janela
+  de atendimento do WhatsApp (o valor coincide, a regra não depende dela). Cobre os casos reais da campanha 8
+  (respostas de 3 a 43 min depois do lembrete). Depois dela a mensagem continua registrada como "fraca" e
+  revisável até `ATTRIBUTION_WINDOW_DAYS`; além disso fica na Inbox sem sugestão.
+- Revisão: só entre as candidatas guardadas, mesmo contato, envio aceito anterior à mensagem. Repetir a mesma
+  decisão é idempotente (200, sem nova auditoria); decisão diferente da tomada é recusada (409
+  `attribution_already_reviewed`). Reação nunca é revisável como resposta. Nada envia mensagem nem mexe em
+  consentimento ou supressão.
+- Linhas anteriores à revisão: ficam como estão (fraca com `candidate_recipient_id`, sem
+  `candidate_recipient_ids` nem origem) e continuam revisáveis; a Inbox rotula "classificada pela regra anterior".
+  Reação antiga (body vazio) mostra o emoji lido do JSON guardado do evento, sem regravar.
+- Só eventos AO VIVO são atribuídos; o histórico nunca cria atribuição. Mensagens já gravadas não são
+  reclassificadas pela migração (só schema); uma reclassificação exige relatório prévio e autorização.
+
 ### D16 — Testes de integração em banco isolado e E2E com webhooks do mock
 
 **Implementado no M0 (revisão 1)** — ver `PLANO_TRANSFORMACAO.md` §2 (M0):

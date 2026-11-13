@@ -89,7 +89,16 @@ function FunnelView({ funnel }: { funnel: Funnel }) {
             <Fact label="Elegíveis" value={number(funnel.eligible)} />
             <StageRow label="Aceitas pelo provedor" {...stages.accepted} />
             <StageRow label="Entregues (confirmadas)" {...stages.delivered} />
-            <StageRow label="Responderam" {...stages.replied} />
+            <StageRow
+              label="Responderam (confirmadas)"
+              {...stages.replied}
+              extra={
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {number(funnel.replies.confirmed_direct)} com citação ou botão ·{' '}
+                  {number(funnel.replies.confirmed_by_user)} pela equipe
+                </span>
+              }
+            />
             <StageRow
               label="Interesse"
               {...stages.interest}
@@ -118,6 +127,23 @@ function FunnelView({ funnel }: { funnel: Funnel }) {
           </Section>
 
           <Section
+            title="Respostas identificadas"
+            description={`Por contato entregue, cada um contado uma vez. Inferidas: sem citação, única campanha enviada ao contato nas últimas ${funnel.replies.inferred_window_hours} h; indicam, mas não confirmam. Nenhuma resposta vira interesse sem desfecho.`}
+          >
+            <dl>
+              <StageRow label="Confirmadas" {...funnel.replies.confirmed} />
+              <StageRow label="Inferidas (sem citação)" {...funnel.replies.inferred} />
+              <StageRow label="Total identificado (confirmadas + inferidas)" {...funnel.replies.identified} />
+              <Fact
+                label="Ambíguas, aguardando revisão"
+                help="Mais de uma campanha possível ou outra mensagem nossa no meio: confirme na Inbox"
+                value={`${number(funnel.replies.ambiguous.messages)} (${number(funnel.replies.ambiguous.contacts)} contatos)`}
+              />
+              <StageRow label="Reagiram" {...funnel.replies.reacted} />
+            </dl>
+          </Section>
+
+          <Section
             title="Fora das taxas"
             description="Contados à parte para nada ficar escondido, sem entrar em nenhum numerador ou denominador."
           >
@@ -129,10 +155,14 @@ function FunnelView({ funnel }: { funnel: Funnel }) {
               />
               <Fact
                 label="Respostas possivelmente relacionadas"
-                help="Texto livre sem contexto, na janela de atribuição"
+                help={`Sem citação, mais de ${funnel.replies.inferred_window_hours} h depois do envio, na janela de atribuição`}
                 value={number(funnel.weakly_related_replies.count)}
               />
-              <Fact label="Aguardando revisão" value={number(funnel.needs_review.count)} />
+              <Fact
+                label="Conflitos de evidência, aguardando revisão"
+                help="Botão ou citação que não confere com o envio"
+                value={number(funnel.needs_review.count)}
+              />
             </dl>
           </Section>
 

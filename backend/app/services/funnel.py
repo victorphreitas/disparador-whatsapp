@@ -8,8 +8,11 @@ Definições (todas por recipient, numerador sempre contido no denominador):
 - entregues: aceitas com ENTREGA CONFIRMADA por webhook (delivered_at ou read_at). É a única etapa comparada
   com aceitas. A entrega INFERIDA (resposta forte sem delivered/read) fica fora de entregues e de toda taxa,
   num bloco próprio (D15);
-- respostas: entregues com resposta de correlação FORTE (replied_at só é gravado pela forte). Respostas de
-  correlação fraca ficam num contador à parte, fora do funil;
+- respostas: entregues com resposta CONFIRMADA (replied_at só é gravado pela forte, citação ou botão, ou
+  pela confirmação de um usuário). Detalhe em `replies`, sempre por destinatário: confirmadas (diretas e por
+  usuário), INFERIDAS (janela curta, candidata única; indicativas, nunca somadas às confirmadas),
+  identificadas (confirmadas + inferidas), ambíguas (aguardam revisão, por mensagem e contato) e "Reagiram"
+  (reação comprovada, separada das respostas). Fracas (só a janela longa) ficam à parte, fora do funil;
 - desfechos (interesse, rejeição, opt-out, fotos, outro): respostas com aquele desfecho. Vale o desfecho
   manual mais recente (diferente de venda) e, sem ele, o automático do M2 (último clique; opt-out absoluto);
 - leitura mínima: entregues com read OU resposta. Indicativa, fora da cadeia;
@@ -20,7 +23,7 @@ Definições (todas por recipient, numerador sempre contido no denominador):
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import ColumnElement, and_, case, func, not_, or_, select
+from sqlalchemy import ColumnElement, and_, any_, case, exists, func, not_, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +32,7 @@ from app.models import Campaign, CampaignRecipient, Message, Outcome, Template, 
 from app.models.enums import (
     Correlation,
     MessageDirection,
+    MessageType,
     OutcomeSource,
     OutcomeType,
     Provider,
@@ -36,6 +40,7 @@ from app.models.enums import (
     WaEventResult,
 )
 from app.schemas.funnel import (
+    AmbiguousReplies,
     DeliveredStage,
     DeliveryInferred,
     Excluded,
@@ -48,6 +53,7 @@ from app.schemas.funnel import (
     NotAccepted,
     NotDelivered,
     ReadMin,
+    RepliesBreakdown,
     Stage,
     WeakReplies,
 )
@@ -57,6 +63,11 @@ RATE_DIGITS = 4
 ESTIMATED_LABEL = "Estimativa pela tabela de preços do sistema (não é a fatura)"
 INFERRED_NOTE = "Respostas com correlação forte sem confirmação de entrega: fora de entregues e das taxas"
 WEAK_NOTE = "Texto livre na janela de atribuição, sem contexto: possivelmente relacionadas, fora do funil"
+REPLIES_NOTE = (
+    "Confirmadas: citação, botão ou confirmação de um usuário (só elas têm desfecho). Inferidas: sem "
+    "citação, única campanha enviada ao contato na janela curta; indicativas, não são confirmação. "
+    "Reagiram: reação à mensagem da campanha, fora das respostas."
+)
 SALES_NOTE = "Vendas registradas manualmente (D15b): fora do funil técnico"
 
 WAITING = (RecipientStatus.DRAFT, RecipientStatus.QUEUED, RecipientStatus.SENDING, RecipientStatus.DEFERRED)
@@ -105,6 +116,29 @@ async def compute_funnel(
     def count(condition: ColumnElement[bool]) -> ColumnElement[int]:
         return func.count().filter(condition)
 
+    def inbound(*where: ColumnElement[bool]) -> ColumnElement[bool]:
+        return exists().where(Message.direction == MessageDirection.IN, *where)
+
+    direct = inbound(
+        Message.campaign_recipient_id == cr.id,
+        Message.correlation == Correlation.STRONG,
+        Message.type != MessageType.REACTION,
+    )
+    inferred_reply = and_(
+        confirmed,
+        cr.replied_at.is_(None),
+        inbound(Message.candidate_recipient_id == cr.id, Message.correlation == Correlation.INFERRED),
+    )
+    reacted = and_(
+        confirmed,
+        inbound(
+            Message.campaign_recipient_id == cr.id,
+            Message.correlation == Correlation.STRONG,
+            Message.type == MessageType.REACTION,
+            Message.body.is_not(None),
+        ),
+    )
+
     columns: dict[str, ColumnElement[int]] = {
         "eligible": count(eligible),
         "accepted": count(accepted),
@@ -126,6 +160,9 @@ async def compute_funnel(
         "skipped": count(and_(cr.wamid.is_(None), cr.status == RecipientStatus.SKIPPED)),
         "suppressed": count(and_(cr.wamid.is_(None), cr.status == RecipientStatus.SUPPRESSED)),
         "billable": count(and_(accepted, cr.billable.is_(True))),
+        "replied_direct": count(and_(replied, direct)),
+        "inferred_replied": count(inferred_reply),
+        "reacted": count(reacted),
     }
     for outcome in OUTCOME_STAGES:
         columns[outcome.value] = count(and_(replied, effective == outcome))
@@ -147,6 +184,15 @@ async def compute_funnel(
                 cr.campaign_id == campaign.id,
                 Message.direction == MessageDirection.IN,
                 Message.correlation == Correlation.WEAK,
+            )
+        )
+    ).one()
+    ambiguous = (
+        await session.execute(
+            select(func.count(Message.id), func.count(func.distinct(Message.contact_id))).where(
+                Message.direction == MessageDirection.IN,
+                Message.correlation == Correlation.AMBIGUOUS,
+                exists().where(cr.campaign_id == campaign.id, cr.id == any_(Message.candidate_recipient_ids)),
             )
         )
     ).one()
@@ -207,6 +253,21 @@ async def compute_funnel(
         ),
         weakly_related_replies=WeakReplies(count=int(weak[0]), recipients=int(weak[1]), note=WEAK_NOTE),
         needs_review=NeedsReview(count=int(needs_review or 0)),
+        replies=RepliesBreakdown(
+            confirmed=stage("replied", "delivered", delivered),
+            confirmed_direct=n["replied_direct"],
+            confirmed_by_user=replies - n["replied_direct"],
+            inferred=stage("inferred_replied", "delivered", delivered),
+            identified=Stage(
+                count=replies + n["inferred_replied"],
+                of="delivered",
+                rate=rate(replies + n["inferred_replied"], delivered),
+            ),
+            ambiguous=AmbiguousReplies(messages=int(ambiguous[0]), contacts=int(ambiguous[1])),
+            reacted=stage("reacted", "delivered", delivered),
+            inferred_window_hours=settings.inferred_reply_window_hours,
+            note=REPLIES_NOTE,
+        ),
         manual_sales=ManualSales(count=int(sales[0]), value_brl=Decimal(sales[1] or 0), note=SALES_NOTE),
         not_accepted=NotAccepted(
             failed=n["na_failed"],

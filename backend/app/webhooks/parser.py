@@ -107,6 +107,9 @@ class InboundInfo:
     interactive_title: str | None
     context_id: str | None
     media: MediaRef | None = None
+    # Reação: a mensagem reagida (reaction.message_id) e o emoji (vazio = reação removida → None).
+    reaction_message_id: str | None = None
+    reaction_emoji: str | None = None
 
 
 @dataclass(frozen=True)
@@ -351,6 +354,7 @@ def _parse_inbound(item: Any, contacts: dict[str, dict[str, Any]]) -> ParsedEven
         return _invalid(item, "message_without_sender")
     button = _dict(item.get("button"))
     interactive = _dict(item.get("interactive"))
+    reaction = _dict(item.get("reaction")) if item.get("type") == "reaction" else {}
     reply = _dict(interactive.get("button_reply")) or _dict(interactive.get("list_reply"))
     info = InboundInfo(
         id=message_id,
@@ -366,6 +370,8 @@ def _parse_inbound(item: Any, contacts: dict[str, dict[str, Any]]) -> ParsedEven
         interactive_title=_str(reply.get("title"), 256),
         context_id=_str(_dict(item.get("context")).get("id")),
         media=media_ref(item),
+        reaction_message_id=_str(reaction.get("message_id")),
+        reaction_emoji=_str(reaction.get("emoji"), 32),
     )
     data = {"message": item, "contact": contact}
     return ParsedEvent(WaEventKind.INBOUND, f"in:{message_id}", data, message_id, occurred_at, info)

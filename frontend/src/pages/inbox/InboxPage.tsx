@@ -2,13 +2,21 @@ import { cn } from 'cn'
 import { ChevronUp, Inbox, MessageSquare, Search } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 
+import { ApiError } from '@/api/client'
 import {
+  type AttributionCampaign,
+  type AttributionReview,
   type Conversation,
   type InboxMessage,
+  type MessageAttribution,
   useConversationMessages,
   useConversations,
+  useReviewAttribution,
 } from '@/api/conversations'
+import { INBOX_ROLES } from '@/auth/roles'
+import { useHasRole } from '@/auth/useAuth'
 import { ListEmpty, ListError, ListSkeleton } from '@/components/ListStates'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
@@ -59,6 +67,7 @@ function contactLabel(conversation: Conversation): string {
 }
 
 function messageText(body: string | null | undefined, type: string): string {
+  if (type === 'reaction') return body ? `Reagiu com ${body}` : '[Reação removida]'
   if (body) return body
   return TYPE_LABELS[type] ? `[${TYPE_LABELS[type]}]` : '[Mensagem sem texto]'
 }
@@ -112,6 +121,111 @@ function ConversationList({
   )
 }
 
+const campaignLabel = (campaign: AttributionCampaign | null | undefined) =>
+  campaign ? `«${campaign.campaign_name}»` : 'da campanha'
+
+/** Texto da atribuição. Confirmação (prova ou decisão da equipe) nunca se confunde com sugestão. */
+function attributionText(attribution: MessageAttribution): string {
+  const campaign = campaignLabel(attribution.campaign)
+  switch (attribution.state) {
+    case 'confirmed':
+      return `Resposta confirmada à campanha ${campaign}`
+    case 'reaction':
+      return `Reação à mensagem da campanha ${campaign}`
+    case 'confirmed_by_user':
+      return `Resposta à campanha ${campaign}, confirmada pela equipe`
+    case 'inferred':
+      return `Possível resposta à campanha ${campaign} (sem citação; única campanha nas últimas 24 h)`
+    case 'possible':
+      if (!attribution.campaign && attribution.candidates.length > 1)
+        return 'Talvez relacionada a uma das campanhas abaixo (sem citação; mais de 24 h depois dos envios)'
+      if (!attribution.source)
+        return `Talvez relacionada à campanha ${campaign} (sem citação; classificada pela regra anterior)`
+      return `Talvez relacionada à campanha ${campaign} (sem citação; mais de 24 h depois do envio)`
+    case 'ambiguous':
+      return 'Resposta ambígua: aguardando revisão'
+    case 'conflict':
+      return 'Evidências divergentes: aguardando revisão'
+    case 'rejected':
+      return 'A equipe marcou que não é resposta a uma campanha'
+  }
+}
+
+function AttributionNote({ message, attribution }: { message: InboxMessage; attribution: MessageAttribution }) {
+  const canReview = useHasRole(INBOX_ROLES) && attribution.reviewable
+  const review = useReviewAttribution()
+  const confirmed = ['confirmed', 'reaction', 'confirmed_by_user'].includes(attribution.state)
+  const pending = ['ambiguous', 'conflict'].includes(attribution.state)
+
+  const decide = (body: AttributionReview, done: string) =>
+    review.mutate(
+      { messageId: message.id, body },
+      {
+        onSuccess: () => toast.success(done),
+        onError: (err) =>
+          toast.error(err instanceof ApiError ? err.message : 'Não foi possível revisar a atribuição.'),
+      },
+    )
+
+  return (
+    <div
+      data-attribution={attribution.state}
+      className={cn(
+        'mt-2 rounded border px-2 py-1 text-xs',
+        confirmed && 'border-emerald-300 bg-emerald-50 text-emerald-900',
+        pending && 'border-amber-300 bg-amber-50 text-amber-900',
+        !confirmed && !pending && 'border-slate-200 bg-slate-50 text-slate-700',
+      )}
+    >
+      <p>{attributionText(attribution)}</p>
+      {canReview && (
+        <div className="mt-1 flex flex-wrap gap-1">
+          {!attribution.campaign && attribution.candidates.length > 0 ? (
+            attribution.candidates.map((candidate) => (
+              <Button
+                key={candidate.campaign_recipient_id}
+                size="sm"
+                variant="outline"
+                disabled={review.isPending}
+                onClick={() =>
+                  decide(
+                    { decision: 'confirm', campaign_recipient_id: candidate.campaign_recipient_id },
+                    `Resposta vinculada à campanha ${campaignLabel(candidate)}.`,
+                  )
+                }
+              >
+                É resposta a {campaignLabel(candidate)}
+              </Button>
+            ))
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={review.isPending}
+              onClick={() =>
+                decide(
+                  { decision: 'confirm', campaign_recipient_id: attribution.campaign?.campaign_recipient_id },
+                  `Resposta confirmada à campanha ${campaignLabel(attribution.campaign)}.`,
+                )
+              }
+            >
+              Confirmar resposta
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={review.isPending}
+            onClick={() => decide({ decision: 'reject' }, 'Marcada como não relacionada à campanha.')}
+          >
+            Não é resposta
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MessageBubble({ message }: { message: InboxMessage }) {
   const outbound = message.direction === 'out'
   const unknown = message.direction === 'unknown'
@@ -132,9 +246,10 @@ function MessageBubble({ message }: { message: InboxMessage }) {
           {outbound ? 'Enviada' : unknown ? 'Direção desconhecida' : 'Recebida'}
         </p>
         <p className="break-words whitespace-pre-wrap">{messageText(message.body, message.type)}</p>
+        {message.attribution && <AttributionNote message={message} attribution={message.attribution} />}
         <p className="mt-1 flex flex-wrap items-center justify-end gap-x-2 text-[11px] text-wa-meta">
           {origin && <span>{origin}</span>}
-          {message.needs_review && <span>Em revisão</span>}
+          {message.needs_review && !message.attribution && <span>Em revisão</span>}
           {outbound && message.status && <span>{STATUS_LABELS[message.status] ?? message.status}</span>}
           <span>{message.wa_timestamp ? formatTime(message.wa_timestamp) : '—'}</span>
         </p>

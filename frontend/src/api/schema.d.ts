@@ -322,6 +322,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/messages/{message_id}/attribution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Message Attribution
+         * @description Confirma (escolhendo a campanha, se ambígua) ou rejeita a atribuição sugerida de uma resposta.
+         */
+        post: operations["review_message_attribution_messages__message_id__attribution_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns": {
         parameters: {
             query?: never;
@@ -825,6 +845,45 @@ export interface components {
             /** Message */
             message: string;
         };
+        /**
+         * AmbiguousReplies
+         * @description Respostas sem citação com mais de uma candidata (ou outra mensagem nossa no meio): aguardam revisão.
+         */
+        AmbiguousReplies: {
+            /** Messages */
+            messages: number;
+            /** Contacts */
+            contacts: number;
+        };
+        /** AttributionCampaign */
+        AttributionCampaign: {
+            /** Campaign Recipient Id */
+            campaign_recipient_id: number;
+            /** Campaign Id */
+            campaign_id: number;
+            /** Campaign Name */
+            campaign_name: string;
+            /** Sent At */
+            sent_at: string | null;
+        };
+        /** AttributionReviewIn */
+        AttributionReviewIn: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confirm" | "reject";
+            /** Campaign Recipient Id */
+            campaign_recipient_id?: number | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
+         * AttributionSource
+         * @description De onde veio a atribuição (a confiança fica em Correlation).
+         * @enum {string}
+         */
+        AttributionSource: "context" | "button" | "reaction" | "time_window" | "operator";
         /** Body_import_csv_contacts_import_post */
         Body_import_csv_contacts_import_post: {
             /**
@@ -1207,6 +1266,15 @@ export interface components {
             boundary: components["schemas"]["ReconciliationBoundary"];
         };
         /**
+         * Correlation
+         * @description Confiança da atribuição de uma mensagem recebida a um envio de campanha (D15, revisão de 13/11/2026).
+         *
+         *     STRONG e MANUAL são confirmações (prova no evento ou decisão de um usuário). INFERRED deduz pela janela
+         *     curta, AMBIGUOUS pede revisão; nenhuma das duas vira confirmação sem um usuário.
+         * @enum {string}
+         */
+        Correlation: "strong" | "manual" | "inferred" | "ambiguous" | "weak" | "conflict" | "rejected" | "none";
+        /**
          * DeadlineIn
          * @description Prazo final de envio (só admin, auditado). Campanha iniciada: só definir ou antecipar.
          */
@@ -1361,6 +1429,7 @@ export interface components {
             delivery_inferred: components["schemas"]["DeliveryInferred"];
             weakly_related_replies: components["schemas"]["WeakReplies"];
             needs_review: components["schemas"]["NeedsReview"];
+            replies: components["schemas"]["RepliesBreakdown"];
             manual_sales: components["schemas"]["ManualSales"];
             not_accepted: components["schemas"]["NotAccepted"];
             not_delivered: components["schemas"]["NotDelivered"];
@@ -1653,6 +1722,22 @@ export interface components {
             /** Unknown Type */
             unknown_type: number;
         };
+        /** MessageAttribution */
+        MessageAttribution: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "confirmed" | "reaction" | "confirmed_by_user" | "inferred" | "ambiguous" | "possible" | "conflict" | "rejected";
+            source: components["schemas"]["AttributionSource"] | null;
+            campaign: components["schemas"]["AttributionCampaign"] | null;
+            /** Candidates */
+            candidates: components["schemas"]["AttributionCampaign"][];
+            /** Reviewable */
+            reviewable: boolean;
+            /** Reviewed At */
+            reviewed_at: string | null;
+        };
         /**
          * MessageDirection
          * @enum {string}
@@ -1686,6 +1771,8 @@ export interface components {
             created_at: string;
             /** Needs Review */
             needs_review: boolean;
+            correlation?: components["schemas"]["Correlation"] | null;
+            attribution?: components["schemas"]["MessageAttribution"] | null;
         };
         /**
          * MessagePage
@@ -2207,6 +2294,30 @@ export interface components {
             consistent: boolean;
             /** Problems */
             problems: string[];
+        };
+        /**
+         * RepliesBreakdown
+         * @description Respostas por confiança da atribuição, por DESTINATÁRIO (cada contato conta uma vez por métrica).
+         *
+         *     confirmed = stages.replied (citação, botão ou confirmação de um usuário), a única com desfecho comercial.
+         *     inferred = entregues sem resposta confirmada e com resposta INFERIDA (janela curta, candidata única):
+         *     indicativa, nunca somada às confirmadas. identified = confirmed + inferred (conjuntos disjuntos).
+         *     reacted = reação comprovada ao wamid da campanha, separada de respostas e sem desfecho.
+         */
+        RepliesBreakdown: {
+            confirmed: components["schemas"]["Stage"];
+            /** Confirmed Direct */
+            confirmed_direct: number;
+            /** Confirmed By User */
+            confirmed_by_user: number;
+            inferred: components["schemas"]["Stage"];
+            identified: components["schemas"]["Stage"];
+            ambiguous: components["schemas"]["AmbiguousReplies"];
+            reacted: components["schemas"]["Stage"];
+            /** Inferred Window Hours */
+            inferred_window_hours: number;
+            /** Note */
+            note: string;
         };
         /**
          * SendEndpoint
@@ -3456,6 +3567,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_message_attribution_messages__message_id__attribution_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttributionReviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageOut"];
                 };
             };
             /** @description Validation Error */

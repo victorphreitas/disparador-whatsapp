@@ -387,6 +387,14 @@ def assert_invariants(result: FunnelOut) -> None:
     assert s.accepted.count + na.failed + na.unknown + na.waiting + na.cancelled == result.eligible
     # Inferidas nunca são confirmadas e suas respostas não estão em "respostas".
     assert result.delivery_inferred.replies <= result.delivery_inferred.count <= nd.failed + nd.pending
+    # Por confiança: confirmadas = etapa "respostas"; inferidas disjuntas; cada destinatário uma vez.
+    r = result.replies
+    assert r.confirmed == s.replied and r.confirmed_direct + r.confirmed_by_user == s.replied.count
+    assert min(r.confirmed_direct, r.confirmed_by_user) >= 0
+    assert r.identified.count == r.confirmed.count + r.inferred.count <= s.delivered.count
+    assert 0 <= r.reacted.count <= s.delivered.count
+    for stage in (r.inferred, r.identified, r.reacted):
+        assert stage.of == "delivered" and (stage.rate is None) == (s.delivered.count == 0)
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -430,8 +438,8 @@ async def test_end_to_end_with_events_late_delivery_weak_and_review(
             "wamid.IN.B", at, wa_id=phones[1], context=b.wamid, payload=f"r{b.id}|b1", button="Não, obrigado"
         ),
     )
-    # c: texto livre sem contexto (correlação fraca): fora do funil.
-    await store(sessionmaker, reply_env("wamid.IN.C", at, wa_id=phones[2], body="ainda tem?"))
+    # c: texto livre sem contexto 2 dias depois (fora da janela curta: fraca), fora do funil.
+    await store(sessionmaker, reply_env("wamid.IN.C", NOW + timedelta(days=2), wa_id=phones[2], body="tem?"))
     # d: botão com evidência divergente: revisão, sem desfecho.
     await store(
         sessionmaker,

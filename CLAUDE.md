@@ -112,6 +112,9 @@ make ngrok
 - entregues = delivered (ÚNICA métrica comparada com enviadas)
 - leitura mínima = read OU respondeu (indicativo, fora da cadeia de conversão)
 - respostas, interesse, rejeição, opt-out, vendas = sobre entregues; interesse também sobre respostas
+- respostas (D15 rev. 2): confirmadas (citação, botão ou confirmação de usuário, auditada) ≠ inferidas (sem
+  citação, única campanha em INFERRED_REPLY_WINDOW_HOURS) ≠ ambíguas (revisão) ≠ Reagiram (reação ao wamid).
+  Inferida nunca vira confirmada sozinha nem ganha desfecho; cada contato conta uma vez por métrica.
 - custo real = soma do pricing dos webhooks; custo estimado = tabela de preços do .env
 - M3 (GET /campaigns/{id}/funnel): entregues = entrega CONFIRMADA (delivered/read); entrega inferida, respostas
   de correlação fraca e revisões ficam fora das etapas e das taxas, contadas à parte. Taxa com denominador 0 =

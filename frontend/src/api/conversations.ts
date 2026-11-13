@@ -1,17 +1,20 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from './client'
 import type { components, operations } from './schema'
 
 export type Conversation = components['schemas']['ConversationOut']
 export type InboxMessage = components['schemas']['MessageOut']
+export type MessageAttribution = components['schemas']['MessageAttribution']
+export type AttributionCampaign = components['schemas']['AttributionCampaign']
+export type AttributionReview = components['schemas']['AttributionReviewIn']
 
 type ConversationFilters = NonNullable<
   operations['list_conversations_conversations_get']['parameters']['query']
 >
 
 const CONVERSATIONS_KEY = ['conversations']
-/** Só leitura: a Inbox atualiza sozinha, sem nenhuma mutação. */
+/** A Inbox atualiza sozinha; a única mutação é a revisão da atribuição de uma resposta. */
 const REFRESH_MS = 15_000
 
 export function useConversations(filters: ConversationFilters) {
@@ -35,5 +38,19 @@ export function useConversationMessages(conversationId: number | null, page = 1)
     enabled: conversationId !== null,
     placeholderData: keepPreviousData,
     refetchInterval: REFRESH_MS,
+  })
+}
+
+/** Admin, analista ou operador: confirma ou rejeita a atribuição sugerida (auditado no backend). */
+export function useReviewAttribution() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ messageId, body }: { messageId: number; body: AttributionReview }) =>
+      api.post('/messages/{message_id}/attribution', { path: { message_id: messageId }, body }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
+      void queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+    },
+    meta: { silent: true },
   })
 }

@@ -150,6 +150,44 @@ def test_interactive_reply_is_read_like_a_button() -> None:
     assert (event.info.interactive_id, event.info.interactive_title) == ("r1|b2", "Parar")
 
 
+@pytest.mark.parametrize(
+    ("reaction", "target", "emoji"),
+    [
+        ({"message_id": "wamid.SENT", "emoji": "👍"}, "wamid.SENT", "👍"),
+        ({"message_id": "wamid.SENT", "emoji": ""}, "wamid.SENT", None),  # reação removida
+        ({"emoji": "❤️"}, None, "❤️"),
+    ],
+)
+def test_reaction_keeps_the_target_and_the_emoji(
+    reaction: dict[str, Any], target: str | None, emoji: str | None
+) -> None:
+    message = {
+        "from": "5521900000001",
+        "id": "wamid.IN.R",
+        "timestamp": "1761750000",
+        "type": "reaction",
+        "reaction": reaction,
+    }
+    [event] = parse(meta_envelope({"messages": [message]}))
+    assert isinstance(event.info, InboundInfo)
+    assert (event.info.reaction_message_id, event.info.reaction_emoji) == (target, emoji)
+    assert event.info.context_id is None and event.info.text is None
+
+
+def test_reaction_fields_are_only_read_from_reactions() -> None:
+    message = {
+        "from": "5521900000001",
+        "id": "wamid.IN.T",
+        "timestamp": "1761750000",
+        "type": "text",
+        "text": {"body": "oi"},
+        "reaction": {"message_id": "wamid.SENT", "emoji": "👍"},
+    }
+    [event] = parse(meta_envelope({"messages": [message]}))
+    assert isinstance(event.info, InboundInfo)
+    assert event.info.reaction_message_id is None and event.info.reaction_emoji is None
+
+
 def test_bsuid_only_sender_is_kept() -> None:
     message = {
         "id": "wamid.IN.B",

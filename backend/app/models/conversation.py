@@ -13,12 +13,13 @@ from sqlalchemy import (
     Text,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 from app.models.base import IdMixin, TimestampMixin, str_enum
 from app.models.enums import (
+    AttributionSource,
     Correlation,
     HistoryMessageStatus,
     MessageDirection,
@@ -57,6 +58,7 @@ class Message(IdMixin, TimestampMixin, Base):
         Index("ix_messages_conversation_id_wa_timestamp", "conversation_id", "wa_timestamp"),
         Index("ix_messages_contact_id_wa_timestamp", "contact_id", "wa_timestamp"),
         Index("ix_messages_needs_review", "id", postgresql_where=text("needs_review")),
+        Index("ix_messages_candidate_recipient_id", "candidate_recipient_id"),
     )
 
     wamid: Mapped[str | None] = mapped_column(String(255), unique=True)
@@ -86,6 +88,18 @@ class Message(IdMixin, TimestampMixin, Base):
     )
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     review_reason: Mapped[str | None] = mapped_column(String(64))
+    # --- Atribuição de respostas (revisão da D15, 13/11/2026) ---
+    # Origem da atribuição; a confiança fica em `correlation`. Inferida/fraca: candidata em
+    # candidate_recipient_id. Ambígua: as candidatas em candidate_recipient_ids (para o usuário escolher).
+    # Reação: `body` guarda o emoji (nulo = reação removida) e `context_wamid` o reaction.message_id.
+    attribution_source: Mapped[AttributionSource | None] = mapped_column(
+        str_enum(AttributionSource, "attribution_source")
+    )
+    candidate_recipient_ids: Mapped[list[int] | None] = mapped_column(ARRAY(BigInteger))
+    attribution_reviewed_by_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    attribution_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     wa_event_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("wa_events.id", ondelete="SET NULL")
     )

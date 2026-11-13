@@ -61,6 +61,33 @@ class NeedsReview(BaseModel):
     count: int
 
 
+class AmbiguousReplies(BaseModel):
+    """Respostas sem citação com mais de uma candidata (ou outra mensagem nossa no meio): aguardam revisão."""
+
+    messages: int
+    contacts: int
+
+
+class RepliesBreakdown(BaseModel):
+    """Respostas por confiança da atribuição, por DESTINATÁRIO (cada contato conta uma vez por métrica).
+
+    confirmed = stages.replied (citação, botão ou confirmação de um usuário), a única com desfecho comercial.
+    inferred = entregues sem resposta confirmada e com resposta INFERIDA (janela curta, candidata única):
+    indicativa, nunca somada às confirmadas. identified = confirmed + inferred (conjuntos disjuntos).
+    reacted = reação comprovada ao wamid da campanha, separada de respostas e sem desfecho.
+    """
+
+    confirmed: Stage
+    confirmed_direct: int  # citação ou botão
+    confirmed_by_user: int  # confirmadas por um usuário a partir de inferida, ambígua ou fraca
+    inferred: Stage
+    identified: Stage
+    ambiguous: AmbiguousReplies
+    reacted: Stage
+    inferred_window_hours: int
+    note: str
+
+
 class ManualSales(BaseModel):
     count: int
     value_brl: Decimal
@@ -115,6 +142,7 @@ class FunnelOut(BaseModel):
     delivery_inferred: DeliveryInferred
     weakly_related_replies: WeakReplies
     needs_review: NeedsReview
+    replies: RepliesBreakdown
     manual_sales: ManualSales
     not_accepted: NotAccepted
     not_delivered: NotDelivered

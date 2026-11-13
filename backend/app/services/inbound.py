@@ -1,14 +1,27 @@
 """Mensagens recebidas, echoes do app e histórico (M2.2, M2.4, M2.5, M2.8).
 
-Correlação com a campanha só por evidência verificável (D13/D15):
-- FORTE: context.id aponta para uma mensagem de saída da campanha DESTE contato e, se for botão, o botão
-  confere com o snapshot imutável daquela mensagem (payload Pulso r{id}|b{índice} e texto). Só a forte entra
-  no funil (replied_at, desfecho) e só ela pode inferir entrega (delivery_inferred).
-- CONFLITO: evidências contraditórias (payload x context, texto x snapshot, botão sem context, sem snapshot).
-  Vai para revisão (needs_review), sem desfecho.
-- FRACA: sem context, um único envio da campanha ao contato dentro de ATTRIBUTION_WINDOW_DAYS. Só guarda a
-  candidata (candidate_recipient_id); fora do funil.
-- NENHUMA: o resto.
+Atribuição de uma mensagem recebida a um envio de campanha (D13/D15, revisão de 13/11/2026). A ORIGEM fica em
+attribution_source e a CONFIANÇA em correlation; inferência nunca vira confirmação sozinha:
+- FORTE (confirmada): context.id aponta para uma mensagem de saída da campanha DESTE contato e, se for botão,
+  o botão confere com o snapshot imutável daquela mensagem (payload Pulso r{id}|b{índice} e texto); ou é uma
+  REAÇÃO cujo reaction.message_id é o wamid desse envio. Resposta forte entra em "Responderam" (replied_at,
+  desfecho); reação forte entra só em "Reagiram" (nunca em replied_at nem em desfecho). Ambas podem inferir
+  entrega (delivery_inferred).
+- CONFLITO: evidências contraditórias (payload x context, texto x snapshot, botão sem context, sem snapshot,
+  context de outro contato). Vai para revisão (needs_review), sem desfecho.
+- Citação de OUTRA mensagem (context.id que não é envio de campanha): vínculo explícito com outro assunto,
+  NENHUMA atribuição.
+- Sem context (dedução temporal, attribution_source=time_window), só envios ACEITOS (sent/delivered/read) ao
+  contato, anteriores à mensagem:
+  - INFERIDA: um único envio nas últimas INFERRED_REPLY_WINDOW_HOURS e nenhuma outra mensagem nossa ao
+    contato entre esse envio e a resposta. Guarda a candidata (candidate_recipient_id); conta só em
+    "Respostas inferidas", nunca como confirmada nem com desfecho;
+  - AMBÍGUA: mais de um envio nessa janela, ou outra mensagem nossa no meio. Guarda as candidatas
+    (candidate_recipient_ids) e vai para revisão;
+  - FRACA: nenhum envio na janela curta e algum em ATTRIBUTION_WINDOW_DAYS ("possivelmente relacionada"). Com
+    um só, ele é a candidata (candidate_recipient_id); com vários, ficam todos em candidate_recipient_ids;
+  - NENHUMA: o resto.
+- Um usuário confirma (MANUAL) ou rejeita (REJECTED) inferida, ambígua ou fraca: `review_attribution`.
 
 Opt-out (M2.5) vem antes e não depende da correlação nem de button_outcomes: botão de descadastramento ou
 texto igual a uma palavra-chave suprime o contato na hora (idempotente, auditado). Nenhuma mensagem informal
@@ -27,7 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import Insert, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +56,7 @@ from app.models import (
     WaEvent,
 )
 from app.models.enums import (
+    AttributionSource,
     CandidateAutoResolution,
     CandidateRule,
     Correlation,
@@ -50,6 +64,7 @@ from app.models.enums import (
     MediaSource,
     MessageDirection,
     MessageOrigin,
+    MessageStatus,
     MessageType,
     OptInStatus,
     OutcomeSource,
@@ -87,12 +102,18 @@ _DELIVERED = (RecipientStatus.SENT, RecipientStatus.DELIVERED, RecipientStatus.R
 _AUTOMATIC = (OutcomeSource.BUTTON, OutcomeSource.KEYWORD)
 
 
+# Candidatas guardadas numa resposta ambígua (o usuário escolhe entre elas).
+MAX_AMBIGUOUS_CANDIDATES = 10
+
+
 @dataclass(frozen=True)
 class Correlated:
     level: Correlation
     recipient: CampaignRecipient | None = None
     button: dict[str, Any] | None = None
     reason: str | None = None
+    source: AttributionSource | None = None
+    candidates: tuple[int, ...] = ()
 
 
 def _message_type(value: str) -> MessageType:
@@ -189,7 +210,11 @@ async def apply_inbound(
     reply_text = info.button_text or info.interactive_title
     payload = info.button_payload or info.interactive_id
     is_button = info.type in ("button", "interactive") and reply_text is not None
-    correlated = await _correlate(session, settings, contact, info, is_button, reply_text, payload)
+    is_reaction = info.type == MessageType.REACTION.value
+    if is_reaction:
+        correlated = await _correlate_reaction(session, contact, info)
+    else:
+        correlated = await _correlate(session, settings, contact, info, is_button, reply_text, payload)
 
     conversation_id = await upsert_conversation(
         session,
@@ -199,6 +224,7 @@ async def apply_inbound(
         window_expires_at=info.occurred_at + WINDOW,
     )
     strong = correlated.level is Correlation.STRONG
+    single_candidate = correlated.level in (Correlation.WEAK, Correlation.INFERRED)
     promoted_from_history = await _history_row(session, info.id)
     message_id = await session.scalar(
         _insert_or_promote(
@@ -208,19 +234,19 @@ async def apply_inbound(
                 "contact_id": contact.id,
                 "campaign_recipient_id": correlated.recipient.id if strong and correlated.recipient else None,
                 "candidate_recipient_id": (
-                    correlated.recipient.id
-                    if correlated.level is Correlation.WEAK and correlated.recipient
-                    else None
+                    correlated.recipient.id if single_candidate and correlated.recipient else None
                 ),
+                "candidate_recipient_ids": list(correlated.candidates) or None,
                 "direction": MessageDirection.IN,
                 "origin": MessageOrigin.API,
                 "type": _message_type(info.type),
-                "body": info.text or reply_text,
+                "body": info.reaction_emoji if is_reaction else info.text or reply_text,
                 "payload": event.data,
                 "wa_timestamp": info.occurred_at,
-                "context_wamid": info.context_id,
+                "context_wamid": info.reaction_message_id if is_reaction else info.context_id,
                 "correlation": correlated.level,
-                "needs_review": correlated.level is Correlation.CONFLICT,
+                "attribution_source": correlated.source,
+                "needs_review": correlated.level in (Correlation.CONFLICT, Correlation.AMBIGUOUS),
                 "review_reason": correlated.reason,
                 "wa_event_id": event.id,
             }
@@ -257,11 +283,10 @@ async def apply_inbound(
 
     recipient = correlated.recipient
     if strong and recipient is not None:
-        if recipient.replied_at is None or info.occurred_at < recipient.replied_at:
-            recipient.replied_at = info.occurred_at
-        if recipient.delivered_at is None and recipient.read_at is None and not recipient.delivery_inferred:
-            recipient.delivery_inferred = True
-            recipient.delivery_inferred_at = info.occurred_at
+        _infer_delivery(recipient, info.occurred_at)
+    if strong and recipient is not None and not is_reaction:
+        # Reação comprovada conta em "Reagiram", nunca em "Responderam" nem em desfecho.
+        _mark_replied(recipient, info.occurred_at)
         outcome = _outcome_type(correlated.button, reply_text, opted_out, is_button)
         if outcome is not None:
             await _record_outcome(
@@ -300,7 +325,10 @@ async def _correlate(
                 return Correlated(Correlation.CONFLICT, reason="payload_context_unknown")
             return Correlated(Correlation.NONE)
     elif not campaign_context:
-        return await _weak(session, settings, contact, info)
+        if info.context_id is not None:
+            # Citou outra mensagem (do app, de outra conversa, desconhecida): vínculo com outro assunto.
+            return Correlated(Correlation.NONE, reason="context_not_campaign")
+        return await _by_time(session, settings, contact, info)
 
     assert context is not None and context.campaign_recipient_id is not None
     recipient = await session.get(CampaignRecipient, context.campaign_recipient_id, with_for_update=True)
@@ -309,7 +337,7 @@ async def _correlate(
     if recipient.contact_id != contact.id or context.contact_id != contact.id:
         return Correlated(Correlation.CONFLICT, reason="context_other_contact")
     if not is_button:
-        return Correlated(Correlation.STRONG, recipient)
+        return Correlated(Correlation.STRONG, recipient, source=AttributionSource.CONTEXT)
 
     snapshot = context.send_snapshot
     if not snapshot:
@@ -324,7 +352,7 @@ async def _correlate(
             return Correlated(Correlation.CONFLICT, recipient, reason="payload_snapshot_mismatch")
         if str(button.get("text") or "").strip() != (reply_text or "").strip():
             return Correlated(Correlation.CONFLICT, recipient, reason="button_text_mismatch")
-        return Correlated(Correlation.STRONG, recipient, button)
+        return Correlated(Correlation.STRONG, recipient, button, source=AttributionSource.BUTTON)
     buttons = [b for b in snapshot.get("buttons") or [] if isinstance(b, dict)]
     by_payload = [b for b in buttons if payload and b.get("payload") == payload]
     by_text = [b for b in buttons if str(b.get("text") or "").strip() == (reply_text or "").strip()]
@@ -336,27 +364,106 @@ async def _correlate(
         return Correlated(Correlation.CONFLICT, recipient, reason=reason)
     if matches[0] not in by_text:
         return Correlated(Correlation.CONFLICT, recipient, reason="button_text_mismatch")
-    return Correlated(Correlation.STRONG, recipient, matches[0])
+    return Correlated(Correlation.STRONG, recipient, matches[0], source=AttributionSource.BUTTON)
 
 
-async def _weak(session: AsyncSession, settings: Settings, contact: Contact, info: InboundInfo) -> Correlated:
-    """Texto sem context: no máximo a candidata única da janela de atribuição. Nunca entra no funil."""
+def _mark_replied(recipient: CampaignRecipient, at: datetime) -> None:
+    if recipient.replied_at is None or at < recipient.replied_at:
+        recipient.replied_at = at
+
+
+def _infer_delivery(recipient: CampaignRecipient, at: datetime) -> None:
+    """Resposta ou reação comprovada sem delivered/read: entrega inferida (nunca confirmada)."""
+    if recipient.delivered_at is None and recipient.read_at is None and not recipient.delivery_inferred:
+        recipient.delivery_inferred = True
+        recipient.delivery_inferred_at = at
+
+
+async def _correlate_reaction(session: AsyncSession, contact: Contact, info: InboundInfo) -> Correlated:
+    """Reação: comprovada só se reaction.message_id é o wamid de um envio de campanha a ESTE contato."""
+    if info.reaction_message_id is None:
+        return Correlated(Correlation.NONE, reason="reaction_without_target")
+    target = await session.scalar(
+        select(Message).where(
+            Message.wamid == info.reaction_message_id, Message.direction == MessageDirection.OUT
+        )
+    )
+    if target is None or target.campaign_recipient_id is None:
+        return Correlated(Correlation.NONE, reason="reaction_not_campaign")
+    recipient = await session.get(CampaignRecipient, target.campaign_recipient_id, with_for_update=True)
+    if recipient is None:
+        return Correlated(Correlation.CONFLICT, reason="context_recipient_missing")
+    if recipient.contact_id != contact.id or target.contact_id != contact.id:
+        return Correlated(Correlation.CONFLICT, reason="context_other_contact")
+    return Correlated(Correlation.STRONG, recipient, source=AttributionSource.REACTION)
+
+
+async def _by_time(
+    session: AsyncSession, settings: Settings, contact: Contact, info: InboundInfo
+) -> Correlated:
+    """Sem context: dedução temporal. Inferida, ambígua ou fraca; nunca confirmada."""
     since = info.occurred_at - timedelta(days=settings.attribution_window_days)
+    short_since = info.occurred_at - timedelta(hours=settings.inferred_reply_window_hours)
     candidates = list(
         await session.scalars(
             select(CampaignRecipient)
             .where(
                 CampaignRecipient.contact_id == contact.id,
                 CampaignRecipient.status.in_(_DELIVERED),
+                CampaignRecipient.wamid.is_not(None),
                 CampaignRecipient.sent_at >= since,
                 CampaignRecipient.sent_at <= info.occurred_at,
             )
-            .limit(2)
+            .order_by(CampaignRecipient.sent_at.desc(), CampaignRecipient.id.desc())
+            .limit(MAX_AMBIGUOUS_CANDIDATES + 1)
         )
     )
+    recent = [c for c in candidates if c.sent_at is not None and c.sent_at >= short_since]
+    source = AttributionSource.TIME_WINDOW
+    if len(recent) > 1:
+        ids = tuple(c.id for c in recent[:MAX_AMBIGUOUS_CANDIDATES])
+        return Correlated(Correlation.AMBIGUOUS, reason="multiple_campaigns", source=source, candidates=ids)
+    if len(recent) == 1:
+        only = recent[0]
+        if await _other_outbound_between(session, contact.id, only, info.occurred_at):
+            return Correlated(
+                Correlation.AMBIGUOUS, reason="outbound_after_campaign", source=source, candidates=(only.id,)
+            )
+        return Correlated(Correlation.INFERRED, only, source=source)
     if len(candidates) == 1:
-        return Correlated(Correlation.WEAK, candidates[0])
+        return Correlated(Correlation.WEAK, candidates[0], source=source)
+    if candidates:
+        # Várias campanhas só na janela longa: fica registrada como possível, sem candidata única, para um
+        # usuário escolher (ou rejeitar). Fora do funil e da revisão obrigatória.
+        ids = tuple(c.id for c in candidates[:MAX_AMBIGUOUS_CANDIDATES])
+        return Correlated(
+            Correlation.WEAK, reason="multiple_campaigns_long_window", source=source, candidates=ids
+        )
     return Correlated(Correlation.NONE)
+
+
+async def _other_outbound_between(
+    session: AsyncSession, contact_id: int, recipient: CampaignRecipient, until: datetime
+) -> bool:
+    """Outra mensagem NOSSA ao contato (app, envio avulso, outra campanha) entre o envio e a resposta: a
+    resposta pode ser para ela. Mensagem que falhou não conta (o contato não a recebeu)."""
+    assert recipient.sent_at is not None
+    return bool(
+        await session.scalar(
+            select(
+                exists().where(
+                    Message.contact_id == contact_id,
+                    Message.direction == MessageDirection.OUT,
+                    Message.wa_timestamp > recipient.sent_at,
+                    Message.wa_timestamp <= until,
+                    or_(
+                        Message.campaign_recipient_id.is_(None), Message.campaign_recipient_id != recipient.id
+                    ),
+                    or_(Message.status.is_(None), Message.status != MessageStatus.FAILED),
+                )
+            )
+        )
+    )
 
 
 def _outcome_type(

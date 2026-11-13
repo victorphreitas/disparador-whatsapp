@@ -985,11 +985,17 @@ async def test_reply_without_reliable_context(  # 12
 ) -> None:
     _, recipients = await sent_campaign(db_session, sessionmaker, settings, owner, oferta)
     recipient = recipients[PHONE]
-    await store(sessionmaker, reply_env("wamid.IN.W", LATER, body="Oi, ainda tem?"))
+    await store(sessionmaker, reply_env("wamid.IN.I", LATER, body="Oi, ainda tem?"))
+    await store(sessionmaker, reply_env("wamid.IN.W", NOW + timedelta(days=2), body="e agora?"))
     await store(sessionmaker, reply_env("wamid.IN.B", LATER, payload=f"r{recipient.id}|b0", button="Quero!"))
     await store(sessionmaker, reply_env("wamid.IN.FAR", NOW + timedelta(days=8), body="oi de novo"))
-    await run_all(processor(sessionmaker, settings))
+    await run_all(processor(sessionmaker, settings, now=NOW + timedelta(days=8)))
 
+    # Sem citação, na janela curta (24 h) e única candidata: INFERIDA, nunca confirmada.
+    inferred = await message_by_wamid(db_session, "wamid.IN.I")
+    assert inferred.correlation is Correlation.INFERRED and inferred.candidate_recipient_id == recipient.id
+    assert inferred.campaign_recipient_id is None and not inferred.needs_review
+    # Fora da janela curta e dentro de ATTRIBUTION_WINDOW_DAYS: fraca ("possivelmente relacionada").
     weak = await message_by_wamid(db_session, "wamid.IN.W")
     assert weak.correlation is Correlation.WEAK and weak.candidate_recipient_id == recipient.id
     assert weak.campaign_recipient_id is None

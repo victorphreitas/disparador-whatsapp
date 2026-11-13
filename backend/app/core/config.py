@@ -231,6 +231,8 @@ class Settings(BaseSettings):
     defer_131049_hours: int = Field(default=24, ge=24)
     stale_sending_minutes: int = Field(default=10, gt=0)
     attribution_window_days: int = Field(default=7, gt=0)
+    # Resposta sem citação, candidata única nesta janela após o envio: atribuição INFERIDA (nunca confirmada).
+    inferred_reply_window_hours: int = Field(default=24, gt=0, le=168)
     worker_batch_size: int = Field(default=20, gt=0)
     worker_poll_seconds: float = Field(default=2, gt=0)
     opt_out_keywords: CommaList = ["SAIR", "PARAR", "STOP", "CANCELAR", "DESCADASTRAR"]

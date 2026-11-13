@@ -199,12 +199,30 @@ class WaEventResult(StrEnum):
 
 
 class Correlation(StrEnum):
-    """Nível de correlação de uma mensagem recebida com um envio de campanha (D15)."""
+    """Confiança da atribuição de uma mensagem recebida a um envio de campanha (D15, revisão de 13/11/2026).
 
-    STRONG = "strong"
-    WEAK = "weak"
-    CONFLICT = "conflict"
+    STRONG e MANUAL são confirmações (prova no evento ou decisão de um usuário). INFERRED deduz pela janela
+    curta, AMBIGUOUS pede revisão; nenhuma das duas vira confirmação sem um usuário.
+    """
+
+    STRONG = "strong"  # comprovada: citação do wamid, botão conferido ou reação ao wamid
+    MANUAL = "manual"  # confirmada por um usuário a partir de inferida, ambígua ou fraca
+    INFERRED = "inferred"  # sem citação, candidata única na janela curta, sem evidência contrária
+    AMBIGUOUS = "ambiguous"  # sem citação, mais de uma candidata ou outra mensagem nossa no meio
+    WEAK = "weak"  # sem citação, nada na janela curta e alguma candidata na janela longa
+    CONFLICT = "conflict"  # evidências contraditórias no próprio evento
+    REJECTED = "rejected"  # um usuário rejeitou a atribuição sugerida
     NONE = "none"
+
+
+class AttributionSource(StrEnum):
+    """De onde veio a atribuição (a confiança fica em Correlation)."""
+
+    CONTEXT = "context"  # context.id = wamid do envio
+    BUTTON = "button"  # botão conferido com o snapshot
+    REACTION = "reaction"  # reaction.message_id = wamid do envio
+    TIME_WINDOW = "time_window"  # dedução temporal (inferida, ambígua ou fraca)
+    OPERATOR = "operator"  # decisão de um usuário (confirmação ou rejeição)
 
 
 class CandidateStatus(StrEnum):
