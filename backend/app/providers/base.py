@@ -2,6 +2,8 @@
 
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -92,13 +94,21 @@ def response_diagnostics(response: httpx.Response) -> dict[str, str]:
     return found
 
 
-def retry_after_seconds(diagnostics: dict[str, str]) -> float | None:
-    """Retry-After em segundos (forma numérica); a forma de data HTTP e valores absurdos são ignorados."""
-    value = diagnostics.get("retry_after", "")
-    if not value.isdigit():
-        return None
-    seconds = int(value)
-    return float(seconds) if seconds <= MAX_RETRY_AFTER_SECONDS else None
+def retry_after_seconds(diagnostics: dict[str, str], now: datetime | None = None) -> float | None:
+    """Retry-After em segundos: forma numérica ou data HTTP (RFC 9110). Data no passado = 0 s; ilegível ou
+    acima de 24 h (valor absurdo) = None (o chamador usa o próprio backoff)."""
+    value = diagnostics.get("retry_after", "").strip()
+    if value.isdigit():
+        seconds = float(int(value))
+    else:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            return None
+        seconds = max((when - (now or datetime.now(UTC))).total_seconds(), 0.0)
+    return seconds if seconds <= MAX_RETRY_AFTER_SECONDS else None
 
 
 def _with_diagnostics(error: ProviderError, diagnostics: dict[str, str]) -> ProviderError:
@@ -106,7 +116,9 @@ def _with_diagnostics(error: ProviderError, diagnostics: dict[str, str]) -> Prov
     if not diagnostics:
         return error
     tags = "; ".join(f"{key}={value}" for key, value in sorted(diagnostics.items()))
-    details = f"{error.details} [{tags}]" if error.details else f"[{tags}]"
+    # Sem `details`, a mensagem (ex.: corpo de um 429 de gateway) continua no que fica gravado.
+    base = error.details or error.message
+    details = f"{base} [{tags}]" if base else f"[{tags}]"
     return error.model_copy(update={"details": details[:1000]})
 
 

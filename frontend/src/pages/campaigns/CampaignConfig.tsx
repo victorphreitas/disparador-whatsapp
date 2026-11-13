@@ -8,8 +8,9 @@ import { useAuth, useHasRole } from '@/auth/useAuth'
 import { Button } from '@/components/ui/button'
 import { formatDateTime, formatUSD } from '@/lib/format'
 
-import { sendRateLabel, sendWindowLabel } from './campaignConfig'
+import { deadlineLabel, rateCeiling, sendRateLabel, sendWindowLabel } from './campaignConfig'
 import { OUTCOME_LABELS } from './new/recipientMapping'
+import { SendControls } from './SendControls'
 import { loadWizard } from './new/wizardStorage'
 
 const outcomeLabel = (outcome: string) =>
@@ -66,7 +67,7 @@ function configState(campaign: Campaign): { locked: boolean; text: string } {
     case 'paused':
       return {
         locked: true,
-        text: `Bloqueada${campaign.approved_at ? ` desde a aprovação em ${formatDateTime(campaign.approved_at)}` : ''}: ritmo, horário, orçamento e desfechos não mudam depois que a campanha é iniciada. Nesta fase, só é possível pausar, retomar ou cancelar.`,
+        text: `Bloqueada${campaign.approved_at ? ` desde a aprovação em ${formatDateTime(campaign.approved_at)}` : ''}: público, horário, orçamento e desfechos não mudam depois que a campanha é iniciada. Nesta fase, é possível pausar, retomar ou cancelar; o admin também pode reduzir o ritmo (até o aprovado) e antecipar o prazo final.`,
       }
     case 'completed':
     case 'cancelled':
@@ -102,6 +103,7 @@ export function CampaignConfig({ campaign }: { campaign: Campaign }) {
   const cap = usd(campaign.budget_cap_usd)
   const estimated = usd(campaign.estimated_cost_usd)
   const simulated = campaign.wa_provider === 'mock'
+  const ceiling = rateCeiling(campaign)
 
   return (
     <section aria-labelledby="configuracao-envio" className="space-y-4 rounded-lg border bg-card p-4">
@@ -115,12 +117,23 @@ export function CampaignConfig({ campaign }: { campaign: Campaign }) {
             {state.text}
           </p>
         </div>
-        {campaign.status === 'draft' && <DraftEditing campaignId={campaign.id} />}
+        <div className="flex flex-col items-end gap-2">
+          {campaign.status === 'draft' && <DraftEditing campaignId={campaign.id} />}
+          <SendControls campaign={campaign} />
+        </div>
       </div>
 
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Ritmo de envio" hint="Limite de tentativas por segundo, não garantia de entrega.">
           {sendRateLabel(campaign)}
+        </Field>
+        {campaign.status !== 'draft' && ceiling !== null && (
+          <Field label="Teto do ritmo" hint="O ritmo aprovado no início; o ajuste nunca passa dele.">
+            {`até ${ceiling.toLocaleString('pt-BR')} msgs/s`}
+          </Field>
+        )}
+        <Field label="Prazo final" hint="Depois dele nada sai; a fila restante fica como prazo encerrado.">
+          {deadlineLabel(campaign)}
         </Field>
         <Field
           label="Horário permitido (diário)"

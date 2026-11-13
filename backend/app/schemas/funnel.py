@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Base = Literal["eligible", "accepted", "delivered", "replied"]
 
@@ -74,6 +74,7 @@ class NotAccepted(BaseModel):
     unknown: int
     waiting: int  # draft, queued, sending ou deferred: ainda podem sair
     cancelled: int
+    expired: int = Field(default=0, description="Prazo final da campanha venceu antes do envio")
 
 
 class NotDelivered(BaseModel):
@@ -81,6 +82,7 @@ class NotDelivered(BaseModel):
 
     failed: int
     rescheduled: int  # 131049: volta à fila uma única vez
+    expired: int = Field(default=0, description="131049 cujo reenvio cairia depois do prazo final")
     pending: int  # aceitas aguardando o webhook (inclui as só inferidas)
 
 

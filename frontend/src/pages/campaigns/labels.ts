@@ -33,6 +33,7 @@ export const RECIPIENT_STATUS_LABELS: Record<RecipientStatus, string> = {
   suppressed: 'Suprimido',
   cancelled: 'Cancelada',
   unknown: 'Resultado desconhecido',
+  expired: 'Prazo encerrado',
 }
 
 /** Só os status que costumam gerar dúvida. */
@@ -45,6 +46,8 @@ export const RECIPIENT_STATUS_HELP: Partial<Record<RecipientStatus, string>> = {
     'Bloqueado antes do envio: número na lista de supressão ou sem opt-in no momento do envio.',
   unknown:
     'O provedor pode ter aceitado a mensagem, mas não houve confirmação. Não haverá reenvio automático; a conciliação depende do webhook.',
+  expired:
+    'O prazo final da campanha venceu antes do envio. Esta mensagem não sai mais; tentativas e erros anteriores ficam registrados.',
 }
 
 /** Valor do filtro de destinatários que mostra todos os status. */

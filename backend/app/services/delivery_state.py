@@ -246,7 +246,8 @@ async def _apply_to_recipient(
 
     new = _RANK[info.status]
     current = _RECIPIENT_RANK.get(recipient.status)
-    failed = recipient.status in (RecipientStatus.FAILED, RecipientStatus.DEFERRED)
+    # 'expired' com wamid = 131049 encerrado pelo prazo: uma entrega tardia comprovada ainda vence.
+    failed = recipient.status in (RecipientStatus.FAILED, RecipientStatus.DEFERRED, RecipientStatus.EXPIRED)
     if current is None and not failed:
         # Linha em estado sem envio (cancelada, suprimida...) com wamid: não se inventa transição.
         return Projection(WaEventResult.CONFLICT, f"status_on_{recipient.status.value}"[:64], rid)
@@ -263,7 +264,7 @@ async def _apply_to_recipient(
         recipient.status = RecipientStatus(info.status)
         recipient.next_attempt_at = None
         detail = (
-            "delivery_overrides_failure" if previous is RecipientStatus.FAILED else "delivery_cancels_defer"
+            "delivery_cancels_defer" if previous is RecipientStatus.DEFERRED else "delivery_overrides_failure"
         )
         return Projection(WaEventResult.APPLIED, detail, rid)
     assert current is not None
@@ -284,7 +285,7 @@ async def _apply_failed(
     rid = recipient.id
     if recipient.status in (RecipientStatus.DELIVERED, RecipientStatus.READ) or recipient.delivered_at:
         return Projection(WaEventResult.IGNORED_REGRESSION, "failed_after_delivery", rid)
-    if recipient.status in (RecipientStatus.FAILED, RecipientStatus.DEFERRED):
+    if recipient.status in (RecipientStatus.FAILED, RecipientStatus.DEFERRED, RecipientStatus.EXPIRED):
         return Projection(WaEventResult.RECORDED, "already_failed", rid)
     if recipient.status is not RecipientStatus.SENT:
         return Projection(WaEventResult.CONFLICT, f"failed_on_{recipient.status.value}"[:64], rid)
@@ -297,9 +298,15 @@ async def _apply_failed(
     if kind is ErrorKind.DEFER_24H:
         campaign = await session.get(Campaign, recipient.campaign_id)
         if campaign is not None and campaign.status in _DEFERRABLE_CAMPAIGN and recipient.deferred_count == 0:
+            retry_at = now + timedelta(hours=settings.defer_131049_hours)
+            if campaign.send_deadline is not None and retry_at >= campaign.send_deadline:
+                # O reenvio cairia depois do prazo final: o conteúdo estaria vencido. Encerra sem reenviar,
+                # preservando o 131049 em last_error_*.
+                recipient.status = RecipientStatus.EXPIRED
+                return Projection(WaEventResult.APPLIED, "expired_131049_deadline", rid)
             recipient.status = RecipientStatus.DEFERRED
             recipient.deferred_count += 1
-            recipient.next_attempt_at = now + timedelta(hours=settings.defer_131049_hours)
+            recipient.next_attempt_at = retry_at
             return Projection(WaEventResult.APPLIED, "deferred_131049", rid)
         recipient.status = RecipientStatus.FAILED
         recipient.failed_at = info.occurred_at

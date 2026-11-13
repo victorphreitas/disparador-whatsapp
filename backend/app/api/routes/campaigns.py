@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Form, Header, Query, Response, UploadFile, 
 from pydantic import AfterValidator, ValidationError
 from sqlalchemy import ColumnElement, func, or_, select
 
-from app.api.deps import AnalystUser, CurrentUser, SessionDep, SettingsDep
+from app.api.deps import AdminUser, AnalystUser, CurrentUser, SessionDep, SettingsDep
 from app.core.errors import AppError
 from app.models import AuditLog, Campaign, CampaignRecipient, Contact, Template, User
 from app.models.enums import CampaignStatus, RecipientStatus
@@ -19,10 +19,12 @@ from app.schemas.campaigns import (
     CampaignPage,
     CampaignPatch,
     CampaignPreviewOut,
+    DeadlineIn,
     EstimateOut,
     FailureGroupOut,
     FixedTemplate,
     PauseIn,
+    RateChangeIn,
     RecipientContact,
     RecipientMappingIn,
     RecipientOut,
@@ -82,6 +84,7 @@ _RECIPIENT_STATUS_PT: dict[RecipientStatus, str] = {
     RecipientStatus.SUPPRESSED: "suprimido",
     RecipientStatus.CANCELLED: "cancelada",
     RecipientStatus.UNKNOWN: "resultado desconhecido",
+    RecipientStatus.EXPIRED: "prazo encerrado",
 }
 
 
@@ -600,6 +603,37 @@ async def resume_campaign(campaign_id: int, user: AnalystUser, session: SessionD
     if campaign.status is not CampaignStatus.PAUSED:
         raise AppError("campaign_not_paused", "Só é possível retomar uma campanha pausada.", status_code=409)
     await transition(session, campaign, CampaignStatus.RUNNING, user=user)
+    await session.commit()
+    await session.refresh(campaign)
+    return await _campaign_out(session, campaign)
+
+
+@router.post("/{campaign_id}/rate", response_model=CampaignOut)
+async def change_campaign_rate(
+    campaign_id: int, body: RateChangeIn, user: AdminUser, session: SessionDep, settings: SettingsDep
+) -> CampaignOut:
+    """Ajusta só o ritmo de uma campanha agendada, em andamento ou pausada, até o teto aprovado no início.
+
+    Vale sem reiniciar o worker (ele relê o ritmo a cada linha). Público, template e orçamento não mudam.
+    """
+    campaign = await _get_campaign(session, campaign_id)
+    await campaign_service.change_rate(
+        session, campaign, user=user, settings=settings, rate=body.rate_per_second, reason=body.reason
+    )
+    await session.commit()
+    await session.refresh(campaign)
+    return await _campaign_out(session, campaign)
+
+
+@router.post("/{campaign_id}/deadline", response_model=CampaignOut)
+async def change_campaign_deadline(
+    campaign_id: int, body: DeadlineIn, user: AdminUser, session: SessionDep
+) -> CampaignOut:
+    """Define ou antecipa o prazo final de envio. Depois dele nada sai e a fila vira 'expired'."""
+    campaign = await _get_campaign(session, campaign_id)
+    await campaign_service.change_deadline(
+        session, campaign, user=user, deadline=body.send_deadline, reason=body.reason
+    )
     await session.commit()
     await session.refresh(campaign)
     return await _campaign_out(session, campaign)

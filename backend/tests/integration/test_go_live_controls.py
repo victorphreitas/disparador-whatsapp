@@ -9,7 +9,8 @@
 
 import hashlib
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import httpx
 import pytest
@@ -24,7 +25,8 @@ from app.models.enums import CampaignStatus, OptInStatus, Provider, RecipientSta
 from app.providers.d360 import D360Provider
 from app.providers.types import SendResult
 from app.webhooks.processor import EventProcessor, events_summary
-from app.workers.sender import Sender, rate_limit_cooldown
+from app.workers.sender import Sender, rate_limit_cooldown, retry_after_exceeds_cap
+from app.workers.status import ALERTS
 from tests.integration import test_worker
 from tests.integration.test_event_processor import history_env, reply_env, status_env, store
 from tests.integration.test_worker import (
@@ -40,6 +42,7 @@ from tests.integration.test_worker import (
     pause_reason_codes,
     recipients_by_phone,
     rejected,
+    status_value,
 )
 
 # Mesmas fixtures do test_worker (ritmo liberado, mock, janela aberta em NOW).
@@ -70,6 +73,8 @@ def test_history_stays_out_of_the_processor_by_default() -> None:
     assert Settings.model_fields["event_processor_include_history"].default is False
     assert Settings.model_fields["wa_send_campaign_ids"].default == []
     assert Settings.model_fields["wa_rate_limit_cooldown_seconds"].default == 60
+    assert Settings.model_fields["wa_adaptive_min_rate"].default == 0.02
+    assert Settings.model_fields["wa_rate_limit_no_progress_minutes"].default == 15
 
 
 # ---------------- escopo do envio ----------------
@@ -148,13 +153,24 @@ def too_many(*, retry_after: str | None = None) -> SendResult:
     return result.model_copy(update={"diagnostics": diagnostics})
 
 
-def test_cooldown_uses_retry_after_when_longer_and_caps_it(settings: Settings) -> None:
+def test_cooldown_respects_retry_after_and_backs_off_with_jitter(settings: Settings) -> None:
     configured = settings.model_copy(update={"wa_rate_limit_cooldown_seconds": 60.0})
-    assert rate_limit_cooldown(configured, too_many()) == 60
-    assert rate_limit_cooldown(configured, too_many(retry_after="5")) == 60
+    # Retry-After vale exatamente (mínimo 1 s, teto 15 min), em segundos ou data HTTP.
+    assert rate_limit_cooldown(configured, too_many(retry_after="5")) == 5
+    assert rate_limit_cooldown(configured, too_many(retry_after="0")) == 1
     assert rate_limit_cooldown(configured, too_many(retry_after="120")) == 120
-    assert rate_limit_cooldown(configured, too_many(retry_after="86400")) == 900
-    assert rate_limit_cooldown(configured, too_many(retry_after="Wed, 21 Oct 2026 07:28:00 GMT")) == 60
+    assert rate_limit_cooldown(configured, too_many(retry_after="3600")) == 900
+    assert retry_after_exceeds_cap(too_many(retry_after="3600"))
+    assert not retry_after_exceeds_cap(too_many(retry_after="900"))
+    when = datetime.now(UTC) + timedelta(seconds=90)
+    by_date = rate_limit_cooldown(configured, too_many(retry_after=format_datetime(when, usegmt=True)))
+    assert 85 <= by_date <= 90
+    # Sem Retry-After (ou absurdo, > 24 h): base × 2^(recusas seguidas − 1), entre 50% e 100%, até 15 min.
+    assert rate_limit_cooldown(configured, too_many(retry_after="86401"), 1, 1.0) == 60
+    assert rate_limit_cooldown(configured, too_many(), 1, 1.0) == 60
+    assert rate_limit_cooldown(configured, too_many(), 1, 0.0) == 30
+    assert rate_limit_cooldown(configured, too_many(), 3, 1.0) == 240
+    assert rate_limit_cooldown(configured, too_many(), 30, 1.0) == 900
 
 
 async def test_429_holds_the_number_before_the_next_post(
@@ -175,7 +191,10 @@ async def test_429_holds_the_number_before_the_next_post(
         return next(answers)
 
     provider = CountingProvider(real, respond=respond)
-    await drain(Sender(sessionmaker, provider, real, clock=Clock(), jitter=lambda: 0.0))
+    sender = Sender(
+        sessionmaker, provider, real, clock=Clock(), jitter=lambda: 0.0, cooldown_jitter=lambda: 1.0
+    )
+    await drain(sender)
 
     assert len(stamps) == 2
     assert stamps[1] - stamps[0] >= 0.9
@@ -186,27 +205,31 @@ async def test_429_holds_the_number_before_the_next_post(
     assert held == 1
 
 
-async def test_repeated_429_pauses_the_campaign_without_a_storm(
+async def test_repeated_429_with_no_progress_never_fails_rows_nor_storms(
     db_session: AsyncSession,
     sessionmaker: async_sessionmaker[AsyncSession],
     settings: Settings,
     owner: User,
     oferta: Template,
 ) -> None:
+    """Só recusas: cada linha é tentada uma vez e volta à fila sem gastar tentativa; o disjuntor ainda não
+    pausa (o número não está há 15 min sem aceite) e o alerta sai uma única vez."""
     campaign = await make_campaign(db_session, owner, oferta, _phones(6))
     provider = CountingProvider(settings, respond=lambda _req: too_many())
 
     await drain(Sender(sessionmaker, provider, settings, clock=Clock(), jitter=lambda: 0.0))
 
-    # 3 recusas na janela pausam a campanha: o resto do lote nem chega ao POST.
-    assert sum(provider.calls.values()) == 3
-    assert await pause_reason_codes(db_session, campaign.id) == ["rate_limited"]
+    assert sum(provider.calls.values()) == 6
+    assert set(provider.calls.values()) == {1}
+    assert await pause_reason_codes(db_session, campaign.id) == []
     rows = (await recipients_by_phone(db_session, campaign.id)).values()
     assert all(r.status is RecipientStatus.QUEUED for r in rows)  # nunca 'unknown', nunca 'failed'
-    retried = [r for r in rows if r.attempts == 1]
-    assert len(retried) == 3
-    assert all(r.next_attempt_at is not None and r.next_attempt_at > NOW for r in retried)
-    assert all(r.attempts == 0 for r in rows if r not in retried)
+    assert all((r.attempts, r.rate_limited_count) == (0, 1) for r in rows)
+    assert all(r.next_attempt_at is not None and r.next_attempt_at > NOW for r in rows)
+    assert all(r.last_error_title == "130429: Ritmo limitado pelo provedor (não enviada)" for r in rows)
+    alerts = await status_value(db_session, ALERTS)
+    (alert,) = [a for a in alerts["items"] if a["campaign_id"] == campaign.id]
+    assert "a campanha continua" in alert["message"]
 
 
 @respx.mock(assert_all_called=False)
@@ -221,7 +244,7 @@ async def test_429_keeps_safe_diagnostics_and_never_the_key(
     respx_mock.post(f"{D360_URL}/marketing_messages").mock(
         return_value=httpx.Response(
             429,
-            text="",
+            json={"detail": "Too Many Requests", "to": "5521987000001"},
             headers={
                 "Retry-After": "120",
                 "x-fb-trace-id": "AbC123trace",
@@ -239,11 +262,16 @@ async def test_429_keeps_safe_diagnostics_and_never_the_key(
         await drain(Sender(sessionmaker, provider, real, clock=Clock(), jitter=lambda: 0.0))
 
     row = next(iter((await recipients_by_phone(db_session, campaign.id)).values()))
-    assert row.status is RecipientStatus.QUEUED and row.attempts == 1
+    assert row.status is RecipientStatus.QUEUED and (row.attempts, row.rate_limited_count) == (0, 1)
     assert row.endpoint_used is SendEndpoint.MARKETING_MESSAGES
-    assert row.last_error_title == "HTTP 429"
-    assert row.last_error_detail == "[fb_trace_id=AbC123trace; retry_after=120]"
+    assert row.last_error_title == "HTTP 429: Ritmo limitado pelo provedor (não enviada)"
+    # Corpo fora do formato da Meta preservado (dígitos longos mascarados) e só os cabeçalhos permitidos.
+    assert row.last_error_detail == (
+        '{"detail":"Too Many Requests","to":"<n>"} [fb_trace_id=AbC123trace; retry_after=120]'
+    )
     assert "segredo" not in (row.last_error_detail or "")
+    # Retry-After respeitado: a linha só volta depois da pausa do número (relógio do sender).
+    assert row.next_attempt_at == NOW + timedelta(seconds=120)
 
 
 # ---------------- eventos: operacional x histórico ----------------

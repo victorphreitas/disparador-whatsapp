@@ -212,9 +212,22 @@ class Settings(BaseSettings):
     marketing_frequency_cap_days: int = Field(default=7, ge=0)
     max_send_attempts: int = Field(default=5, ge=1)
     retry_base_seconds: int = Field(default=30, gt=0)
-    # HTTP 429 ou erro 130429: o NÚMERO para de autorizar POSTs por este tempo (ou pelo Retry-After do
-    # provedor, se for maior, até o teto de 15 min), em todos os workers. Evita a rajada de recusas.
+    # HTTP 429 ou erro 130429: o NÚMERO para de autorizar POSTs, em todos os workers. Com Retry-After, vale
+    # o tempo pedido pelo provedor (acima de 15 min, a campanha pausa). Sem ele, backoff exponencial com
+    # jitter sobre esta base: base × 2^(recusas seguidas − 1), entre 50% e 100% do valor, até 15 min.
     wa_rate_limit_cooldown_seconds: float = Field(default=60, ge=1, le=900)
+    # Ritmo adaptativo do NÚMERO (send_rate_slots): cada recusa por ritmo multiplica o ritmo efetivo por
+    # WA_ADAPTIVE_DECREASE_FACTOR, nunca abaixo de WA_ADAPTIVE_MIN_RATE; depois de
+    # WA_ADAPTIVE_INCREASE_AFTER aceites seguidos, e WA_ADAPTIVE_INCREASE_QUIET_SECONDS sem recusa, multiplica
+    # por WA_ADAPTIVE_INCREASE_FACTOR. Nunca passa do autorizado (SEND_RATE_PER_SECOND/WA_NUMBER_RATE_LIMIT).
+    wa_adaptive_min_rate: float = Field(default=0.02, gt=0, le=20)
+    wa_adaptive_decrease_factor: float = Field(default=0.5, gt=0, lt=1)
+    wa_adaptive_increase_factor: float = Field(default=1.25, gt=1, le=2)
+    wa_adaptive_increase_after: int = Field(default=10, ge=1)
+    wa_adaptive_increase_quiet_seconds: float = Field(default=300, ge=0)
+    # Disjuntor: a campanha só pausa sozinha por ritmo se o número ficar este tempo recusando sem nenhum
+    # aceite (com progresso, o ritmo só se ajusta e o alerta sai uma vez por janela).
+    wa_rate_limit_no_progress_minutes: float = Field(default=15, gt=0, le=240)
     defer_131049_hours: int = Field(default=24, ge=24)
     stale_sending_minutes: int = Field(default=10, gt=0)
     attribution_window_days: int = Field(default=7, gt=0)

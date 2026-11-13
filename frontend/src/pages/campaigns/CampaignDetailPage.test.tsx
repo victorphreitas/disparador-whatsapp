@@ -838,13 +838,14 @@ describe('configuração de envio', () => {
 
   it('iniciada: valores em modo leitura e bloqueio explicado, sem botão de edição', async () => {
     stubApi({
+      user: { ...USER, role: 'operator' },
       campaign: () => ({ ...CAMPAIGN, button_outcomes: { '2': 'opt_out', '0': 'interest' } }),
     })
     renderPage()
 
     const config = await card()
     expect(
-      config.getByText(/^Bloqueada desde a aprovação em 30\/10\/2026, 11:31: ritmo, horário, orçamento e desfechos não mudam/),
+      config.getByText(/^Bloqueada desde a aprovação em 30\/10\/2026, 11:31: público, horário, orçamento e desfechos não mudam/),
     ).toBeInTheDocument()
     expect(field(config, 'Ritmo de envio')).toHaveTextContent('2 msgs/s')
     expect(field(config, 'Horário permitido (diário)')).toHaveTextContent('09:00 às 20:00')

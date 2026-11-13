@@ -4,6 +4,8 @@ Fonte: códigos públicos da Cloud API, conferidos em 29/10/2026. Quando aparece
 UNKNOWN, confira na documentação oficial da Meta e acrescente aqui.
 """
 
+import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -113,6 +115,21 @@ def error_from_item(
     )
 
 
+_LONG_DIGITS = re.compile(r"\d{8,}")
+BODY_SUMMARY_MAX = 300
+
+
+def _body_summary(body: Any) -> str | None:
+    """Corpo JSON fora do formato da Meta (ex.: 429 de um gateway): resumo curto para o diagnóstico.
+
+    Sequências de 8+ dígitos (telefone, ids) viram <n>: o resumo vai para last_error_detail e para o log.
+    """
+    if not isinstance(body, dict | list) or not body:
+        return None
+    text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), default=str)
+    return _LONG_DIGITS.sub("<n>", text)[:BODY_SUMMARY_MAX]
+
+
 def parse_error(
     http_status: int | None, body: Any, table: dict[int, ErrorRule] | None = None
 ) -> ProviderError:
@@ -123,7 +140,7 @@ def parse_error(
         errors = body.get("errors")
         if isinstance(errors, list) and errors and isinstance(errors[0], dict):
             return error_from_item(errors[0], http_status, table)
-    message = body if isinstance(body, str) and body else None
+    message = body if isinstance(body, str) and body else _body_summary(body)
     return ProviderError(
         code=None,
         title=f"HTTP {http_status}" if http_status else None,

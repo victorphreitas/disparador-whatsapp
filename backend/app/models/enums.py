@@ -87,6 +87,9 @@ class RecipientStatus(StrEnum):
     SUPPRESSED = "suppressed"
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"
+    # Prazo final de envio da campanha (send_deadline) passou antes do POST: estado final, nunca reenviado.
+    # Diferente de 'cancelled' (decisão do operador); o último erro da linha é preservado.
+    EXPIRED = "expired"
 
 
 # Estados que o worker pega na fila (índice parcial em campaign_recipients).

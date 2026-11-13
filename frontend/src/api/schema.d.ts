@@ -541,6 +541,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/campaigns/{campaign_id}/rate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Campaign Rate
+         * @description Ajusta só o ritmo de uma campanha agendada, em andamento ou pausada, até o teto aprovado no início.
+         *
+         *     Vale sem reiniciar o worker (ele relê o ritmo a cada linha). Público, template e orçamento não mudam.
+         */
+        post: operations["change_campaign_rate_campaigns__campaign_id__rate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/deadline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Campaign Deadline
+         * @description Define ou antecipa o prazo final de envio. Depois dele nada sai e a fila vira 'expired'.
+         */
+        post: operations["change_campaign_deadline_campaigns__campaign_id__deadline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns/{campaign_id}/cancel": {
         parameters: {
             query?: never;
@@ -876,6 +918,16 @@ export interface components {
             finished_at: string | null;
             /** Rate Per Second */
             rate_per_second: string | null;
+            /**
+             * Rate Ceiling Per Second
+             * @description Teto do ajuste de ritmo do admin (ritmo aprovado no início)
+             */
+            rate_ceiling_per_second?: string | null;
+            /**
+             * Send Deadline
+             * @description Prazo final de envio: depois dele nada sai e a fila vira 'expired'
+             */
+            send_deadline?: string | null;
             /** Send Window Start */
             send_window_start: string | null;
             /** Send Window End */
@@ -1153,6 +1205,19 @@ export interface components {
             rows: components["schemas"]["ReconciliationRows"];
             media: components["schemas"]["MediaCounts"];
             boundary: components["schemas"]["ReconciliationBoundary"];
+        };
+        /**
+         * DeadlineIn
+         * @description Prazo final de envio (só admin, auditado). Campanha iniciada: só definir ou antecipar.
+         */
+        DeadlineIn: {
+            /**
+             * Send Deadline
+             * Format: date-time
+             */
+            send_deadline: string;
+            /** Reason */
+            reason?: string | null;
         };
         /** DeliveredStage */
         DeliveredStage: {
@@ -1666,6 +1731,12 @@ export interface components {
             waiting: number;
             /** Cancelled */
             cancelled: number;
+            /**
+             * Expired
+             * @description Prazo final da campanha venceu antes do envio
+             * @default 0
+             */
+            expired: number;
         };
         /**
          * NotDelivered
@@ -1676,6 +1747,12 @@ export interface components {
             failed: number;
             /** Rescheduled */
             rescheduled: number;
+            /**
+             * Expired
+             * @description 131049 cujo reenvio cairia depois do prazo final
+             * @default 0
+             */
+            expired: number;
             /** Pending */
             pending: number;
         };
@@ -1690,6 +1767,17 @@ export interface components {
             next_slot_at: string;
             /** Last Rate */
             last_rate: number;
+            /** Adaptive Rate */
+            adaptive_rate?: number | null;
+            /**
+             * Penalty Level
+             * @default 0
+             */
+            penalty_level: number;
+            /** Last Limited At */
+            last_limited_at?: string | null;
+            /** Limited Since */
+            limited_since?: string | null;
         };
         /** OfDuplicateLive */
         OfDuplicateLive: {
@@ -1878,6 +1966,16 @@ export interface components {
             /** Max Effective Per Second */
             max_effective_per_second: number;
         };
+        /**
+         * RateChangeIn
+         * @description Ajuste do ritmo de uma campanha agendada, em andamento ou pausada (só admin, auditado).
+         */
+        RateChangeIn: {
+            /** Rate Per Second */
+            rate_per_second: number | string;
+            /** Reason */
+            reason?: string | null;
+        };
         /** RateLimitHitsOut */
         RateLimitHitsOut: {
             /** Key */
@@ -2027,7 +2125,7 @@ export interface components {
          * RecipientStatus
          * @enum {string}
          */
-        RecipientStatus: "draft" | "skipped" | "queued" | "sending" | "sent" | "delivered" | "read" | "failed" | "deferred" | "suppressed" | "cancelled" | "unknown";
+        RecipientStatus: "draft" | "skipped" | "queued" | "sending" | "sent" | "delivered" | "read" | "failed" | "deferred" | "suppressed" | "cancelled" | "unknown" | "expired";
         /** ReconciliationBoundary */
         ReconciliationBoundary: {
             /** First Live After At */
@@ -3859,6 +3957,76 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_campaign_rate_campaigns__campaign_id__rate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateChangeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_campaign_deadline_campaigns__campaign_id__deadline_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeadlineIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -89,8 +89,19 @@ make ngrok
   sem tentativa, sem supressão, nunca 'unknown'. Mock isento. Todo caminho de envio novo respeita a trava.
   WA_SEND_CAMPAIGN_IDS (vazio = todas) limita as campanhas reivindicadas e é conferido de novo na porta; o go-live
   da homologação abre a T11 só no worker e só com esse escopo (infra/homolog/golive.override.yml).
-- HTTP 429/130429: o número fica sem POST por WA_RATE_LIMIT_COOLDOWN_SECONDS (ou Retry-After, até 15 min); 3 na
-  janela de 5 min pausam a campanha com alerta. Retry-After e ids de requisição vão para last_error_detail.
+- HTTP 429/130429/80007/4 sem wamid = recusa comprovada por ritmo: a linha volta à fila SEM gastar tentativa
+  (rate_limited_count + 1). O número fica sem POST pelo Retry-After exato (segundos ou data HTTP, até 15 min) ou,
+  sem ele, por WA_RATE_LIMIT_COOLDOWN_SECONDS × 2^(nível−1) com jitter. Ritmo adaptativo do número no Postgres
+  (send_rate_slots.adaptive_rate, compartilhado): cada recusa multiplica por WA_ADAPTIVE_DECREASE_FACTOR até
+  WA_ADAPTIVE_MIN_RATE; volta a subir após WA_ADAPTIVE_INCREASE_AFTER aceites e WA_ADAPTIVE_INCREASE_QUIET_SECONDS
+  sem recusa, nunca acima do autorizado. Disjuntor: pausa só sem nenhum aceite por WA_RATE_LIMIT_NO_PROGRESS_MINUTES
+  ou com Retry-After > 15 min; com progresso, um alerta por janela. 429 ambíguo (OUTCOME_UNKNOWN) continua 'unknown'.
+  Retry-After e ids de requisição vão para last_error_detail. Sem fallback automático /marketing_messages → /messages.
+- Ritmo da campanha: rate_ceiling_per_second = ritmo aprovado no start; só ADMIN ajusta (POST /campaigns/{id}/rate),
+  até o teto, auditado, sem mudar público/template/orçamento/config_version; o worker relê o ritmo a cada linha.
+- Prazo final (send_deadline, POST /campaigns/{id}/deadline, só ADMIN; iniciada só define ou antecipa): depois dele
+  nada é reivindicado nem autorizado, e o agendador muda queued/deferred para 'expired' preservando tentativas,
+  erros e wamid (auditoria campaign.deadline_expired). 131049 cujo reenvio cairia após o prazo vira 'expired'.
 
 ## Funil (definições oficiais)
 - enviadas = aceitas pela API (têm wamid)

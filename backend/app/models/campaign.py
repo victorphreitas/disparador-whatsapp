@@ -47,6 +47,9 @@ class Campaign(IdMixin, TimestampMixin, Base):
         CheckConstraint("budget_cap_usd IS NULL OR budget_cap_usd >= 0", name="budget_cap_non_negative"),
         CheckConstraint("recipients_version >= 0", name="recipients_version_non_negative"),
         CheckConstraint("config_version >= 0", name="config_version_non_negative"),
+        CheckConstraint(
+            "rate_ceiling_per_second IS NULL OR rate_ceiling_per_second > 0", name="rate_ceiling_positive"
+        ),
         # Idempotência da criação (D38): por usuário. Campanhas anteriores ficam com NULL, fora do índice.
         Index(
             "uq_campaigns_created_by_creation_key",
@@ -70,6 +73,12 @@ class Campaign(IdMixin, TimestampMixin, Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # NULL = usa SEND_RATE_PER_SECOND / SEND_WINDOW_* do .env.
     rate_per_second: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    # Teto do ritmo, gravado no start com o ritmo revisado: o ajuste do admin em campanha iniciada
+    # (rate_change) nunca passa dele. NULL = rascunho (o teto é o próprio rate_per_second da revisão).
+    rate_ceiling_per_second: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    # Prazo final de envio: depois dele nenhum POST sai e o agendador encerra o que ficou na fila como
+    # 'expired'. Em campanha iniciada só pode ser definido ou antecipado, nunca adiado (conteúdo com data).
+    send_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     send_window_start: Mapped[time | None] = mapped_column(Time)
     send_window_end: Mapped[time | None] = mapped_column(Time)
     # Índice do botão (texto) → desfecho, ex.: {"0": "interest", "1": "rejection", "2": "opt_out"} (D13).
@@ -118,6 +127,7 @@ class CampaignRecipient(IdMixin, TimestampMixin, Base):
         Index("ix_campaign_recipients_contact_id_sent_at", "contact_id", "sent_at"),
         CheckConstraint("attempts >= 0", name="attempts_non_negative"),
         CheckConstraint("deferred_count >= 0", name="deferred_count_non_negative"),
+        CheckConstraint("rate_limited_count >= 0", name="rate_limited_count_non_negative"),
         CheckConstraint("cost_usd IS NULL OR cost_usd >= 0", name="cost_usd_non_negative"),
         # Quem está na fila sempre tem quando sair (o worker ordena e filtra por next_attempt_at).
         CheckConstraint(
@@ -164,6 +174,9 @@ class CampaignRecipient(IdMixin, TimestampMixin, Base):
     wa_id: Mapped[str | None] = mapped_column(String(20))
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     deferred_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Recusas por ritmo (HTTP 429 / 130429) sem aceitação: não gastam tentativa (a linha volta à fila); só
+    # contam aqui, para diagnóstico. Quem limita a linha é o prazo final da campanha.
+    rate_limited_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # POST autorizado pela porta do worker: o envio PODE ter saído, nunca é prova de envio. Nulo em 'sending'
     # é reserva, com início em updated_at, e prova que o POST não começou.

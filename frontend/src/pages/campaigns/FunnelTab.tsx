@@ -149,6 +149,11 @@ function FunnelView({ funnel }: { funnel: Funnel }) {
               />
               <Fact label="Ainda na fila" value={number(funnel.not_accepted.waiting)} />
               <Fact label="Canceladas antes do envio" value={number(funnel.not_accepted.cancelled)} />
+              <Fact
+                label="Prazo final encerrado"
+                help="Não saíram porque o prazo final da campanha venceu; inclui adiadas (131049) que perderiam o prazo"
+                value={number(funnel.not_accepted.expired + funnel.not_delivered.expired)}
+              />
             </dl>
           </Section>
         </div>

@@ -30,8 +30,8 @@ export function bodytechFunnel(overrides: Partial<Funnel> = {}): Funnel {
     weakly_related_replies: { count: 3, recipients: 3, note: '' },
     needs_review: { count: 1 },
     manual_sales: { count: 0, value_brl: '0', note: '' },
-    not_accepted: { failed: 0, unknown: 1, waiting: 0, cancelled: 0 },
-    not_delivered: { failed: 0, rescheduled: 0, pending: 18 },
+    not_accepted: { failed: 0, unknown: 1, waiting: 0, cancelled: 0, expired: 0 },
+    not_delivered: { failed: 0, rescheduled: 0, pending: 18, expired: 0 },
     excluded: { skipped: 0, suppressed: 0 },
     cost: {
       currency: 'USD',

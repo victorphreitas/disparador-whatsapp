@@ -445,6 +445,15 @@ async def start(
     }
     check_templates_for_send(campaign, templates)
 
+    deadline = campaign.send_deadline
+    if deadline is not None and deadline <= (scheduled_at or now):
+        raise AppError(
+            "deadline_before_start",
+            "O prazo final de envio já passou ou é anterior ao início. Ajuste o prazo antes de iniciar.",
+            status_code=409,
+            details={"send_deadline": deadline.isoformat()},
+        )
+
     cost = await estimate(session, campaign, settings)
     cap = campaign.budget_cap_usd
     if not cost["budget_ok"] and cap is not None:
@@ -471,6 +480,8 @@ async def start(
     count = int(getattr(queued, "rowcount", 0) or 0)
     campaign.approved_by = user.id
     campaign.scheduled_at = scheduled_at
+    # Teto do ajuste de ritmo depois do início: o ritmo revisado e aprovado agora.
+    campaign.rate_ceiling_per_second = campaign.rate_per_second
     campaign.estimated_cost_usd = cost["cost_usd_expected"]
     target = CampaignStatus.SCHEDULED if scheduled_at is not None else CampaignStatus.RUNNING
     await transition(
@@ -510,3 +521,137 @@ async def cancel(session: AsyncSession, campaign: Campaign, *, user: User) -> in
         session, campaign, CampaignStatus.CANCELLED, user=user, data={"cancelled_recipients": count}
     )
     return count
+
+
+# ---------------- ajustes do admin em campanha iniciada (estabilização pós-campanha 8) ----------------
+
+RATE_EDITABLE = (CampaignStatus.SCHEDULED, CampaignStatus.RUNNING, CampaignStatus.PAUSED)
+DEADLINE_EDITABLE = (CampaignStatus.DRAFT, *RATE_EDITABLE)
+
+
+def _rate_ptbr(rate: Decimal) -> str:
+    return f"{rate.normalize():f}".replace(".", ",")
+
+
+def rate_ceiling(campaign: Campaign, settings: Settings) -> Decimal:
+    """Teto do ajuste: o ritmo aprovado no início (ou, em campanha antiga sem teto, o ritmo atual)."""
+    ceiling = campaign.rate_ceiling_per_second or campaign.rate_per_second
+    return ceiling if ceiling is not None else Decimal(str(settings.send_rate_per_second))
+
+
+async def change_rate(
+    session: AsyncSession,
+    campaign: Campaign,
+    *,
+    user: User,
+    settings: Settings,
+    rate: Decimal,
+    reason: str | None,
+) -> bool:
+    """Muda só o ritmo (reduzir ou voltar até o teto aprovado). Público, template, janela, orçamento e
+    config_version não mudam. O worker relê o ritmo a cada linha: vale sem reiniciar. Não faz commit."""
+    await session.refresh(campaign, with_for_update=True)
+    if campaign.status not in RATE_EDITABLE:
+        raise AppError(
+            "rate_not_editable",
+            "O ritmo só pode ser ajustado em campanha agendada, em andamento ou pausada. "
+            "No rascunho, edite a configuração da campanha.",
+            status_code=409,
+            details={"status": campaign.status.value},
+        )
+    check_rate_for_number(settings, rate)
+    ceiling = rate_ceiling(campaign, settings)
+    if rate > ceiling:
+        raise AppError(
+            "rate_above_ceiling",
+            f"O ritmo vai até {_rate_ptbr(ceiling)} msg/s, o aprovado no início da campanha.",
+            status_code=422,
+            details={"rate_ceiling_per_second": str(ceiling)},
+        )
+    previous = campaign.rate_per_second
+    if previous is not None and previous == rate:
+        return False
+    campaign.rate_per_second = rate
+    if campaign.rate_ceiling_per_second is None:
+        campaign.rate_ceiling_per_second = ceiling
+    await log_action(
+        session,
+        user,
+        "campaign.rate_change",
+        "campaign",
+        campaign.id,
+        {
+            "from": str(previous) if previous is not None else None,
+            "to": str(rate),
+            "ceiling": str(ceiling),
+            "status": campaign.status.value,
+            "reason": reason,
+        },
+    )
+    return True
+
+
+async def change_deadline(
+    session: AsyncSession,
+    campaign: Campaign,
+    *,
+    user: User,
+    deadline: datetime,
+    reason: str | None,
+    now: datetime | None = None,
+) -> bool:
+    """Define ou antecipa o prazo final. Em campanha iniciada nunca adia: o conteúdo pode ter data, e o que
+    ficou na fila depois do prazo é encerrado ('expired'). No rascunho, invalida a revisão (D28). Não faz
+    commit."""
+    await session.refresh(campaign, with_for_update=True)
+    if campaign.status not in DEADLINE_EDITABLE:
+        raise AppError(
+            "deadline_not_editable",
+            "O prazo final só pode ser definido em campanha em rascunho, agendada, em andamento ou pausada.",
+            status_code=409,
+            details={"status": campaign.status.value},
+        )
+    now = now or datetime.now(UTC)
+    if deadline <= now:
+        raise AppError(
+            "deadline_in_past",
+            "O prazo final precisa estar no futuro. Para parar o envio agora, pause ou cancele a campanha.",
+            status_code=422,
+        )
+    if campaign.scheduled_at is not None and deadline <= campaign.scheduled_at:
+        raise AppError(
+            "deadline_before_start",
+            "O prazo final precisa ser depois do início agendado da campanha.",
+            status_code=422,
+            details={"scheduled_at": campaign.scheduled_at.isoformat()},
+        )
+    current = campaign.send_deadline
+    started = campaign.status is not CampaignStatus.DRAFT
+    if started and current is not None and deadline > current:
+        raise AppError(
+            "deadline_postpone_refused",
+            "Com a campanha iniciada, o prazo final só pode ser antecipado: a mensagem pode ter data. "
+            "Para enviar depois, crie outra campanha.",
+            status_code=409,
+            details={"send_deadline": current.isoformat()},
+        )
+    if current is not None and current == deadline:
+        return False
+    campaign.send_deadline = deadline
+    if not started:
+        campaign.config_version += 1  # quem revisou sem o prazo precisa revisar de novo
+    await log_action(
+        session,
+        user,
+        "campaign.deadline_change",
+        "campaign",
+        campaign.id,
+        {
+            "from": current.isoformat() if current is not None else None,
+            "to": deadline.isoformat(),
+            "status": campaign.status.value,
+            "config_version": campaign.config_version,
+            "reason": reason,
+        },
+    )
+    return True

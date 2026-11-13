@@ -66,6 +66,11 @@ class NumberSlotOut(BaseModel):
     key: str
     next_slot_at: datetime
     last_rate: float
+    # Ritmo adaptativo (recusas por ritmo): None = sem redução, vale o autorizado.
+    adaptive_rate: float | None = None
+    penalty_level: int = 0  # recusas seguidas sem nenhum aceite
+    last_limited_at: datetime | None = None
+    limited_since: datetime | None = None  # primeira recusa desde o último aceite (disjuntor)
 
 
 class RateLimitHitsOut(BaseModel):

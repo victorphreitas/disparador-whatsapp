@@ -215,7 +215,15 @@ async def collect_status(session: AsyncSession, settings: Settings) -> SystemSta
                 max_effective_per_second=round(rate / (1 + lag_ms / 1000), 2),
             ),
             number_slots=[
-                NumberSlotOut(key=slot.key, next_slot_at=slot.next_slot_at, last_rate=slot.last_rate)
+                NumberSlotOut(
+                    key=slot.key,
+                    next_slot_at=slot.next_slot_at,
+                    last_rate=slot.last_rate,
+                    adaptive_rate=slot.adaptive_rate,
+                    penalty_level=slot.penalty_level,
+                    last_limited_at=slot.last_limited_at,
+                    limited_since=slot.limited_since,
+                )
                 for slot in slots
             ],
             rate_limit_hits=hits,

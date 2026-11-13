@@ -142,6 +142,9 @@ export function CampaignProgress({
           <Counter label={RECIPIENT_STATUS_LABELS.unknown}>{count('unknown')}</Counter>
           <Counter label="Suprimidos no envio">{count('suppressed')}</Counter>
           <Counter label={RECIPIENT_STATUS_LABELS.cancelled}>{count('cancelled')}</Counter>
+          {(counts.expired ?? 0) > 0 && (
+            <Counter label={RECIPIENT_STATUS_LABELS.expired}>{count('expired')}</Counter>
+          )}
         </Group>
 
         <Group title="Envios pendentes" description="Ainda podem sair, conforme horário, ritmo e limites.">

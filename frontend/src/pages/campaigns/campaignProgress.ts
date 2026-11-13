@@ -17,6 +17,7 @@ export const PROGRESS_STATUSES: readonly RecipientStatus[] = [
   'suppressed',
   'unknown',
   'cancelled',
+  'expired',
 ]
 
 // Aceitas pela API e ainda sem falha. Quem falha depois do aceite sai da conta até o funil do F05.
@@ -32,10 +33,11 @@ const PROCESSED_STATUSES: readonly RecipientStatus[] = [
   'suppressed',
   'cancelled',
   'unknown',
+  'expired',
 ]
 
 // 'sending' fica de fora: em campanha cancelada, a linha em voo ainda pode ter sido aceita.
-const NOT_SENT_STATUSES: readonly RecipientStatus[] = ['draft', 'queued', 'deferred', 'cancelled']
+const NOT_SENT_STATUSES: readonly RecipientStatus[] = ['draft', 'queued', 'deferred', 'cancelled', 'expired']
 
 const KNOWN_STATUSES: readonly string[] = [
   ...PENDING_STATUSES,

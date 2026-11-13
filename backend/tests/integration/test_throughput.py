@@ -189,10 +189,12 @@ class TracingLimiter(SharedRateLimiter):
         self._trace.reservations.append(reservation)
         return reservation
 
-    async def try_take(self, session: AsyncSession, key: str, interval: float, rate: float) -> Take:
+    async def try_take(
+        self, session: AsyncSession, key: str, interval: float, rate: float, *, lag_factor: float = 1.0
+    ) -> Take:
         if self._before_take is not None:
             await asyncio.sleep(self._before_take())  # atraso entre a validação da porta e a autorização
-        take = await super().try_take(session, key, interval, rate)
+        take = await super().try_take(session, key, interval, rate, lag_factor=lag_factor)
         if take.taken:
             self._trace.takes.append(take)
         return take

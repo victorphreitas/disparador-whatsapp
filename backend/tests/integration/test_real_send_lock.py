@@ -247,8 +247,10 @@ class _ClosingLimiter(SharedRateLimiter):
             self._settings.wa_real_send_enabled = False
         return ok
 
-    async def try_take(self, session: AsyncSession, key: str, interval: float, rate: float) -> Any:
-        take = await super().try_take(session, key, interval, rate)
+    async def try_take(
+        self, session: AsyncSession, key: str, interval: float, rate: float, *, lag_factor: float = 1.0
+    ) -> Any:
+        take = await super().try_take(session, key, interval, rate, lag_factor=lag_factor)
         if self._at == "number_slot":
             self._settings.wa_real_send_enabled = False
         return take

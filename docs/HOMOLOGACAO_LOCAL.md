@@ -723,10 +723,19 @@ executor restrito. A abertura é uma decisão explícita de entrada em operaçã
     (SAIR vira supressão global), ecos e sincronização da agenda são processados; os envelopes de histórico
     ficam pendentes e intactos para a importação controlada (§7);
   - `SEND_RATE_PER_SECOND` = `--rate` (padrão 1 msg/s).
-- **HTTP 429 / 130429:** o número fica sem POST por `WA_RATE_LIMIT_COOLDOWN_SECONDS` (60 s) ou pelo
-  Retry-After, o maior (até 15 min), em todos os workers. A linha volta à fila com backoff. Três ocorrências
-  em 5 min pausam a campanha com alerta; o operador retoma pelo frontend. Retry-After e ids de requisição
-  ficam em `last_error_detail`; nunca cabeçalhos de autenticação.
+- **HTTP 429 / 130429 (estabilização pós-campanha 8):** recusa comprovada (sem wamid) volta à fila **sem gastar
+  tentativa** (`rate_limited_count` conta as recusas). O número fica sem POST, em todos os workers, pelo
+  Retry-After exato (até 15 min) ou, sem ele, por `WA_RATE_LIMIT_COOLDOWN_SECONDS` dobrando a cada recusa
+  seguida, com jitter. O ritmo adaptativo do número cai pela metade a cada recusa (piso 0,02 msg/s) e só volta
+  a subir depois de 10 aceites e 5 min sem recusa, nunca acima do autorizado (`GET /system/status` mostra
+  `adaptive_rate`, `penalty_level`, `limited_since`). A campanha só pausa sozinha sem nenhum aceite por 15 min
+  (`WA_RATE_LIMIT_NO_PROGRESS_MINUTES`) ou com Retry-After acima de 15 min; com progresso, um alerta
+  informativo. 429 ambíguo continua `unknown` (nunca reenviado). Retry-After e ids de requisição ficam em
+  `last_error_detail`; nunca cabeçalhos de autenticação.
+- **Ritmo e prazo pelo admin (frontend, Configuração de envio):** "Ajustar ritmo" muda só o ritmo, até o teto
+  aprovado no início (`rate_ceiling_per_second`), sem reiniciar o worker; "Definir/Antecipar prazo final":
+  depois do prazo nada sai e a fila (queued/deferred) vira `expired` ("Prazo encerrado"), com tentativas,
+  erros e wamid preservados. Campanha iniciada nunca tem o prazo adiado. Ambos auditados.
 - **Comandos:**
 
   ```bash

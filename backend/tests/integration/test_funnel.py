@@ -253,8 +253,14 @@ async def test_inferred_delivery_and_unaccepted_rows_stay_out_of_the_rates(
     assert stages.accepted.count == 4 and stages.delivered.count == 2
     assert stages.replied.count == 1 and stages.interest.count == 1 and stages.interest.over_replied == 1.0
     assert result.delivery_inferred.count == 1 and result.delivery_inferred.replies == 1
-    assert result.not_accepted.model_dump() == {"failed": 1, "unknown": 1, "waiting": 1, "cancelled": 1}
-    assert result.not_delivered.model_dump() == {"failed": 1, "rescheduled": 0, "pending": 1}
+    assert result.not_accepted.model_dump() == {
+        "failed": 1,
+        "unknown": 1,
+        "waiting": 1,
+        "cancelled": 1,
+        "expired": 0,
+    }
+    assert result.not_delivered.model_dump() == {"failed": 1, "rescheduled": 0, "expired": 0, "pending": 1}
     assert result.cost.estimated == PRICE * 2  # só as confirmadas
 
 

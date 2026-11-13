@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from datetime import time as wall_time
 from decimal import Decimal
+from functools import partial
 from typing import Any
 from unittest.mock import Mock
 
@@ -60,7 +61,7 @@ from app.services.pricing import round_usd
 from app.services.templates import sync_templates, template_fingerprint
 from app.workers.run import Worker
 from app.workers.scheduler import Scheduler
-from app.workers.sender import Claimed, Sender, _Prepared, _Wait
+from app.workers.sender import HALTED_REASON, Claimed, Sender, _Halt, _Prepared, _Wait
 from app.workers.status import ALERTS, HEARTBEAT, MESSAGING_LIMIT
 from tests.conftest import MakeUser
 
@@ -262,7 +263,8 @@ async def test_300_recipients_with_mock_failures(
     assert failed.status is RecipientStatus.FAILED and failed.last_error_code == 131026
     assert deferred.status is RecipientStatus.DEFERRED and deferred.deferred_count == 1
     assert deferred.next_attempt_at == NOW + timedelta(hours=24) and deferred.last_error_code == 131049
-    assert retry.status is RecipientStatus.QUEUED and retry.attempts == 1
+    # 130429 é recusa por ritmo, não falha da linha: volta à fila sem gastar tentativa (só conta a recusa).
+    assert retry.status is RecipientStatus.QUEUED and (retry.attempts, retry.rate_limited_count) == (0, 1)
     assert retry.next_attempt_at == NOW + timedelta(seconds=30) and retry.last_error_code == 130429
     assert unknown.status is RecipientStatus.UNKNOWN and unknown.wamid is None
     assert all(rows[p].status is RecipientStatus.SENT and rows[p].wamid for p in phones[:296])
@@ -281,11 +283,13 @@ async def test_300_recipients_with_mock_failures(
         "unknown": 1,
     }
 
-    # Passou o backoff: o 2222 sai na 2ª tentativa; 1111 continua adiado; 4444 nunca é reenviado.
+    # Passou o backoff: o 2222 sai (a recusa por ritmo não gastou tentativa: 1ª tentativa contada, 1 recusa);
+    # 1111 continua adiado; 4444 nunca é reenviado.
     clock.now = NOW + timedelta(minutes=5)
     assert await drain(sender) == 1
     rows = await recipients_by_phone(db_session, campaign.id)
-    assert rows["5521988882222"].status is RecipientStatus.SENT and rows["5521988882222"].attempts == 2
+    retried = rows["5521988882222"]
+    assert retried.status is RecipientStatus.SENT and (retried.attempts, retried.rate_limited_count) == (1, 1)
     assert rows["5521988881111"].status is RecipientStatus.DEFERRED
     assert rows["5521988884444"].status is RecipientStatus.UNKNOWN
 
@@ -2553,6 +2557,8 @@ async def test_gate_refusal_applied_late_never_overwrites_a_newer_authorization(
         await db_session.commit()
     async with sessionmaker() as session, session.begin():
         verdict = await old._gate(session, claimed, old_clock())
+    if isinstance(verdict, _Halt):  # campanha parada: _prepare devolve a linha à fila depois da porta
+        verdict = partial(old._release_many, [claimed], reason=HALTED_REASON)
     assert callable(verdict)
     if refusal == "suprimido":  # a supressão sai do caminho para o outro worker chegar a autorizar
         await db_session.execute(text("DELETE FROM suppressions"))

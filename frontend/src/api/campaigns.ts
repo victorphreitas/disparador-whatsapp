@@ -309,3 +309,28 @@ export function downloadInvalidRecipients(campaignId: number): Promise<Blob> {
     path: { campaign_id: campaignId },
   })
 }
+
+export type RateChangeBody = components['schemas']['RateChangeIn']
+export type DeadlineBody = components['schemas']['DeadlineIn']
+
+/** Só admin. Muda apenas o ritmo (até o teto aprovado); o worker aplica sem reiniciar. */
+export function useChangeCampaignRate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ campaignId, body }: { campaignId: number; body: RateChangeBody }) =>
+      api.post('/campaigns/{campaign_id}/rate', { path: { campaign_id: campaignId }, body }),
+    onSuccess: (campaign) => storeCampaign(queryClient, campaign),
+    meta: { silent: true },
+  })
+}
+
+/** Só admin. Campanha iniciada: só definir ou antecipar o prazo final. */
+export function useChangeCampaignDeadline() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ campaignId, body }: { campaignId: number; body: DeadlineBody }) =>
+      api.post('/campaigns/{campaign_id}/deadline', { path: { campaign_id: campaignId }, body }),
+    onSuccess: (campaign) => storeCampaign(queryClient, campaign),
+    meta: { silent: true },
+  })
+}

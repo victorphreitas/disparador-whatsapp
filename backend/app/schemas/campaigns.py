@@ -104,6 +104,12 @@ class CampaignOut(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     rate_per_second: Decimal | None
+    rate_ceiling_per_second: Decimal | None = Field(
+        default=None, description="Teto do ajuste de ritmo do admin (ritmo aprovado no início)"
+    )
+    send_deadline: datetime | None = Field(
+        default=None, description="Prazo final de envio: depois dele nada sai e a fila vira 'expired'"
+    )
     send_window_start: time | None
     send_window_end: time | None
     button_outcomes: dict[str, str]
@@ -157,6 +163,37 @@ class StartIn(BaseModel):
 
 class PauseIn(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
+
+
+class RateChangeIn(BaseModel):
+    """Ajuste do ritmo de uma campanha agendada, em andamento ou pausada (só admin, auditado)."""
+
+    rate_per_second: RatePerSecond
+    reason: str | None = Field(default=None, max_length=500)
+
+
+_DEADLINE_FORMAT = "use data, hora e fuso em ISO 8601 (ex.: 2026-11-13T20:00:00-03:00)"
+
+
+class DeadlineIn(BaseModel):
+    """Prazo final de envio (só admin, auditado). Campanha iniciada: só definir ou antecipar."""
+
+    send_deadline: datetime
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("send_deadline", mode="before")
+    @classmethod
+    def _iso(cls, value: object) -> object:
+        if isinstance(value, datetime) or (isinstance(value, str) and _ISO_DATETIME.match(value)):
+            return value
+        raise ValueError(_DEADLINE_FORMAT)
+
+    @field_validator("send_deadline")
+    @classmethod
+    def _aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError(_DEADLINE_FORMAT)
+        return value
 
 
 # ---------------- mapeamento do CSV (Apêndice 13.3) ----------------
