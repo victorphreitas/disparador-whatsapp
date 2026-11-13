@@ -793,14 +793,35 @@ APPEND_ONLY_TABLES=" webhook_events webhook_raw_bodies audit_logs "
 TABLE_TOTAL_SQL="SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'"
 # Uma linha por tabela do schema public com a contagem exata (não a estatística). Não lê conteúdo.
 TABLE_COUNTS_SQL="SELECT c.relname || ' ' || (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname"
-# Impressão digital do schema: colunas, tipos, nulos, padrões, restrições e índices (sem dono nem privilégio).
-SCHEMA_MD5_SQL="SELECT md5(string_agg(x, E'\n' ORDER BY x)) FROM (SELECT concat_ws('|', 'col', table_name, column_name, data_type, is_nullable, column_default) AS x FROM information_schema.columns WHERE table_schema = 'public' UNION ALL SELECT concat_ws('|', 'con', conrelid::regclass::text, conname, pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace UNION ALL SELECT concat_ws('|', 'idx', tablename, indexdef) FROM pg_indexes WHERE schemaname = 'public') s"
+# Impressão digital do schema: colunas, tipos, nulos, padrões, restrições e índices (sem dono nem privilégio). As
+# linhas saem do banco e são normalizadas e resumidas (SHA-256) pelo SCHEMA_FINGERPRINT_PY.
+SCHEMA_LINES_SQL="SELECT concat_ws('|', 'col', table_name, column_name, data_type, is_nullable, column_default) FROM information_schema.columns WHERE table_schema = 'public' UNION ALL SELECT concat_ws('|', 'con', conrelid::regclass::text, conname, contype, pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace UNION ALL SELECT concat_ws('|', 'idx', tablename, indexdef) FROM pg_indexes WHERE schemaname = 'public'"
+# Uma ÚNICA reescrita, comprovada equivalente (13/11/2026: 42 de 535 linhas, todas desta forma): o Postgres guarda
+# "x = ANY ((ARRAY['a'::character varying, ...])::text[])" e, ao restaurar o dump, reescreve como
+# "x = ANY (ARRAY[('a'::character varying)::text, ...])" (cast do array inteiro → cast de cada elemento). Só vale
+# quando TODOS os elementos são literais 'texto'::character varying e o cast é exatamente ::text[]; tipos,
+# operadores, constantes, parênteses e predicados fora desse trecho nunca são alterados.
+SCHEMA_FINGERPRINT_PY='
+import hashlib, re, sys
+ITEM = r"'"'"'(?:[^'"'"']|'"'"''"'"')*'"'"'::character varying"
+ARRAY_CAST = re.compile(r"\(ARRAY\[(" + ITEM + r"(?:, " + ITEM + r")*)\]\)::text\[\]")
+ONE = re.compile(ITEM)
+def rewrite(m):
+    return "ARRAY[" + ", ".join("(" + item + ")::text" for item in ONE.findall(m.group(1))) + "]"
+lines = sorted(ARRAY_CAST.sub(rewrite, line) for line in sys.stdin.read().splitlines() if line)
+if not lines:
+    sys.exit("schema vazio")
+print(hashlib.sha256("\n".join(lines).encode()).hexdigest())
+'
 # Estado operacional dos destinatários, comparado só por hash (nenhum valor sai do banco).
 RECIPIENTS_MD5_SQL="SELECT md5(coalesce(string_agg(concat_ws('|', id, campaign_id, contact_id, status, attempts, wamid, last_error_code, last_error_title, pricing_category, deferred_count, endpoint_used, next_attempt_at, locked_at), ',' ORDER BY id), '')) FROM campaign_recipients"
 # Fila parada: nenhuma reserva ou POST autorizado ('sending', locked_at), nenhum 'unknown' e nenhuma campanha running.
 SEND_IDLE_SQL="SELECT (SELECT count(*) FROM campaign_recipients WHERE status IN ('sending', 'unknown') OR locked_at IS NOT NULL) || ' ' || (SELECT count(*) FROM campaigns WHERE status = 'running')"
 
 local_backup_dir() { printf '%s/%s' "$REAL_ROOT" "$LOCAL_BACKUP_DIR_NAME"; }
+
+# stdin: linhas do SCHEMA_LINES_SQL → SHA-256 do schema normalizado (falha se vazio).
+schema_fingerprint() { python3 -I -c "$SCHEMA_FINGERPRINT_PY"; }
 
 # Para cada contêiner do projeto em execução: "<nome> <CHAVE>=<valor>" SÓ da T11 e do escopo do go-live. O resto
 # do ambiente (segredos) só passa pelo pipe e nunca é impresso. Os testes substituem esta função.
@@ -969,11 +990,11 @@ cmd_restore_check_local() {
   v_rev=$(rq "SELECT version_num FROM alembic_version")
   v_counts=$(rq "$COUNTS_SQL")
   v_tables=$(rq "$TABLE_COUNTS_SQL")
-  v_schema=$(rq "$SCHEMA_MD5_SQL")
+  v_schema=$(rq "$SCHEMA_LINES_SQL" | schema_fingerprint) || die "impressão digital do schema restaurado"
   v_rec=$(rq "$RECIPIENTS_MD5_SQL")
   l_counts=$(psql_admin "$COUNTS_SQL")
   l_tables=$(psql_admin "$TABLE_COUNTS_SQL")
-  l_schema=$(psql_admin "$SCHEMA_MD5_SQL")
+  l_schema=$(psql_admin "$SCHEMA_LINES_SQL" | schema_fingerprint) || die "impressão digital do schema em uso"
   l_rec=$(psql_admin "$RECIPIENTS_MD5_SQL")
   say "Restaurado em ${elapsed} s: $(grep -c . <<<"$v_tables") tabelas"
   say "Backup (revisão, eventos, bytes, divergentes, mensagens): $v_counts"
@@ -993,7 +1014,7 @@ cmd_restore_check_local() {
       say "revisao=$v_rev"
       say "contagens=$v_counts"
       say "tabelas=$(grep -c . <<<"$v_tables")"
-      say "schema_md5=$v_schema"
+      say "schema_sha256=$v_schema"
       say "destinatarios_md5=$v_rec"
       say "restaurado_em_s=$elapsed"
       say "fora_da_maquina=NAO"
@@ -1021,8 +1042,8 @@ local_backup_exception() { # local_backup_exception <arquivo>
   age_s=$(($(date +%s) - $(stat -c %Y -- "$file")))
   ((age_s >= 0 && age_s < LOCAL_BACKUP_MAX_AGE_S)) ||
     die "exceção recusada: backup local com $((age_s / 60)) min (precisa ter menos de $((LOCAL_BACKUP_MAX_AGE_S / 60)))"
-  l_schema=$(psql_admin "$SCHEMA_MD5_SQL")
-  grep -qx "schema_md5=$l_schema" "$cert" || die "exceção recusada: o schema mudou desde o atestado"
+  l_schema=$(psql_admin "$SCHEMA_LINES_SQL" | schema_fingerprint) || die "exceção recusada: impressão digital do schema"
+  grep -qx "schema_sha256=$l_schema" "$cert" || die "exceção recusada: o schema mudou desde o atestado"
   l_rec=$(psql_admin "$RECIPIENTS_MD5_SQL")
   grep -qx "destinatarios_md5=$l_rec" "$cert" ||
     die "exceção recusada: destinatários mudaram desde o atestado; refaça backup-local e restore-check-local"

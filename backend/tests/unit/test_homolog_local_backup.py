@@ -25,6 +25,41 @@ RESTORE_SECRET = "valor-de-linha-sintetico"  # o pg_restore "cita" um valor: nun
 LIVE_TABLES = "campaign_recipients 110\ncampaigns 9\nwebhook_events 50"
 LIVE_COUNTS = "a3e8c5f1b7d2 50 50 0 443"
 
+# Linhas reais do schema (só metadados), como o Postgres em uso as serializa e como as reescreve depois do
+# pg_restore (13/11/2026). A única diferença é o cast do array inteiro → cast de cada elemento.
+_V = "::character varying"
+STATUSES = ("queued", "deferred", "unknown")
+CHECK_LIVE = (
+    "con|campaign_recipients|ck_campaign_recipients_status|c|CHECK (((status)::text = ANY ((ARRAY["
+    + ", ".join(f"'{v}'{_V}" for v in STATUSES)
+    + "])::text[])))"
+)
+CHECK_RESTORED = (
+    "con|campaign_recipients|ck_campaign_recipients_status|c|CHECK (((status)::text = ANY (ARRAY["
+    + ", ".join(f"('{v}'{_V})::text" for v in STATUSES)
+    + "])))"
+)
+QUEUE_LIVE = (
+    "con|campaign_recipients|ck_campaign_recipients_queue_has_next_attempt|c|CHECK ((((status)::text <> ALL "
+    f"((ARRAY['queued'{_V}, 'deferred'{_V}])::text[])) OR (next_attempt_at IS NOT NULL)))"
+)
+QUEUE_RESTORED = (
+    "con|campaign_recipients|ck_campaign_recipients_queue_has_next_attempt|c|CHECK ((((status)::text <> ALL "
+    f"(ARRAY[('queued'{_V})::text, ('deferred'{_V})::text])) OR (next_attempt_at IS NOT NULL)))"
+)
+INDEX_HEAD = (
+    "idx|campaign_recipients|CREATE INDEX ix_campaign_recipients_queue ON public.campaign_recipients "
+    "USING btree (next_attempt_at, id) WHERE "
+)
+INDEX_LIVE = INDEX_HEAD + f"((status)::text = ANY ((ARRAY['queued'{_V}, 'deferred'{_V}])::text[]))"
+INDEX_RESTORED = INDEX_HEAD + f"((status)::text = ANY (ARRAY[('queued'{_V})::text, ('deferred'{_V})::text]))"
+COMMON = (
+    "col|campaign_recipients|status|character varying|NO|\n"
+    "con|campaign_recipients|campaign_recipients_pkey|p|PRIMARY KEY (id)"
+)
+SCHEMA_LIVE = "\n".join([COMMON, CHECK_LIVE, QUEUE_LIVE, INDEX_LIVE])
+SCHEMA_RESTORED = "\n".join([INDEX_RESTORED, COMMON, QUEUE_RESTORED, CHECK_RESTORED])  # outra ordem
+
 HARNESS = r"""
 set -euo pipefail
 source "$HOMOLOG_SCRIPT"
@@ -50,7 +85,7 @@ psql_admin() {
     "$COUNTS_SQL") echo "${FAKE_LIVE_COUNTS}" ;;
     "$TABLE_TOTAL_SQL") echo "${FAKE_LIVE_NTABLES:-3}" ;;
     "$TABLE_COUNTS_SQL") printf '%s\n' "${FAKE_LIVE_TABLES}" ;;
-    "$SCHEMA_MD5_SQL") echo "${FAKE_LIVE_SCHEMA:-schema-1}" ;;
+    "$SCHEMA_LINES_SQL") printf '%s\n' "${FAKE_LIVE_SCHEMA-$SCHEMA_LIVE}" ;;
     "$RECIPIENTS_MD5_SQL") echo "${FAKE_LIVE_REC:-rec-1}" ;;
     *to_regclass*) echo t ;;
     *"count(*) FROM webhook_events"*) echo 50 ;;
@@ -91,7 +126,7 @@ docker() {
             "SELECT version_num FROM alembic_version") echo "${FAKE_R_REV:-a3e8c5f1b7d2}" ;;
             "$COUNTS_SQL") echo "${FAKE_R_COUNTS:-$FAKE_LIVE_COUNTS}" ;;
             "$TABLE_COUNTS_SQL") printf '%s\n' "${FAKE_R_TABLES:-$FAKE_LIVE_TABLES}" ;;
-            "$SCHEMA_MD5_SQL") echo "${FAKE_R_SCHEMA:-schema-1}" ;;
+            "$SCHEMA_LINES_SQL") printf '%s\n' "${FAKE_R_SCHEMA-$SCHEMA_RESTORED}" ;;
             "$RECIPIENTS_MD5_SQL") echo "${FAKE_R_REC:-rec-1}" ;;
             *) return 1 ;;
           esac ;;
@@ -141,6 +176,20 @@ def root(tmp_path: Path) -> Path:
     return root
 
 
+def fingerprint(lines: str) -> str:
+    """O SCHEMA_FINGERPRINT_PY do próprio homolog.sh, sobre as linhas dadas."""
+    proc = subprocess.run(
+        [BASH, "-c", 'source "$1"; schema_fingerprint', "fp", str(SCRIPT)],
+        input=lines,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
 def run(root: Path, *args: str, stdin: str = "", **extra: str) -> tuple[int, str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -160,6 +209,8 @@ def run(root: Path, *args: str, stdin: str = "", **extra: str) -> tuple[int, str
         "FAKE_LIVE_TABLES": LIVE_TABLES,
         "DUMP_BYTES": DUMP_BYTES,
         "RESTORE_SECRET": RESTORE_SECRET,
+        "SCHEMA_LIVE": SCHEMA_LIVE,
+        "SCHEMA_RESTORED": SCHEMA_RESTORED,
         **extra,
     }
     env = {k: v for k, v in env.items() if v is not None}
@@ -290,7 +341,9 @@ def test_restore_check_local_restores_compares_and_certifies(root: Path) -> None
     sha = dump.with_name(dump.name + ".sha256").read_text().split()[0]
     assert "atestado=restore-check-local" in cert and f"sha256={sha}" in cert
     assert (
-        "fora_da_maquina=NAO" in cert and "destinatarios_md5=rec-1" in cert and "schema_md5=schema-1" in cert
+        "fora_da_maquina=NAO" in cert
+        and "destinatarios_md5=rec-1" in cert
+        and f"schema_sha256={fingerprint(SCHEMA_LIVE)}" in cert
     )
     run_line = next(
         line for line in (root.parent / "docker.log").read_text().splitlines() if " -d " in f" {line} "
@@ -319,7 +372,8 @@ def test_restore_check_accepts_more_webhook_rows_in_use_but_never_fewer(root: Pa
         ({"FAKE_RESTORE_UP": "0"}, "Postgres descartável não subiu"),
         ({"FAKE_R_REV": "outra"}, "revisão do backup"),
         ({"FAKE_R_COUNTS": "a3e8c5f1b7d2 50 50 3 443"}, "SHA-256 divergente"),
-        ({"FAKE_R_SCHEMA": "schema-2"}, "schema restaurado diferente"),
+        ({"FAKE_R_SCHEMA": SCHEMA_RESTORED.replace("'unknown'", "'outro'")}, "schema restaurado diferente"),
+        ({"FAKE_R_SCHEMA": ""}, "impressão digital do schema restaurado"),
         ({"FAKE_R_REC": "rec-2"}, "destinatários de campanha diferentes"),
         ({"FAKE_R_TABLES": LIVE_TABLES.replace("campaigns 9", "campaigns 8")}, "contagens por tabela"),
         ({"FAKE_R_TABLES": LIVE_TABLES + "\nextra 1"}, "contagens por tabela"),
@@ -446,7 +500,7 @@ def test_every_missing_guarantee_blocks_the_migration(root: Path, tmp_path: Path
         case "recipients_changed":
             extra["FAKE_LIVE_REC"] = "rec-2"
         case "schema_changed":
-            extra["FAKE_LIVE_SCHEMA"] = "schema-2"
+            extra["FAKE_LIVE_SCHEMA"] = SCHEMA_LIVE.replace("'deferred'", "'adiada'")
         case "not_receive_only":
             extra["PULSO_HOMOLOG_RECEIVE_ONLY"] = "0"
     rc, out = migrate(root, target, stdin=stdin, **extra)
@@ -474,3 +528,93 @@ def test_local_backup_code_never_prints_the_dump_nor_uses_unencrypted_temp_dirs(
         "backup-local) cmd_backup_local" in dispatch
         and "restore-check-local) cmd_restore_check_local" in dispatch
     )
+
+
+# ---------------------------------------------------------------- impressão digital do schema
+
+
+def test_postgres_reserialization_after_restore_is_equivalent() -> None:
+    assert fingerprint(SCHEMA_LIVE) == fingerprint(SCHEMA_RESTORED)
+    for live, restored in (
+        (CHECK_LIVE, CHECK_RESTORED),
+        (QUEUE_LIVE, QUEUE_RESTORED),
+        (INDEX_LIVE, INDEX_RESTORED),
+    ):
+        assert live != restored and fingerprint(live) == fingerprint(restored)
+
+
+def test_the_rule_never_touches_what_is_already_canonical() -> None:
+    # A forma restaurada e qualquer linha sem o padrão passam intactas: só a reescrita comprovada é desfeita.
+    assert fingerprint(CHECK_RESTORED) != fingerprint(CHECK_RESTORED.replace("::text])", "::text, NULL])"))
+    assert fingerprint(COMMON) != fingerprint(COMMON.replace("PRIMARY KEY (id)", "PRIMARY KEY (id, status)"))
+
+
+def _swap(text: str, old: str, new: str) -> str:
+    assert old in text, old
+    return text.replace(old, new)
+
+
+@pytest.mark.parametrize(
+    ("original", "changed"),
+    [
+        # CHECK: constante trocada, removida ou acrescentada
+        (CHECK_LIVE, _swap(CHECK_LIVE, "'unknown'", "'unknowN'")),
+        (CHECK_LIVE, _swap(CHECK_LIVE, f", 'unknown'{_V}", "")),
+        (CHECK_LIVE, _swap(CHECK_LIVE, f"'unknown'{_V}", f"'unknown'{_V}, 'expired'{_V}")),
+        # CHECK: operador e quantificador
+        (CHECK_LIVE, _swap(CHECK_LIVE, "= ANY", "<> ANY")),
+        (CHECK_LIVE, _swap(CHECK_LIVE, "= ANY", "= ALL")),
+        # CHECK: tipos (do elemento, do array e da coluna)
+        (CHECK_LIVE, _swap(CHECK_LIVE, f"'queued'{_V}", "'queued'::text")),
+        (CHECK_LIVE, _swap(CHECK_LIVE, "])::text[]", "])::character varying[]")),
+        (CHECK_LIVE, _swap(CHECK_LIVE, "((status)::text", "((status)::character varying")),
+        # CHECK: conectivo e predicado
+        (QUEUE_LIVE, _swap(QUEUE_LIVE, ") OR (next_attempt_at", ") AND (next_attempt_at")),
+        (QUEUE_LIVE, _swap(QUEUE_LIVE, "IS NOT NULL", "IS NULL")),
+        # Índice parcial: predicado, colunas e método
+        (INDEX_LIVE, _swap(INDEX_LIVE, "'deferred'", "'sending'")),
+        (INDEX_LIVE, _swap(INDEX_LIVE, f", 'deferred'{_V}", "")),
+        (INDEX_LIVE, _swap(INDEX_LIVE, "= ANY", "<> ALL")),
+        (INDEX_LIVE, _swap(INDEX_LIVE, "(next_attempt_at, id)", "(id, next_attempt_at)")),
+        (INDEX_LIVE, _swap(INDEX_LIVE, "USING btree", "USING hash")),
+        (INDEX_LIVE, INDEX_LIVE.split(" WHERE ")[0]),
+    ],
+)
+def test_real_differences_are_never_normalized_away(original: str, changed: str) -> None:
+    assert fingerprint(original) != fingerprint(changed)
+    # Também contra a forma restaurada: a mudança nunca "casa" com a serialização do Postgres.
+    restored = {CHECK_LIVE: CHECK_RESTORED, QUEUE_LIVE: QUEUE_RESTORED, INDEX_LIVE: INDEX_RESTORED}[original]
+    assert fingerprint(restored) != fingerprint(changed)
+
+
+def test_logical_precedence_is_never_normalized_away() -> None:
+    in_list = f"((status)::text = ANY ((ARRAY['a'{_V}, 'b'{_V}])::text[]))"
+    grouped_or = f"con|t|ck_t|c|CHECK (((({in_list} OR (x IS NULL)) AND (y IS NULL))))"
+    grouped_and = f"con|t|ck_t|c|CHECK ((({in_list} OR ((x IS NULL) AND (y IS NULL)))))"
+    assert fingerprint(grouped_or) != fingerprint(grouped_and)
+
+
+def test_an_empty_schema_never_yields_a_fingerprint() -> None:
+    proc = subprocess.run(
+        [BASH, "-c", 'source "$1"; schema_fingerprint', "fp", str(SCRIPT)],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode != 0 and proc.stdout == ""
+
+
+def test_tables_and_recipients_comparison_stays_mandatory() -> None:
+    body = SCRIPT.read_text()
+    check = body[body.index("cmd_restore_check_local() {") : body.index("local_backup_exception() {")]
+    for required in (
+        '[[ "$v_rec" == "$l_rec" ]]',
+        'compare_table_counts "$v_tables" "$l_tables"',
+        '[[ "$v_schema" == "$l_schema" ]]',
+        '"$(cut -d\' \' -f4 <<<"$v_counts")" == "0"',
+    ):
+        assert required in check, required
+    exc = body[body.index("local_backup_exception() {") : body.index("cmd_migrate() {")]
+    assert '"destinatarios_md5=$l_rec"' in exc and '"schema_sha256=$l_schema"' in exc
