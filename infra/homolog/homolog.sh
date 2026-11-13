@@ -1049,7 +1049,7 @@ local_backup_exception() { # local_backup_exception <arquivo>
     die "exceção recusada: destinatários mudaram desde o atestado; refaça backup-local e restore-check-local"
   warn "EXCEÇÃO: migration com backup SÓ no LUKS ($(basename -- "$file"), $((age_s / 60)) min). NÃO há cópia fora da máquina."
   phrase="$LOCAL_BACKUP_PHRASE $(basename -- "$file")"
-  exec 3<&0
+  { true <&3; } 2>/dev/null || die "exceção recusada: sem o stdin do operador (fd 3) para a confirmação"
   confirm "$phrase"
   (umask 077 && printf '%s migrate exceção=backup-local arquivo=%s sha256=%s idade_min=%s usuario=%s\n' \
     "$(utc)" "$(basename -- "$file")" "$sha" "$((age_s / 60))" "$(id -un)" >>"$REAL_ROOT/logs/exceptions.log")
@@ -1057,6 +1057,9 @@ local_backup_exception() { # local_backup_exception <arquivo>
 }
 
 cmd_migrate() {
+  # A frase da exceção é lida do stdin ORIGINAL (fd 3), guardado antes de qualquer docker: o `compose up` e o
+  # `compose exec -T` repassam o stdin ao contêiner e engoliriam a resposta (como no restore).
+  [[ -z "${PULSO_HOMOLOG_LOCAL_BACKUP_EXCEPTION:-}" ]] || exec 3<&0 </dev/null
   strict_preflight
   "${DC[@]}" up -d --no-build --wait postgres
   local events

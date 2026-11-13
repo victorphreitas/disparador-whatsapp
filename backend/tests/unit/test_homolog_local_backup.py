@@ -87,7 +87,7 @@ psql_admin() {
     "$TABLE_COUNTS_SQL") printf '%s\n' "${FAKE_LIVE_TABLES}" ;;
     "$SCHEMA_LINES_SQL") printf '%s\n' "${FAKE_LIVE_SCHEMA-$SCHEMA_LIVE}" ;;
     "$RECIPIENTS_MD5_SQL") echo "${FAKE_LIVE_REC:-rec-1}" ;;
-    *to_regclass*) echo t ;;
+    *to_regclass*) [[ "${FAKE_EAT_STDIN:-0}" != 1 ]] || cat >/dev/null; echo t ;;
     *"count(*) FROM webhook_events"*) echo 50 ;;
     *) echo "psql inesperado" >&2; return 1 ;;
   esac
@@ -97,7 +97,7 @@ fake_dc() {
     *pg_dump*)
       [[ "${FAKE_DUMP_RC:-0}" == 0 ]] || { echo "pg_dump: falha sintética" >&2; return 1; }
       printf '%s' "${FAKE_DUMP_BYTES-$DUMP_BYTES}" ;;
-    "up -d --no-build --wait postgres") return 0 ;;
+    "up -d --no-build --wait postgres") [[ "${FAKE_EAT_STDIN:-0}" != 1 ]] || cat >/dev/null; return 0 ;;
     "run --rm migrate") echo "MIGRATE_RAN" ;;
     "run --rm migrate current") echo "b8d4f1a6c3e9 (head)" ;;
     *) echo "compose inesperado: $*" >&2; return 1 ;;
@@ -618,3 +618,12 @@ def test_tables_and_recipients_comparison_stays_mandatory() -> None:
         assert required in check, required
     exc = body[body.index("local_backup_exception() {") : body.index("cmd_migrate() {")]
     assert '"destinatarios_md5=$l_rec"' in exc and '"schema_sha256=$l_schema"' in exc
+
+
+def test_confirmation_survives_docker_commands_that_read_stdin(root: Path) -> None:
+    # O docker real (compose up, exec -T) consome o stdin: a frase tem de vir do fd 3 guardado antes deles.
+    dump = make_verified(root)
+    rc, out = migrate(root, dump, stdin=phrase(dump), FAKE_EAT_STDIN="1")
+    assert rc == 0 and "MIGRATE_RAN" in out, out
+    rc, out = migrate(root, dump, stdin="MIGRAR\n", FAKE_EAT_STDIN="1")
+    assert rc != 0 and "MIGRATE_RAN" not in out
